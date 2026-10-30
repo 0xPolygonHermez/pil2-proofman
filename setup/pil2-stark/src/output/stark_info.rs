@@ -277,9 +277,13 @@ fn starkinfo_output(
     };
     let const_pols =
         v.const_pols_map.iter().enumerate().map(|(i, p)| PolEntry { lengths: p.lengths.clone(), ..entry(i, p) });
-    // a custom entry is named by the column's own name (after the last `.`)
+    // a custom entry drops the air prefix ("Rom.line" -> "line"), keeping a lane's ("Rom.x[0].line" -> "x[0].line")
     let custom_pol = |(i, p): (usize, &PolMap)| PolEntry {
-        name: p.name.rsplit_once('.').map_or(p.name.as_str(), |(_, n)| n).into(),
+        name: match p.name.split_once('.') {
+            Some((air, rest)) if air == air_name => rest,
+            _ => p.name.rsplit_once('.').map_or(p.name.as_str(), |(_, n)| n),
+        }
+        .into(),
         stage_pos: Some(p.stage_pos),
         ..entry(i, p)
     };

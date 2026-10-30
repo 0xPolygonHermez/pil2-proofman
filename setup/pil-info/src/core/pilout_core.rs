@@ -1,6 +1,7 @@
 //! The core's input: the pilout subset it reads (docs/superpowers/specs/2026-11-24-pilout-core-input.md).
 
 use num_bigint::BigUint;
+use pil2_pilout::lanes::pil_name;
 use pil2_pilout::pilout::{
     self as pb, constraint, expression as ex, global_expression as gx, global_operand as go, hint_field, operand,
     SymbolType,
@@ -502,7 +503,8 @@ fn symbol_of(s: &pb::Symbol) -> Result<Option<Symbol>, PiloutError> {
         Err(_) => return Err(input(format!("symbol `{}` has unknown type {}", s.name, s.r#type))),
     };
     Ok(Some(Symbol {
-        name: s.name.clone(),
+        // A lane's column goes by its PIL name, `x[i].col`.
+        name: if s.lane.is_some() { pil_name(s) } else { s.name.clone() },
         kind,
         air_group_id: s.air_group_id,
         air_id: s.air_id,
