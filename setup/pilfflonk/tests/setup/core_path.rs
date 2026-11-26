@@ -24,10 +24,7 @@ fn constraint_on(idx: u32, kind: &str) -> pb::Constraint {
     let e = Some(operand::Expression { idx });
     let debug_line = Some(format!("{kind} {idx}"));
     pb::Constraint {
-        constraint: Some(match kind {
-            "firstRow" => constraint::Constraint::FirstRow(constraint::FirstRow { expression_idx: e, debug_line }),
-            _ => constraint::Constraint::EveryRow(constraint::EveryRow { expression_idx: e, debug_line }),
-        }),
+        constraint: Some(constraint::Constraint::EveryRow(constraint::EveryRow { expression_idx: e, debug_line })),
     }
 }
 

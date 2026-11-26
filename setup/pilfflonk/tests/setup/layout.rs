@@ -5,7 +5,7 @@
 //! `qDeg = 0`, fusions and the evaluations they add to the evMap.
 
 use num_bigint::BigUint;
-use pil2_pilout::pilout::{self as pb, SymbolType};
+use pil2_pilout::pilout::{self as pb, constraint, operand, SymbolType};
 use pil_info::PilInfoError;
 use pilfflonk_setup::air_info::{air_setup, q_piece_name, AirRef, AirSetup};
 use pilfflonk_setup::global_info::global_info;
@@ -258,6 +258,23 @@ fn what_the_passes_refuse_is_an_error() {
         "{err}"
     );
     assert!(err.to_string().starts_with("the symbolic passes (pil-info) failed: invalid pilout: "), "{err}");
+}
+
+/// pilfflonk has only everyRow constraints: a firstRow, lastRow or everyFrame constraint is refused.
+#[test]
+fn pilfflonk_rejects_non_every_row_constraints() {
+    use constraint::Constraint as C;
+    let e = || Some(operand::Expression { idx: 0 });
+    let refused = [
+        C::FirstRow(constraint::FirstRow { expression_idx: e(), debug_line: None }),
+        C::LastRow(constraint::LastRow { expression_idx: e(), debug_line: None }),
+        C::EveryFrame(constraint::EveryFrame { expression_idx: e(), offset_min: 1, offset_max: 0, debug_line: None }),
+    ];
+    for c in refused {
+        let mut pilout = offsets_pilout();
+        the_air(&mut pilout).constraints = vec![pb::Constraint { constraint: Some(c.clone()) }];
+        assert!(setup_air(&pilout, 9).is_err(), "{c:?}");
+    }
 }
 
 /// Expressions that refer to each other in a cycle are refused by the passes with an

@@ -279,14 +279,10 @@ fn challenges_map(result: &ShplonkResult) -> Result<Vec<ChallengeMapEntry>, Setu
         .collect()
 }
 
-fn boundary(b: &PassesBoundary) -> Boundary {
-    match *b {
-        PassesBoundary::EveryRow => Boundary::EveryRow,
-        PassesBoundary::FirstRow => Boundary::FirstRow,
-        PassesBoundary::LastRow => Boundary::LastRow,
-        PassesBoundary::EveryFrame { min, max } => {
-            Boundary::EveryFrame { offset_min: u64::from(min), offset_max: u64::from(max) }
-        }
+fn boundary(b: &PassesBoundary) -> Result<Boundary, SetupError> {
+    match b {
+        PassesBoundary::EveryRow => Ok(Boundary::EveryRow),
+        other => passes_output(format!("boundary {other:?}: pilfflonk accepts everyRow constraints only")),
     }
 }
 
@@ -351,7 +347,7 @@ pub fn air_setup(
         airgroup_values_map: name_stage_entries(&setup.airgroup_values_map, "airgroupValuesMap")?,
         map_sections_n,
         opening_points: setup.opening_points.clone(),
-        boundaries: result.boundaries.iter().map(boundary).collect(),
+        boundaries: result.boundaries.iter().map(boundary).collect::<Result<_, _>>()?,
         ev_map,
         q_deg,
         q_dim: 1,

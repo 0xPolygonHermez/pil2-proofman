@@ -8,8 +8,7 @@ pragma solidity >=0.7.0 <0.9.0;
 /// @dev    It accepts exactly the proofs the JS verifier (pilfflonk/js, verify.js) accepts, and its
 ///         steps are the JS's. Calldata: `proof` is the proof's bytes (the commitments of the
 ///         non-fixed f_i, W, W', the evaluations, the Q_i(xi) if Q is split, inv and invZh) as
-///         big-endian words, followed by the auxiliary inverses 1/(xi - w^j) of the firstRow and
-///         lastRow boundaries, if any; `pubSignals`, the publics. Its structure is snarkjs
+///         big-endian words; `pubSignals`, the publics. Its structure is snarkjs
 ///         0.7.6's fflonk verifier (verifier_fflonk.sol.ejs).
 // The static part of the contract: setup/pilfflonk/src/solidity.rs replaces each marker line, the
 // tag "generated" and a part's name, with the vkey's constants or the straight-line Yul of its
@@ -73,8 +72,8 @@ contract PilfflonkVerifier {
             }
 
             // STEPS 1-3 (verify.js; proof.js, fromObjectProof and fromObjectPublics): the
-            // commitments, W and W' in G1; the evaluations, the pieces of Q, inv, invZh (and the
-            // auxiliary inverses) and the publics in Fr. The lengths are the vkey's, fixed by the
+            // commitments, W and W' in G1; the evaluations, the pieces of Q, inv, invZh and the
+            // publics in Fr. The lengths are the vkey's, fixed by the
             // types of the arguments; the vkey is this contract's constants.
             function checkInput() {
                 // @generated checkInput
@@ -109,17 +108,13 @@ contract PilfflonkVerifier {
                 // @generated computeZh
                 mstore(pXiN, xin)
                 let zh := addmod(xin, sub(q, 1), q)
-                mstore(pZh, zh)
                 if iszero(eq(mulmod(zh, calldataload(pInvZh), q), 1)) {
                     fail()
                 }
             }
 
-            // STEP 5: qverifier.js, computeZi, Zi(D) at xi for each boundary D:
-            // 1/Z_H(xi) for everyRow, Z_H(xi)/Z_D(xi) for the others.
+            // STEP 5: qverifier.js, computeZi, Zi at xi of the only boundary, everyRow: 1/Z_H(xi).
             function computeZi() {
-                let xi := mload(pXi)
-                let zh := mload(pZh)
                 // @generated computeZi
             }
 

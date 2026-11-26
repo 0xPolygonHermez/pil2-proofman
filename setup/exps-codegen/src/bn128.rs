@@ -40,7 +40,7 @@ pub struct BinExpr {
     pub ops: Vec<(u32, u32, [u32; 3], [u32; 3])>,
 }
 
-/// Section 1 of `<air>.bin` (format revision 3).
+/// Section 1 of `<air>.bin` (format revision 4).
 pub struct Bin {
     pub n_stages: u32,
     pub exprs: Vec<BinExpr>,
@@ -70,7 +70,7 @@ impl Cursor<'_> {
     }
 }
 
-const BIN_VERSION: u32 = 0x7066_0003;
+const BIN_VERSION: u32 = 0x7066_0004;
 
 pub fn read_bin(path: &Path) -> Result<Bin> {
     let d = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
@@ -79,7 +79,7 @@ pub fn read_bin(path: &Path) -> Result<Bin> {
         bail!("{}: not a chps file", path.display());
     }
     if c.u32()? != BIN_VERSION {
-        bail!("{}: not a pilfflonk .bin of revision 3", path.display());
+        bail!("{}: not a pilfflonk .bin of revision 4", path.display());
     }
     let n_sections = c.u32()?;
     let mut s1 = None;
