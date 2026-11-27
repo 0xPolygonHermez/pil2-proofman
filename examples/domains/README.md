@@ -5,7 +5,9 @@ Domain constraints (`expr === expr domain NAME;`, `domain !NAME`, `domain NAME {
 - `DomMain` (`N = 2^10`): every domain shape. A direct full-cycle domain (FIRST, LAST), complements of one
   (!FIRST, !LAST across the wrap row), a periodic domain written twice (EVEN, EVEN4: one boundary), two
   vanishing factors (LIMITS_16), and a periodic complement read through stage-2 challenges (!Q1).
-- `DomSmall` (`N = 2^4`): an extended domain under 256 rows.
+- `DomSmall` (`N = 2^4`): an extended domain under 256 rows, a periodic domain (ODD), and no fixed columns. Its
+  qDeg 1 at blowup 2 makes the generated GPU kernels evaluate Q on every other extended row.
+- `DomSmallTwin`: DomSmall's PIL again; only its circuitType tells them apart, so neither's proofs pass as the other's.
 
 The witness breaks each constraint outside its domain, so a proof that verifies shows those rows are free.
 The example uses no std: a std bus would give its airs challenges and an airgroup value that the native Rust

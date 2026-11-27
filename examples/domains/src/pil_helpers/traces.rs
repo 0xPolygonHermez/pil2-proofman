@@ -16,7 +16,7 @@ use std::fmt;
 #[allow(dead_code)]
 type FieldExtension<F> = [F; 3];
 
-pub const PILOUT_HASH: &str = "cd6462d052110f3c6727598dcceb4845b519e47348d7f675b8e8a49cd02229c0";
+pub const PILOUT_HASH: &str = "c0247db2dc6d4a796b2573a4b73a1b52cbebfa0ef648483a6981265798081e3e";
 
 //AIRGROUP CONSTANTS
 
@@ -27,6 +27,8 @@ pub const DOMAINS_AIRGROUP_ID: usize = 0;
 pub const DOM_MAIN_AIR_IDS: &[usize] = &[0];
 
 pub const DOM_SMALL_AIR_IDS: &[usize] = &[1];
+
+pub const DOM_SMALL_TWIN_AIR_IDS: &[usize] = &[2];
 
   
 trace_row!(DomMainFixedRow<F> {
@@ -40,16 +42,19 @@ trace_row!(DomMainTraceRow<F> {
 
 pub type DomMainTrace<F> = GenericTrace<DomMainTraceRow<F>, 1024, 0, 0>;
 
-trace_row!(DomSmallFixedRow<F> {
- STEP: F,
-});
-pub type DomSmallFixed<F> = GenericTrace<DomSmallFixedRow<F>, 16, 0, 1>;
 
 trace_row!(DomSmallTraceRow<F> {
  a:F,
 });
 
 pub type DomSmallTrace<F> = GenericTrace<DomSmallTraceRow<F>, 16, 0, 1>;
+
+
+trace_row!(DomSmallTwinTraceRow<F> {
+ a:F,
+});
+
+pub type DomSmallTwinTrace<F> = GenericTrace<DomSmallTwinTraceRow<F>, 16, 0, 2>;
 
 pub const PACKED_INFO: &[(usize, usize, PackedInfoConst)] = &[
 ];
@@ -59,4 +64,5 @@ pub const PACKED_INFO: &[(usize, usize, PackedInfoConst)] = &[
 pub const AIR_NAMES: &[(usize, usize, &str)] = &[
     (0, 0, "DomMain"),
     (0, 1, "DomSmall"),
+    (0, 2, "DomSmallTwin"),
 ];

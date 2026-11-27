@@ -15,6 +15,7 @@ impl<F: PrimeField64> WitnessLibrary<F> for WitnessLib {
     fn register_witness(&mut self, wcm: &WitnessManager<F>) -> ProofmanResult<()> {
         wcm.register_component(dom_main::DomMain::new());
         wcm.register_component(dom_small::DomSmall::new());
+        wcm.register_component(dom_small_twin::DomSmallTwin::new());
         Ok(())
     }
 }
@@ -44,6 +45,11 @@ crate::domain_component!(dom_main, DomMain, DomMainTrace, "DomMain", [x, w, e, f
 
 // a = i + 5: the wrap read on row 0, which !FIRST excludes, breaks a - 'a = 1.
 crate::domain_component!(dom_small, DomSmall, DomSmallTrace, "DomSmall", [a], |t| {
+    for i in 0..t.num_rows() {
+        t[i].a = F::from_u64(i as u64 + 5);
+    }
+});
+crate::domain_component!(dom_small_twin, DomSmallTwin, DomSmallTwinTrace, "DomSmallTwin", [a], |t| {
     for i in 0..t.num_rows() {
         t[i].a = F::from_u64(i as u64 + 5);
     }

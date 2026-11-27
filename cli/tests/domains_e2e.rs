@@ -30,7 +30,7 @@ fn expected_domains(air: &str) -> Vec<Value> {
             d(4, &[0, 15], false),
             d(2, &[0], true),
         ],
-        "DomSmall" => vec![d(4, &[0], false), d(4, &[0], true)],
+        "DomSmall" | "DomSmallTwin" => vec![d(4, &[0], false), d(4, &[0], true), d(1, &[1], false)],
         _ => unreachable!("{air}"),
     }
 }
@@ -130,7 +130,7 @@ const TAMPER_INSIDE: [(&str, &str, &[u64]); 8] = [
     ("DomMain:a:500:0", "a'-(a+1) == 0", &[499, 500]),
     // w on row 7 breaks x^3 === w on !FIRST
     ("DomMain:w:7:0", "((x*x)*x)-w == 0", &[7]),
-    ("DomSmall:a:7:0", "((a-'a)-DomSmall.STEP)*((a-'a)-DomSmall.STEP) == 0", &[7, 8]),
+    ("DomSmall:a:7:0", "((a-'a)-1)*((a-'a)-1) == 0", &[7, 8]),
 ];
 
 /// Cells outside every domain that reads them: changing them must not matter.
@@ -150,11 +150,23 @@ fn assert_names_rows(tamper: &str, text: &str, constraint: &str, rows: &[u64]) {
 
 #[test]
 fn setup_emits_each_normalized_domain_once() {
-    for air in ["DomMain", "DomSmall"] {
+    for air in ["DomMain", "DomSmall", "DomSmallTwin"] {
         let info = json_of(&find_file(key(), &format!("{air}.starkinfo.json")).unwrap());
         let boundaries = info["boundaries"].as_array().unwrap();
         assert_eq!(boundaries[0], json!({ "name": "everyRow" }), "{air}");
         assert_eq!(boundaries[1..], expected_domains(air)[..], "{air}");
+    }
+    // DomSmall has no fixed columns: no constants group, no .const, no verkey
+    let small = json_of(&find_file(key(), "DomSmall.starkinfo.json").unwrap());
+    assert_eq!(small["nConstants"], 0);
+    // qDeg 1 at blowup 2: the generated GPU kernels evaluate its Q on every other extended row (qStepLgFor = 1)
+    let ss = &small["starkStruct"];
+    assert_eq!(
+        (small["qDeg"].as_u64(), ss["nBitsExt"].as_u64().unwrap() - ss["nBits"].as_u64().unwrap()),
+        (Some(1), 1)
+    );
+    for ext in ["const", "verkey.json", "verkey.bin"] {
+        assert!(find_file(key(), &format!("DomSmall.{ext}")).is_none(), "DomSmall.{ext}");
     }
 }
 
@@ -208,7 +220,7 @@ fn gpu_proofs_are_byte_identical_to_cpu_proofs() {
         assert_ok(&prove(key, &dump, flags, &envs), &format!("prove ({name})"));
         dumps.push(dumped_proofs(&dump));
     }
-    assert_eq!(dumps[0].len(), 2, "one basic proof per AIR");
+    assert_eq!(dumps[0].len(), 3, "one basic proof per AIR");
     assert!(dumps[1] == dumps[0] && dumps[2] == dumps[0], "GPU proofs differ from the CPU ones");
 }
 
@@ -306,13 +318,39 @@ fn main() {
 }
 "#;
 
+/// DomSmallTwin is DomSmall's PIL: with no fixed columns, only the circuitType its transcript absorbs tells them apart.
+#[test]
+fn a_self_contained_proof_does_not_verify_as_its_twin() {
+    use proofman_fields::{Goldilocks, PrimeField64};
+    let dir = TestDir::new("domains_e2e_twin");
+    let (lib, key_s, proof) = (witness_lib(), key().display().to_string(), dir.path("small.bin"));
+    let args = ["prove-air", "--witness-lib", lib.to_str().unwrap(), "--air", "DomSmall", "--proving-key", &key_s];
+    let mut args = args.to_vec();
+    args.extend(["--save-proof", proof.to_str().unwrap()]);
+    assert_ok(&cli(&args, &[]), "prove-air DomSmall");
+    let words: Vec<u64> = fs::read(&proof).unwrap().as_chunks::<8>().0.iter().map(|c| u64::from_le_bytes(*c)).collect();
+    let n = words[0] as usize;
+    let publics: Vec<Goldilocks> = words[1..1 + n].iter().map(|&w| Goldilocks::from_u64(w)).collect();
+    proofman_starks_lib_c::set_hash_family_c(HashFamily::DEFAULT.ffi_id());
+    let verify = |air: &str| {
+        let si = find_file(key(), &format!("{air}.starkinfo.json")).unwrap().display().to_string();
+        let base = si.strip_suffix(".starkinfo.json").unwrap();
+        proofman::verify_proof::<Goldilocks>(&words[1 + n..], base, Some(publics.clone()), None, None)
+    };
+    assert!(verify("DomSmall"), "DomSmall's proof does not verify");
+    assert!(!verify("DomSmallTwin"), "DomSmall's proof verifies as DomSmallTwin's");
+}
+
 /// `prove --aggregation`, then `verify-stark` and the native vadcop_final verifier; recursive1 refuses a tamper
 /// inside a domain (aggregation skips the basic verifier) and accepts one outside.
 fn aggregates(gpu: bool) {
     let key = if gpu { recursive_gpu_key() } else { recursive_key() };
     let dir = TestDir::new(if gpu { "domains_e2e_agg_gpu" } else { "domains_e2e_agg_cpu" });
     let flags: &[&str] = if gpu { &["--gpu", "--aggregation"] } else { &["--aggregation"] };
-    assert_ok(&prove(key, &dir.path("honest"), flags, &[]), "prove --aggregation");
+    let zkin = dir.path("zkin");
+    fs::create_dir_all(&zkin).unwrap();
+    let dump = [("PIL2_DUMP_ZKIN", "recursive1"), ("TMPDIR", zkin.to_str().unwrap())];
+    assert_ok(&prove(key, &dir.path("honest"), flags, &dump), "prove --aggregation");
     let proof = dir.path("honest/vadcop_final_proof.bin");
     let verkey = key.join("build/vadcop_final/vadcop_final.verkey.bin");
     let args = ["verify-stark", "--proof", proof.to_str().unwrap(), "--verkey", verkey.to_str().unwrap()];
@@ -328,6 +366,35 @@ fn aggregates(gpu: bool) {
     assert!(text.contains("Failed assert in template/function VerifyEvaluations"), "{tamper}:\n{text}");
     assert!(text.contains("of type Recursive1"), "{tamper}: not rejected by recursive1:\n{text}");
     assert_ok(&prove(key, &dir.path("outside"), flags, &tamper_env(Some(TAMPER_OUTSIDE[2]))), TAMPER_OUTSIDE[2]);
+    if !gpu {
+        recursive1_rejects_its_twins_input(key, &zkin, &dir);
+    }
+}
+
+/// DomSmall (air 1) and DomSmallTwin (air 2) share their PIL: each recursive1 takes its own input, not the other's.
+fn recursive1_rejects_its_twins_input(key: &Path, zkin: &Path, dir: &TestDir) {
+    let input = |air: usize| {
+        let name = format!("zkin_ag0_air{air}_i");
+        let file = fs::read_dir(zkin).unwrap().map(|e| e.unwrap().path());
+        let file = file.into_iter().find(|p| p.file_name().unwrap().to_string_lossy().starts_with(&name));
+        fs::read(file.unwrap_or_else(|| panic!("no recursive1 input of air {air}"))).unwrap()
+    };
+    let run = |from: usize, to: usize| {
+        let path = dir.path(&format!("swap{from}{to}")).join(format!("zkin_ag0_air{to}_trecursive1.bin"));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, input(from)).unwrap();
+        cli(&["prove-air", "-p", path.to_str().unwrap(), "-k", key.to_str().unwrap()], &[])
+    };
+    for air in [1, 2] {
+        assert_ok(&run(air, air), &format!("air {air}'s recursive1 on its own input"));
+    }
+    for (from, to) in [(1, 2), (2, 1)] {
+        assert_rejected(
+            &run(from, to),
+            &format!("air {to}'s recursive1 on air {from}'s input"),
+            "Error generating witness",
+        );
+    }
 }
 
 #[test]

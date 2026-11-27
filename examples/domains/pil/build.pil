@@ -27,14 +27,25 @@ airtemplate DomMain(const int N = 2**10) {
 
 // Its extended domain is under 256 rows (the GPU's small-domain launches).
 airtemplate DomSmall(const int N = 2**4) {
-    col fixed STEP = [1...];
     col witness a;
     domain FIRST = [1,0...];
     a * a * a === 125 domain FIRST;         // an im pol, so the stage 2 a STARK needs
-    (a - 'a - STEP) * (a - 'a - STEP) === 0 domain !FIRST;
+    (a - 'a - 1) * (a - 'a - 1) === 0 domain !FIRST;  // no fixed columns
+    domain ODD = [0,1];
+    a - 'a - 1 === 0 domain ODD;            // periodic, read on the GPU's every-other-row Q (qDeg 1, blowup 2)
+}
+// DomSmall again: with no fixed columns, only its circuitType tells the two apart.
+airtemplate DomSmallTwin(const int N = 2**4) {
+    col witness a;
+    domain FIRST = [1,0...];
+    a * a * a === 125 domain FIRST;         // an im pol, so the stage 2 a STARK needs
+    (a - 'a - 1) * (a - 'a - 1) === 0 domain !FIRST;  // no fixed columns
+    domain ODD = [0,1];
+    a - 'a - 1 === 0 domain ODD;            // periodic, read on the GPU's every-other-row Q (qDeg 1, blowup 2)
 }
 
 airgroup Domains {
     DomMain(N: 2**10);
     DomSmall(N: 2**4);
+    DomSmallTwin(N: 2**4);
 }
