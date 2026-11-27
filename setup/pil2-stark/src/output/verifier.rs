@@ -1,4 +1,5 @@
 use anyhow::{anyhow, Result};
+use proofman_common::stark_info::Boundary;
 use std::fs;
 
 use proofman_common::hash_family::{self, HashFamily};
@@ -75,10 +76,11 @@ fn prepare_verifier_rust(stark_info: &StarkInfo, verifier_info: &VerifierInfo, h
     lines.push(format!("use proofman_fields::{{Goldilocks, {}}};", hash_imports.join(", ")));
     if is_stir {
         lines.push(
-            "use crate::{stark_verify_stir, FriEvalGroup, FriEvalRef, StirParams, StirVerifierInfo};".to_string(),
+            "use crate::{stark_verify_stir, Boundary, Domain, FriEvalGroup, FriEvalRef, StirParams, StirVerifierInfo};"
+                .to_string(),
         );
     } else {
-        lines.push("use crate::{stark_verify, FriEvalGroup, FriEvalRef, VerifierInfo};".to_string());
+        lines.push("use crate::{stark_verify, Boundary, Domain, FriEvalGroup, FriEvalRef, VerifierInfo};".to_string());
     }
     lines.push("use crate::{AirConstraints, ColRef, ColType, LowerTables};".to_string());
     lines.push("use crate::VadcopFinalProof;".to_string());
@@ -110,6 +112,20 @@ fn prepare_verifier_rust(stark_info: &StarkInfo, verifier_info: &VerifierInfo, h
         .collect();
     let fri_ev_groups_str =
         format!("        fri_ev_groups: vec![\n            {}\n        ],", group_strs.join(",\n            "));
+    proofman_common::stark_info::validate_boundaries(&common.boundaries, common.stark_struct.n_bits as u32)
+        .map_err(|e| anyhow!("starkinfo boundaries: {e}"))?;
+    let boundary_strs: Vec<String> = common
+        .boundaries
+        .iter()
+        .map(|b| match b {
+            Boundary::EveryRow => "Boundary::EveryRow".to_string(),
+            Boundary::Domain(d) => format!(
+                "Boundary::Domain(Domain {{ cycle_bits: {}, offsets: vec!{:?}, complement: {} }})",
+                d.cycle_bits, d.offsets, d.complement
+            ),
+        })
+        .collect();
+    let boundaries_str = format!("        boundaries: vec![{}],", boundary_strs.join(", "));
 
     // Find q_index: the evMap index of the cm polynomial at stage nStages+1, stageId 0
     let q_index = (stark_info.cm_pols_map.iter().position(|p| p.stage == stark_info.n_stages + 1 && p.stage_id == 0))
@@ -158,6 +174,7 @@ fn prepare_verifier_rust(stark_info: &StarkInfo, verifier_info: &VerifierInfo, h
             lines.push(format!("        opening_points: vec![{}],", opening_points_str.join(", ")));
             lines.push(format!("        q_deg: {},", stark_info.q_deg));
             lines.push(format!("        q_index: {},", q_ev_index));
+            lines.push(boundaries_str.clone());
 
             lines.push("    }".to_string());
             lines.push("}\n".to_string());
@@ -192,6 +209,7 @@ fn prepare_verifier_rust(stark_info: &StarkInfo, verifier_info: &VerifierInfo, h
             lines.push(format!("            last_level_verification: {},", stir.last_level_verification));
             lines.push(format!("            hash_commits: {},", stir.hash_commits));
             lines.push("        },".to_string());
+            lines.push(boundaries_str.clone());
 
             lines.push("    }".to_string());
             lines.push("}\n".to_string());

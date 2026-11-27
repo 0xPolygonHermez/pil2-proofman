@@ -427,8 +427,8 @@ mod aggregation_arity_tests {
         });
         let gi: GlobalInfo = serde_json::from_value(json.clone()).unwrap();
         assert!(gi.global_constraint_labels().is_empty());
-        json["globalConstraintDag"] = serde_json::json!({"version": 1, "field": "gl", "extDim": 3,
-            "nodes": [[7, 0], [3, 0]], "roots": [[0, 1, "a.pil:3"], [1, 1, "a.pil:4"]]});
+        json["globalConstraintDag"] = serde_json::json!({"version": 2, "field": "gl", "extDim": 3,
+            "nodes": [[7, 0], [3, 0]], "roots": [[0, u32::MAX, "a.pil:3"], [1, u32::MAX, "a.pil:4"]]});
         let gi: GlobalInfo = serde_json::from_value(json).unwrap();
         assert_eq!(gi.global_constraint_labels(), ["a.pil:3", "a.pil:4"]);
     }

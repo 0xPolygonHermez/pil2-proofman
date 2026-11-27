@@ -7,7 +7,7 @@ use num_bigint::BigUint;
 use pil2_pilout::pilout::{self as pb, operand, SymbolType};
 use pil_info::core::from_pilout::{from_pilout, PiloutError};
 use pil_info::core::global::global_from_pilout;
-use pil_info::core::ir::{degree, Boundary, ColType, Expr};
+use pil_info::core::ir::{degree, Boundary, ColType, Domain, Expr};
 use pil_info::{FieldCfg, Opening};
 
 fn col(id: u32, offset: i64) -> Expr {
@@ -32,33 +32,64 @@ fn rejects_empty_constraint() {
 }
 
 #[test]
-fn deep_rejects_first_row_last_row_every_frame() {
-    for (c, name) in [(first_row(0), "firstRow"), (last_row(0), "lastRow"), (every_frame(0, 0, 1), "everyFrame")] {
+fn shplonk_rejects_a_domain_constraint() {
+    for c in [first_row(0), last_row(0), not_last_row(0)] {
         let p = pilout(&["a"], &[], vec![sub(witness(0, 0), constant("1"))], vec![c]);
-        match from_pilout(&p, 0, 0, &gl(), Opening::Deep).unwrap_err() {
-            PiloutError::BoundaryNotEveryRow { constraint: 0, line, boundary } => {
-                assert_eq!(boundary, name);
-                assert!(!line.is_empty());
-            }
+        match from_pilout(&p, 0, 0, &FieldCfg::bn128(), Opening::Shplonk).unwrap_err() {
+            PiloutError::BoundaryNotEveryRow { constraint: 0, line } => assert!(!line.is_empty()),
             e => panic!("unexpected {e:?}"),
         }
     }
 }
 
 #[test]
-fn shplonk_keeps_first_row_and_last_row() {
+fn deep_normalizes_the_domains() {
     let p = pilout(
         &["a"],
         &[],
         vec![sub(witness(0, 0), constant("1"))],
-        vec![first_row(0), last_row(0), every_frame(0, 1, 2), every_row(0)],
+        vec![first_row(0), last_row(0), not_last_row(0), every_row(0)],
     );
-    let cs = from_pilout(&p, 0, 0, &FieldCfg::bn128(), Opening::Shplonk).unwrap();
-    let b: Vec<_> = cs.constraints.iter().map(|c| c.boundary.clone()).collect();
-    assert_eq!(
-        b,
-        vec![Boundary::FirstRow, Boundary::LastRow, Boundary::EveryFrame { min: 1, max: 2 }, Boundary::EveryRow]
+    let cs = from_pilout(&p, 0, 0, &gl(), Opening::Deep).unwrap();
+    let b: Vec<_> = cs.constraints.iter().map(|c| cs.boundary(c).clone()).collect();
+    let d =
+        |offsets: &[u32], complement| Boundary::Domain(Domain { cycle_bits: 4, offsets: offsets.to_vec(), complement });
+    assert_eq!(b, vec![d(&[0], false), d(&[15], false), d(&[15], true), Boundary::EveryRow]);
+}
+
+/// Equal row sets are one boundary whatever the declaration: {0, 2, 4, ..} is cycle 2 offset 0, and the complement
+/// of the odd rows; a domain of every row is everyRow.
+#[test]
+fn equivalent_domains_are_one_boundary() {
+    let mut p = pilout(
+        &["a"],
+        &[],
+        vec![sub(witness(0, 0), constant("1"))],
+        vec![on_domain(0, 2), off_domain(0, 3), on_domain(0, 4), every_row(0)],
     );
+    p.air_groups[0].airs[0].domains.extend([
+        pb::Domain { cycle_bits: 2, offsets: vec![0, 2] },
+        pb::Domain { cycle_bits: 1, offsets: vec![1] },
+        pb::Domain { cycle_bits: 1, offsets: vec![0, 1] },
+    ]);
+    let cs = from_pilout(&p, 0, 0, &gl(), Opening::Deep).unwrap();
+    let even = Boundary::Domain(Domain { cycle_bits: 1, offsets: vec![0], complement: false });
+    assert_eq!(cs.boundaries, vec![Boundary::EveryRow, even]);
+}
+
+#[test]
+fn rejects_a_bad_domain() {
+    let one = |c: pb::Constraint, d: pb::Domain| {
+        let mut p = pilout(&["a"], &[], vec![sub(witness(0, 0), constant("1"))], vec![c]);
+        p.air_groups[0].airs[0].domains.push(d);
+        from_pilout(&p, 0, 0, &gl(), Opening::Deep).unwrap_err()
+    };
+    let e = one(on_domain(0, 9), pb::Domain { cycle_bits: 1, offsets: vec![0] });
+    assert_eq!(e, PiloutError::UnknownDomain { constraint: 0, domain: 9 });
+    let e = one(on_domain(0, 2), pb::Domain { cycle_bits: 5, offsets: vec![0] }).to_string();
+    assert!(e.contains("domain 2") && e.contains("exceeds N=2^4"), "{e}");
+    let e = one(off_domain(0, 2), pb::Domain { cycle_bits: 0, offsets: vec![0] }).to_string();
+    assert!(e.contains("not domain 2") && e.contains("selects no row"), "{e}");
 }
 
 #[test]

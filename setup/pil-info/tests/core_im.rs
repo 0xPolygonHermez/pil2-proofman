@@ -192,3 +192,55 @@ fn search_is_iterative_on_a_deep_chain() {
     let set = std::thread::spawn(move || search_im(&cs, &policies()[0], 3)).join().expect("no stack overflow");
     assert!(set.is_ok());
 }
+
+// ---- domains: the zerofier's degree ---------------------------------------------------------------
+
+fn on(
+    exprs: Vec<pil2_pilout::pilout::Expression>,
+    c: pil2_pilout::pilout::Constraint,
+) -> pil_info::core::ir::ConstraintSystem {
+    cs_of(&pilout(&["a", "b", "c", "d"], &[], exprs, vec![c]))
+}
+
+/// `Z_H/Z_D` adds 1 unless `|D| + d > N`: a degree-3 root reads 4 on the first row (1 + 3 <= 16) and 3 on every
+/// row but the last (15 + 3 > 16).
+#[test]
+fn a_domain_adds_its_zerofier_degree() {
+    let cs = on(chain(), first_row(1));
+    assert_eq!(check_im(&cs, &choice(&[]), 4, true).unwrap().root_degrees, vec![4]);
+    assert_eq!(
+        check_im(&cs, &choice(&[]), 3, true).unwrap_err(),
+        ImError::RootTooHigh { constraint: 0, degree: 4, max: 3 }
+    );
+    let cs = on(chain(), not_last_row(1));
+    assert_eq!(check_im(&cs, &choice(&[]), 3, true).unwrap().root_degrees, vec![3]);
+}
+
+/// The search keeps a domain root within the bound once its zerofier is counted: a degree-3 root on the first row
+/// reads 4 without intermediates, so the search must promote one.
+#[test]
+fn the_search_counts_the_zerofier() {
+    let policy = DegreePolicy::FromBlowup { blowup_bits: 1 };
+    for c in [first_row(1), not_last_row(1)] {
+        let cs = on(chain(), c);
+        let set = search_im(&cs, &policy, 3).unwrap();
+        check_im(&cs, &im_order(&cs, &set).unwrap(), 3, true).unwrap();
+    }
+    assert!(!search_im(&on(chain(), first_row(1)), &policy, 3).unwrap().is_empty());
+}
+
+#[test]
+fn search_output_is_checked_with_domains() {
+    let mut checked = 0;
+    for seed in 0..200 {
+        let (_, cs) = random_pilout_in(seed, pil_info::Opening::Deep, true);
+        for policy in policies().into_iter().filter(stark_floor) {
+            let Ok(set) = search_im(&cs, &policy, quotient_dim(&cs, &choice(&[])).unwrap() as usize) else { continue };
+            let im = im_order(&cs, &set).unwrap();
+            let max = policy.max_constraint_degree() as u32;
+            check_im(&cs, &im, max, true).unwrap_or_else(|e| panic!("seed {seed} {policy:?}: {e:?}"));
+            checked += 1;
+        }
+    }
+    assert!(checked > 300, "{checked}");
+}

@@ -7,8 +7,8 @@ mod eval {
     use proofman_fields::{CubicExtensionField, Goldilocks};
 
     use pil_info::core::dag::format::{ConstraintDag, DagNode};
-    use pil_info::core::dag::lower_code::{stark_roots, CodeOp, LowerCtx, LowerTables, Operand, VerifierCode};
     use pil_info::core::dag::fold_roots;
+    use pil_info::core::dag::lower_code::{roots, CodeOp, LowerCtx, LowerTables, Operand, VerifierCode};
 
     use crate::types::{goldilocks_u64, GOLDILOCKS_MODULUS};
 
@@ -23,7 +23,8 @@ mod eval {
         pub proof_values: Vec<Goldilocks>,
         pub air_values: Vec<Goldilocks>,
         pub airgroup_values: Vec<Goldilocks>,
-        pub zi: E3,
+        /// `Zi` of each boundary; 0 is everyRow.
+        pub zi: Vec<E3>,
     }
 
     use crate::output::test_support::common::Rng;
@@ -56,7 +57,7 @@ mod eval {
             proof_values,
             air_values,
             airgroup_values,
-            zi: e3(&mut r),
+            zi: (0..4).map(|_| e3(&mut r)).collect(),
         }
     }
 
@@ -96,11 +97,13 @@ mod eval {
             Operand::AirgroupValue { id, .. } => {
                 value(&t.airgroup_values_stage, &inp.airgroup_values, id, "airgroup value")?
             }
-            Operand::Zi { .. } => inp.zi,
+            Operand::Zi { boundary } => {
+                *inp.zi.get(boundary as usize).ok_or_else(|| anyhow!("no Zi of boundary {boundary}"))?
+            }
         })
     }
 
-    /// `fold_roots` of the roots' values times `inp.zi`.
+    /// `fold_roots` of the roots' values, each domain root times its `Zi`, then times `Zi(0)`.
     pub fn eval_dag(dag: &ConstraintDag, ctx: &LowerCtx, inp: &GlInputs) -> Result<E3> {
         let mut v: Vec<E3> = Vec::with_capacity(dag.nodes.len());
         for (i, n) in dag.nodes.iter().enumerate() {
@@ -118,13 +121,21 @@ mod eval {
             v.push(x);
         }
         let vc = operand(&ctx.vc_operand().map_err(|e| anyhow!("{e:?}"))?, ctx, inp)?;
-        let roots = stark_roots(dag)
+        let zi = |b: u32| inp.zi.get(b as usize).copied().ok_or_else(|| anyhow!("no Zi of boundary {b}"));
+        let roots = roots(dag)
             .map_err(|e| anyhow!("{e:?}"))?
             .into_iter()
-            .map(|r| v.get(r as usize).copied().ok_or_else(|| anyhow!("root {r} is not a node")))
+            .map(|(r, b)| {
+                let x = v.get(r as usize).copied().ok_or_else(|| anyhow!("root {r} is not a node"))?;
+                if b == 0 {
+                    Ok(x)
+                } else {
+                    Ok(x * zi(b)?)
+                }
+            })
             .collect::<Result<Vec<_>>>()?;
         let c = fold_roots(roots, |acc| vc * acc, |acc, c| acc + c).ok_or_else(|| anyhow!("the DAG has no roots"))?;
-        Ok(c * inp.zi)
+        Ok(c * zi(0)?)
     }
 
     /// The value of the last instruction of lowered `code`.
@@ -159,7 +170,7 @@ mod tests {
     use pil_info::core::dag::build::build_dag;
     use pil_info::core::dag::format::{DagBoundary, DagNode, DagRoot};
     use pil_info::core::dag::format::ConstraintDag;
-    use pil_info::core::dag::lower_code::{lower_to_code, Fold};
+    use pil_info::core::dag::lower_code::lower_to_code;
     use proofman_fields::Goldilocks;
     use pil_info::core::im::im_column_id;
     use pil_info::core::ir::{eval_expr, ColRef, ColType, Env, Expr};
@@ -250,7 +261,7 @@ mod tests {
             .filter(|i| !used.contains(i))
             .map(|node| DagRoot { node, boundary: DagBoundary::EveryRow, label: format!("r{node}") })
             .collect();
-        ConstraintDag { version: 1, field: "gl".into(), ext_dim: 3, nodes, roots }
+        ConstraintDag { version: 2, field: "gl".into(), ext_dim: 3, nodes, roots }
     }
 
     #[test]
@@ -260,7 +271,7 @@ mod tests {
             let dag = random_dag(seed);
             dag.validate(&pil_info::FieldCfg::goldilocks()).unwrap();
             let inp = random_inputs(ctx.tables(), seed);
-            let ops = lower_to_code(&dag, &ctx, Fold::Stark).unwrap();
+            let ops = lower_to_code(&dag, &ctx).unwrap();
             let (got, want) = (eval_code(&ops, &ctx, &inp).unwrap(), eval_dag(&dag, &ctx, &inp).unwrap());
             assert_eq!(got, want, "seed {seed}");
         }
@@ -286,11 +297,11 @@ mod tests {
             let native = native.unwrap();
             let ctx = LowerCtx::new(t.clone()).unwrap();
             let inp = random_inputs(t, seed);
-            let want = eval_code(&lower_to_code(dag, &ctx, Fold::Stark).unwrap(), &ctx, &inp).unwrap();
-            let got = native.eval(&inp.challenges, &inp.evals, &inp.publics, inp.zi).unwrap();
+            let want = eval_code(&lower_to_code(dag, &ctx).unwrap(), &ctx, &inp).unwrap();
+            let got = native.eval(&inp.challenges, &inp.evals, &inp.publics, &inp.zi).unwrap();
             assert_eq!(got, want, "seed {seed}");
             // an input shorter than a leaf reads is a refusal, not a panic
-            assert!(native.eval(&inp.challenges, &[], &inp.publics, inp.zi).is_none() || inp.evals.is_empty());
+            assert!(native.eval(&inp.challenges, &[], &inp.publics, &inp.zi).is_none() || inp.evals.is_empty());
             true
         };
         let t = tiny_ctx().tables().clone();
@@ -322,7 +333,7 @@ mod tests {
             let mut inp = random_inputs(&si.lower_tables, k as u64);
             inp.evals.iter_mut().for_each(|e| *e = base(&fe(e[0])));
             inp.challenges.iter_mut().for_each(|e| *e = base(&fe(e[0])));
-            inp.zi = base(&fe(inp.zi[0]));
+            inp.zi.iter_mut().for_each(|e| *e = base(&fe(e[0])));
             let mut env = Env::default();
             let ev_of = |id: u64, prime: i64| {
                 si.ev_map
@@ -355,7 +366,7 @@ mod tests {
             let mut it = roots.into_iter();
             let first = it.next().unwrap();
             let acc = it.fold(first, |acc, c| (&vc * acc + c) % &p);
-            let want = acc * fe(inp.zi[0]) % &p;
+            let want = acc * fe(inp.zi[0][0]) % &p;
             let got = eval_dag(&dag, &LowerCtx::new(si.lower_tables.clone()).unwrap(), &inp).unwrap();
             assert_eq!((fe(got[0]), got[1].is_zero(), got[2].is_zero()), (want, true, true), "pilout {k}");
         }

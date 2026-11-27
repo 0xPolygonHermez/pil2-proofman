@@ -5,7 +5,7 @@
 use anyhow::Result;
 use serde_json::Value;
 
-use super::constraint_roots::constraint_roots;
+use super::constraint_roots::{constraint_roots, Domains};
 use super::lib_params::{parse_stark_info, KeyData, KeyOpts};
 use super::{KeyVerifier, Pil2CircomOptions};
 use proofman_common::hash_family::HashFamily;
@@ -35,7 +35,12 @@ pub(crate) fn gen_stark_verifier_gl(
     let sfx = key_suffix(si);
     let info = parse_stark_info(si)?;
     let (dag, ctx) = super::dag_and_ctx(&info, vi)?;
-    let roots = constraint_roots(&sfx, &dag, &ctx)?;
+    let roots = constraint_roots(
+        &sfx,
+        &dag,
+        &ctx,
+        &Domains { n_bits: info.stark_struct.n_bits as u32, boundaries: &info.boundaries },
+    )?;
     let data = KeyData::new(
         &info,
         &KeyOpts {
@@ -112,7 +117,7 @@ pub(crate) mod tests {
     /// Roots: cm0 * cm2' - alpha, and the quotient column read as is.
     pub(crate) fn verifier_info() -> Value {
         json!({ "constraintDag": {
-            "version": 1, "field": "gl", "extDim": 3,
+            "version": 2, "field": "gl", "extDim": 3,
             "nodes": [[5, 0, 0, -1], [5, 0, 2, 1], [2, 0, 1], [6, 2, 0], [1, 2, 3]],
             "roots": [[4, 0, "c0"], [1, 0, "q"]]
         }})

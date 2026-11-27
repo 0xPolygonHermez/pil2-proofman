@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use serde::Deserialize;
 
-pub use proofman_verifier::{LowDegreeLayout, ProofLayout, StirParams};
+pub use proofman_verifier::{validate_boundaries, Boundary, Domain, LowDegreeLayout, ProofLayout, StirParams};
 
 #[derive(Default, Deserialize, Debug, Clone)]
 pub struct SecurityInfo {
@@ -287,6 +287,9 @@ pub struct StarkInfo {
 
     #[serde(rename = "openingPoints")]
     pub opening_points: Vec<i64>,
+
+    /// everyRow, then the constraint domains; a constraint's `boundaryId` indexes it.
+    pub boundaries: Vec<Boundary>,
 
     #[serde(rename = "qDeg")]
     pub q_deg: u64,

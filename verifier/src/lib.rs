@@ -17,6 +17,7 @@ extern crate alloc;
 mod log;
 
 mod constraints;
+mod domain;
 mod layout;
 mod multiproof;
 mod proof;
@@ -26,6 +27,7 @@ mod verifier;
 
 pub use constraint_dag::{ColRef, ColType, DagError, LowerTables};
 pub use constraints::*;
+pub use domain::zi_vector;
 pub use layout::*;
 pub use multiproof::*;
 pub use proof::*;

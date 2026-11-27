@@ -35,33 +35,23 @@ fn cubic_pilout(boundary: pb::Constraint) -> pb::PilOut {
     )
 }
 
-type Kind = (&'static str, fn(u32) -> pb::Constraint);
-
-fn off_every_row() -> [Kind; 3] {
-    [("firstRow", first_row), ("lastRow", last_row), ("everyFrame", |i| every_frame(i, 0, 1))]
-}
-
-/// A linear root: qDeg 0 everyRow, 1 off it (pilfflonk/docs/protocol.md#degree-search, δ = 1).
+/// pilfflonk proves everyRow constraints only; a domain constraint is refused at ingestion.
 #[test]
-fn qdeg_adds_the_boundary_degree_to_a_linear_root() {
+fn a_domain_constraint_is_refused() {
     let p = |b| pilout(&["a", "b"], &[], vec![sub(witness(0, 0), witness(1, 0))], vec![b]);
     assert_eq!(new(&p(every_row(0)), &cfg(4)).unwrap().q_deg, 0);
-    for (name, b) in off_every_row() {
-        assert_eq!(new(&p(b(0)), &cfg(4)).unwrap().q_deg, 1, "{name}");
+    for b in [first_row(0), last_row(0), not_last_row(0)] {
+        let e = new(&p(b), &cfg(4)).err().expect("refused");
+        assert!(e.to_string().contains("pilfflonk takes only everyRow"), "{e}");
     }
 }
 
-/// nImPols + qDeg ties go to the lowest degree (2): everyRow promotes `w0·w1` (root 2, qDeg 1); off everyRow the
-/// root is `im·w2·Z` (3), so the search promotes both expressions to keep qDeg 1.
+/// nImPols + qDeg ties go to the lowest degree (2): everyRow promotes `w0·w1` (root 2, qDeg 1).
 #[test]
 fn qdeg_of_a_cubic_follows_the_search() {
     for max in [3, 4, 9] {
         let r = new(&cubic_pilout(every_row(1)), &cfg(max)).unwrap();
         assert_eq!((r.q_deg, n_im(&r)), (1, 1), "everyRow max {max}");
-        for (name, b) in off_every_row() {
-            let r = new(&cubic_pilout(b(1)), &cfg(max)).unwrap();
-            assert_eq!((r.q_deg, n_im(&r)), (1, 2), "{name} max {max}");
-        }
     }
 }
 
@@ -71,15 +61,6 @@ fn qdeg_of_a_cubic_follows_the_search() {
 fn no_constraints_is_a_clear_error() {
     let e = new(&pilout(&["a"], &[], vec![], vec![]), &cfg(4)).err().expect("refused");
     assert!(e.to_string().contains("no constraint"), "{e}");
-}
-
-#[test]
-fn first_row_only_sets_up() {
-    let p = pilout(&["a", "b"], &[], vec![sub(witness(0, 0), witness(1, 0))], vec![first_row(0)]);
-    let r = new(&p, &cfg(4)).unwrap();
-    assert_eq!(r.boundaries.len(), 2);
-    let p = pilout(&["a", "b"], &[], vec![mul(witness(0, 0), witness(1, 0))], vec![first_row(0)]);
-    assert_eq!(new(&p, &cfg(2)).unwrap().q_deg, 1);
 }
 
 // ---- compiled fixtures (PIL2C_EXEC) ----

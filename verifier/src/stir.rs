@@ -31,8 +31,9 @@ use proofman_fields::{
 use crate::constraints::AirConstraints;
 use crate::layout::{merkle_proof_levels, sibling_words};
 use crate::multiproof::{expand_stir_checked, Proven};
+use crate::domain::zerofiers;
 use crate::replay::{prefix_transcript, stir_transcript, StirTranscript};
-use crate::verifier::{deep_denominators_inv, DeepQueryConsts, FriEvalGroup};
+use crate::verifier::{deep_denominators_inv, Boundary, DeepQueryConsts, FriEvalGroup};
 
 type E3 = CubicExtensionField<Goldilocks>;
 
@@ -139,6 +140,8 @@ pub struct StirVerifierInfo {
     /// The DEEP polynomial's evaluation table, the same one FRI's `VerifierInfo` carries.
     pub fri_ev_groups: Vec<FriEvalGroup>,
     pub stir: StirParams,
+    /// The starkinfo's boundaries; `q_verify`'s `zi[b]` is boundary `b`'s zerofier at xi.
+    pub boundaries: Vec<Boundary>,
 }
 
 /// The flat proof's size in bytes, publics excluded.
@@ -1079,12 +1082,9 @@ where
         return false;
     };
 
-    let x_n = xi_challenge.pow(1 << verifier_info.n_bits);
-
-    let z_n = x_n - Goldilocks::ONE;
-    let z_n_inv = z_n.inverse();
-    // the only STARK zerofier is everyRow
-    let zi = z_n_inv;
+    let Some((x_n, zi)) = zerofiers(xi_challenge, verifier_info.n_bits, &verifier_info.boundaries) else {
+        return false;
+    };
 
     v_debug!("Verifying proof");
 
@@ -1196,7 +1196,7 @@ where
         x_acc *= x_n;
     }
 
-    let Some(q_val) = constraints.eval(&challenges, &evals, &publics, zi) else {
+    let Some(q_val) = constraints.eval(&challenges, &evals, &publics, &zi) else {
         v_error!("the constraints read past the proof's evaluations, challenges or publics");
         return false;
     };

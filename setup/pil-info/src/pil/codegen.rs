@@ -415,6 +415,27 @@ fn fix_expression(r: &mut CodeRef, ctx: &mut CodeGenCtx) {
 // buildCode
 // ---------------------------------------------------------------------------
 
+/// A constraint promoted whole to an im pol reads as its column: one copy, so the code is not empty.
+pub fn im_pol_copy_code(
+    ctx: &mut CodeGenCtx,
+    symbols: &[SymbolInfo],
+    expressions: &[Expression],
+    exp_id: usize,
+) -> Result<()> {
+    let exp = Expression {
+        op: "exp".to_string(),
+        id: Some(exp_id),
+        row_offset: Some(0),
+        dim: expressions[exp_id].dim,
+        ..Default::default()
+    };
+    let src = eval_exp(ctx, symbols, expressions, &exp, 0)?;
+    let dest = make_ref("tmp", ctx.tmp_used, src.dim);
+    ctx.tmp_used += 1;
+    ctx.code.push(CodeEntry { op: "copy".to_string(), dest, src: vec![src] });
+    Ok(())
+}
+
 /// Finalize generated code: resolve expression references to temporaries and return the code block.
 ///
 /// Resets the context for re-use.

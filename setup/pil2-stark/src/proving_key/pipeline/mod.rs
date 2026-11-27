@@ -60,6 +60,8 @@ pub struct AirShape {
     pub proof_values: Vec<u32>,
     pub air_values: Vec<u32>,
     pub airgroup_values: Vec<(u32, pil_info::core::pilout_core::AggType)>,
+    /// The starkinfo boundaries: the DAG's roots name them by id only.
+    pub boundaries: Vec<pil_info::core::ir::Boundary>,
 }
 
 /// External tools and include paths the steps call.

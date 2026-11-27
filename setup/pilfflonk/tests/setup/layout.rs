@@ -260,18 +260,22 @@ fn what_the_passes_refuse_is_an_error() {
     assert!(err.to_string().starts_with("the symbolic passes (pil-info) failed: invalid pilout: "), "{err}");
 }
 
-/// pilfflonk has only everyRow constraints: a firstRow, lastRow or everyFrame constraint is refused.
+/// pilfflonk has only everyRow constraints: a constraint on a domain or its complement is refused.
 #[test]
 fn pilfflonk_rejects_non_every_row_constraints() {
     use constraint::Constraint as C;
     let e = || Some(operand::Expression { idx: 0 });
     let refused = [
-        C::FirstRow(constraint::FirstRow { expression_idx: e(), debug_line: None }),
-        C::LastRow(constraint::LastRow { expression_idx: e(), debug_line: None }),
-        C::EveryFrame(constraint::EveryFrame { expression_idx: e(), offset_min: 1, offset_max: 0, debug_line: None }),
+        C::DomainRows(constraint::DomainRows { domain_idx: 0, expression_idx: e(), debug_line: None }),
+        C::ComplementDomainRows(constraint::ComplementDomainRows {
+            domain_idx: 0,
+            expression_idx: e(),
+            debug_line: None,
+        }),
     ];
     for c in refused {
         let mut pilout = offsets_pilout();
+        the_air(&mut pilout).domains = vec![pb::Domain { cycle_bits: 1, offsets: vec![0] }];
         the_air(&mut pilout).constraints = vec![pb::Constraint { constraint: Some(c.clone()) }];
         assert!(setup_air(&pilout, 9).is_err(), "{c:?}");
     }

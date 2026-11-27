@@ -8,7 +8,7 @@ use common::*;
 use pil2_pilout::pilout::{self as pb, operand, SymbolType};
 use pil_info::core::from_pilout::from_pilout;
 use pil_info::core::im::{check_im, ImChoice};
-use pil_info::core::ir::{Boundary, ColRef, ColType, ConstraintSystem, Expr, Hint, HintField, HintValue};
+use pil_info::core::ir::{Boundary, ColRef, ColType, ConstraintSystem, Domain, Expr, Hint, HintField, HintValue};
 use pil_info::core::layout::{layout, Layout, LayoutParams};
 use pil_info::core::openings::{fri_batch_size, openings, EvEntry, Openings, OpeningsError};
 use pil_info::core::project::{stark_info, StarkParams, VerifierView};
@@ -365,16 +365,15 @@ fn boundaries_are_every_row_only_for_deep() {
         let o = openings(cs, &im, &l).unwrap();
         stark_info(cs, &im, &chk, &l, &o, &params()).boundaries
     };
-    // Deep: always everyRow
+    // everyRow alone
     assert_eq!(project(&system(chain(), &[1]), true), [Boundary::EveryRow]);
-    // Shplonk: `ConstraintSystem::boundaries`, everyRow first then the others in first-appearance order
+    // `ConstraintSystem::boundaries`: everyRow first, then the domains in first-appearance order
     let e = vec![sub(witness(0, 0), constant("1"))];
-    let cons = vec![last_row(0), every_row(0), first_row(0), last_row(0), every_frame(0, 0, 1)];
-    let cs = from_pilout(&pilout(&["a", "b", "c", "d"], &[], e, cons), 0, 0, &gl(), Opening::Shplonk).unwrap();
-    assert_eq!(
-        project(&cs, false),
-        [Boundary::EveryRow, Boundary::LastRow, Boundary::FirstRow, Boundary::EveryFrame { min: 0, max: 1 }]
-    );
+    let cons = vec![last_row(0), every_row(0), first_row(0), last_row(0), not_last_row(0)];
+    let cs = from_pilout(&pilout(&["a", "b", "c", "d"], &[], e, cons), 0, 0, &gl(), Opening::Deep).unwrap();
+    let d =
+        |offsets: &[u32], complement| Boundary::Domain(Domain { cycle_bits: 4, offsets: offsets.to_vec(), complement });
+    assert_eq!(project(&cs, true), [Boundary::EveryRow, d(&[15], false), d(&[0], false), d(&[15], true)]);
 }
 
 /// A lone base-field root still gives an extension Q (the provers write Q as one): its pieces and its arena entry.

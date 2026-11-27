@@ -1,11 +1,14 @@
 //! Strict pilout -> ConstraintSystem; rejects, never repairs.
 
+use std::collections::BTreeMap;
+
 use num_bigint::BigUint;
 use pil2_pilout::pilout as pb;
 
+use super::domain::normalize;
 use super::ir::{
-    col_dim, map_expr, visit, Boundary, ColType, Column, Constraint, ConstraintSystem, CustomCommit, Expr, Hint,
-    HintField, HintValue, Lengths, NamedValue,
+    col_dim, map_expr, visit, Boundary, Domain, ColType, Column, Constraint, ConstraintSystem, CustomCommit, Expr,
+    Hint, HintField, HintValue, Lengths, NamedValue,
 };
 use super::pilout_core::{self as pc, AggType, AirGroupValue, PiloutCore, SymbolKind};
 pub(crate) use super::pilout_core::bad;
@@ -275,16 +278,61 @@ fn lower_expression(e: &pc::Expression, i: usize, t: &Tables) -> Result<Expr, Pi
     lower_op(op, |o| lower_operand(o, i, t))
 }
 
-fn lower_constraint(k: usize, c: &pc::Constraint, n_exprs: usize, opening: Opening) -> Result<Constraint, PiloutError> {
+/// The air's domains, normalized once each into `list` (everyRow first): a constraint's boundary is its index there.
+struct Domains<'a> {
+    decls: &'a [pc::DomainDecl],
+    names: Vec<String>,
+    n_bits: u32,
+    opening: Opening,
+    ids: BTreeMap<(u32, bool), u32>,
+    list: Vec<Boundary>,
+}
+
+impl Domains<'_> {
+    fn boundary(&mut self, k: usize, rows: &pc::Rows) -> Result<u32, PiloutError> {
+        let (idx, complement) = match *rows {
+            pc::Rows::EveryRow => return Ok(0),
+            pc::Rows::Domain(i) => (i, false),
+            pc::Rows::Complement(i) => (i, true),
+        };
+        if let Some(&id) = self.ids.get(&(idx, complement)) {
+            return Ok(id);
+        }
+        let decl = self.decls.get(idx as usize).ok_or(PiloutError::UnknownDomain { constraint: k, domain: idx })?;
+        let raw = Domain { cycle_bits: decl.cycle_bits, offsets: decl.offsets.clone(), complement };
+        let name = self.names.get(idx as usize).cloned().unwrap_or_else(|| format!("domain {idx}"));
+        let name = if complement { format!("not {name}") } else { name };
+        let b = normalize(&raw, self.n_bits, &name).map_err(PiloutError::InvalidDomain)?;
+        // equal row sets are one boundary; below the ingestion limit
+        let id = match self.list.iter().position(|x| *x == b) {
+            Some(id) => id as u32,
+            None => {
+                self.list.push(b);
+                (self.list.len() - 1) as u32
+            }
+        };
+        self.ids.insert((idx, complement), id);
+        Ok(id)
+    }
+}
+
+fn lower_constraint(
+    k: usize,
+    c: &pc::Constraint,
+    n_exprs: usize,
+    domains: &mut Domains,
+) -> Result<Constraint, PiloutError> {
     // an absent debug line is an empty label
     let label = c.debug_line.clone().unwrap_or_default();
-    if opening == Opening::Deep && c.kind != Boundary::EveryRow {
-        return Err(PiloutError::BoundaryNotEveryRow { constraint: k, line: label, boundary: c.kind.name().into() });
+    let boundary = domains.boundary(k, &c.kind)?;
+    // pilfflonk proves everyRow constraints only
+    if domains.opening == Opening::Shplonk && boundary != 0 {
+        return Err(PiloutError::BoundaryNotEveryRow { constraint: k, line: label });
     }
     if c.expression_idx as usize >= n_exprs {
         return Err(bad(c.expression_idx as usize, "constraint expression out of range"));
     }
-    Ok(Constraint { e: Expr::Ref(c.expression_idx), boundary: c.kind.clone(), label })
+    Ok(Constraint { e: Expr::Ref(c.expression_idx), boundary, label })
 }
 
 fn lower_hint_field(f: &pc::HintField, hint: &str, t: &Tables) -> Result<HintField, PiloutError> {
@@ -318,6 +366,17 @@ fn of_air(core: &PiloutCore, kind: SymbolKind, airgroup: u32, air: Option<u32>) 
     core.symbols
         .iter()
         .filter(move |s| s.kind == kind && s.air_group_id == Some(airgroup) && air.is_none_or(|a| s.air_id == Some(a)))
+}
+
+/// The name of each of the air's `n` domains: its DOMAIN symbol's, else `domain <i>`.
+fn domain_names(core: &PiloutCore, airgroup: u32, air: u32, n: usize) -> Vec<String> {
+    let mut names: Vec<String> = (0..n).map(|i| format!("domain {i}")).collect();
+    for s in of_air(core, SymbolKind::Domain, airgroup, Some(air)) {
+        if let Some(name) = names.get_mut(s.id as usize) {
+            name.clone_from(&s.name);
+        }
+    }
+    names
 }
 
 /// Columns of `symbols`, arrays expanded, ids from `base` of each symbol's stage.
@@ -480,6 +539,7 @@ fn check_limits(core: &PiloutCore, a: &pc::Air) -> Result<(), PiloutError> {
     let tables = [
         a.expressions.len(),
         a.constraints.len(),
+        a.domains.len(),
         sum(&a.stage_widths),
         a.n_fixed_cols as usize,
         a.n_periodic_cols as usize,
@@ -566,12 +626,20 @@ fn lower(
     let mut numbered = vec![Expr::Const(BigUint::default()); exprs.len()];
     exprs.iter().zip(&new).for_each(|(e, &k)| numbered[k as usize] = renumber(e, &new, p));
     let exprs = numbered;
+    let mut domains = Domains {
+        decls: &a.domains,
+        names: domain_names(core, g32, a32, a.domains.len()),
+        n_bits: rows.trailing_zeros(),
+        opening,
+        ids: BTreeMap::new(),
+        list: vec![Boundary::EveryRow],
+    };
     let constraints = a
         .constraints
         .iter()
         .enumerate()
         .map(|(k, c)| {
-            lower_constraint(k, c, exprs.len(), opening).map(|c| Constraint { e: renumber(&c.e, &new, p), ..c })
+            lower_constraint(k, c, exprs.len(), &mut domains).map(|c| Constraint { e: renumber(&c.e, &new, p), ..c })
         })
         .collect::<Result<Vec<_>, _>>()?;
 
@@ -666,5 +734,6 @@ fn lower(
         airgroup_values,
         hints,
         custom_commits,
+        boundaries: domains.list,
     })
 }

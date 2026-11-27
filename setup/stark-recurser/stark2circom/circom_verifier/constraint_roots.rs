@@ -1,17 +1,87 @@
 //! The air's constraints at xi from the constraint DAG, one signal per operation node. GL:
 //! `ConstraintRoots<suffix>`, one root each (`lower_roots`), its signals in part templates (`in_parts`); the
-//! fold, Zi and the Q check are the library's (`verifier/stark_verifier.circom`). BN128: `ConstraintEval`, the roots folded with
-//! `lower_to_code` in lazily reduced `GL*` templates (`verifier/stark_verifier_bn128.circom`).
+//! fold, Zi and the Q check are the library's (`verifier/stark_verifier.circom`); a domain root leaves already times
+//! its `Zh/V_O` (`V_O` for a complement). BN128: `ConstraintEval`, the roots folded with `lower_to_code` in lazily
+//! reduced `GL*` templates (`verifier/stark_verifier_bn128.circom`), the domain zerofiers computed in it.
 //! Global constraints: `GlobalConstraints` of vadcop_final from the global DAG, each root `=== 0`.
 
 use std::collections::{BTreeSet, HashMap};
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use pil_info::core::dag::format::{ConstraintDag, DagNode};
 use pil_info::core::dag::global::{GlobalLeaf, GlobalTables};
-use pil_info::core::dag::lower_code::{
-    lower_roots, lower_to_code, CodeOp, Fold, Instr, LowerCtx, Operand, Src, VerifierCode,
-};
+use pil_info::core::dag::lower_code::{lower_roots, lower_to_code, CodeOp, Instr, LowerCtx, Operand, Src, VerifierCode};
+use proofman_common::stark_info::{Boundary, Domain};
+use proofman_fields::{Field, Goldilocks, PrimeField64};
+
+// ── Domain zerofiers: `Zh/V_O` (or `V_O`) at xi, `V_O(X) = prod (X^(N/2^c) - w(c)^o)`, `Zh = xi^N - 1` ──────
+
+/// What a domain root's zerofier reads: the trace size and the key's starkinfo boundaries (0 is everyRow).
+#[derive(Clone, Copy)]
+pub(crate) struct Domains<'a> {
+    pub n_bits: u32,
+    pub boundaries: &'a [Boundary],
+}
+
+/// `w(c)^o`, a root of a domain's `V_O`.
+fn domain_root(cycle_bits: u32, offset: u32) -> u64 {
+    Goldilocks::new(Goldilocks::W[cycle_bits as usize]).exp_u64(u64::from(offset)).as_canonical_u64()
+}
+
+/// The challenge index of xi: the stage after std_vc's, stageId 0.
+pub(crate) fn xi_index(ctx: &LowerCtx) -> Result<usize> {
+    let t = ctx.tables();
+    let (vc_stage, _) = *t.challenges.get(t.vc).context("no std_vc")?;
+    t.challenges.iter().position(|&(s, id)| s == vc_stage + 1 && id == 0).context("no xi challenge after std_vc")
+}
+
+impl<'a> Domains<'a> {
+    /// The domains `used` names (everyRow left out); `lib_params::parse_stark_info` validated the list.
+    fn used(&self, used: impl IntoIterator<Item = u32>) -> Result<Vec<(u32, &'a Domain)>> {
+        let used: BTreeSet<u32> = used.into_iter().filter(|&b| b != 0).collect();
+        used.into_iter()
+            .map(|b| match self.boundaries.get(b as usize) {
+                Some(Boundary::Domain(d)) => Ok((b, d)),
+                _ => bail!("boundary {b} is not a starkinfo domain"),
+            })
+            .collect()
+    }
+
+    /// GL: `zd_<b>[3]` of each used domain, from `zp_j = xi^(2^j)`.
+    fn gl_lines(&self, ctx: &LowerCtx, used: impl IntoIterator<Item = u32>) -> Result<String> {
+        let domains = self.used(used)?;
+        if domains.is_empty() {
+            return Ok(String::new());
+        }
+        let xi = format!("challenges[{}]", xi_index(ctx)?);
+        let n = self.n_bits as usize;
+        let mut out = format!("    // the domain zerofiers at xi\n    signal zp_0[3] <== {xi};\n");
+        for j in 1..=n {
+            out += &format!("    signal zp_{j}[3] <== CMul()(zp_{}, zp_{});\n", j - 1, j - 1);
+        }
+        out += &format!("    signal zh[3] <== [zp_{n}[0] - 1, zp_{n}[1], zp_{n}[2]];\n");
+        for (b, d) in domains {
+            let xm = format!("zp_{}", n - d.cycle_bits as usize);
+            let mut v = String::new();
+            for (k, &o) in d.offsets.iter().enumerate() {
+                let f = format!("[{xm}[0] - {}, {xm}[1], {xm}[2]]", domain_root(d.cycle_bits, o));
+                out += &if k == 0 {
+                    format!("    signal zv_{b}_0[3] <== {f};\n")
+                } else {
+                    format!("    signal zv_{b}_{k}[3] <== CMul()({v}, {f});\n")
+                };
+                v = format!("zv_{b}_{k}");
+            }
+            out += &if d.complement {
+                format!("    signal zd_{b}[3] <== {v};\n")
+            } else {
+                // V_O(xi) = 0 forces Zh(xi) = 0, which VerifyEvaluations' CInv already refuses
+                format!("    signal zd_{b}[3] <== CDiv()(zh, {v});\n")
+            };
+        }
+        Ok(out)
+    }
+}
 
 // ── Goldilocks: `ConstraintRoots` ─────────────────────────────────────────────
 
@@ -78,7 +148,12 @@ const GL_INPUT_ARGS: &str = "evals, challenges, publics, proofvalues, airvalues,
 
 /// `template parallel ConstraintRoots{suffix}()`, fixed signature (empty inputs padded to one entry), its
 /// instructions in `ConstraintRoots{suffix}Part{k}` templates.
-pub(crate) fn constraint_roots(suffix: &str, dag: &ConstraintDag, ctx: &LowerCtx) -> Result<ConstraintRoots> {
+pub(crate) fn constraint_roots(
+    suffix: &str,
+    dag: &ConstraintDag,
+    ctx: &LowerCtx,
+    domains: &Domains,
+) -> Result<ConstraintRoots> {
     let (code, roots) = lower_roots(dag, ctx).map_err(|e| anyhow!("constraintDag: {e:?}"))?;
     let code = VerifierCode { tmp_used: code.len(), code };
     code.check_dims(3).map_err(|e| anyhow!("constraintDag: {e:?}"))?;
@@ -113,7 +188,7 @@ pub(crate) fn constraint_roots(suffix: &str, dag: &ConstraintDag, ctx: &LowerCtx
         steps.push(Step { name: format!("tmp_{}", i.dest), dim: i.dim, rhs: gl_instr_rhs(i)?, reads });
     }
     let mut kept = Vec::new();
-    for r in &roots {
+    for (r, _) in &roots {
         kept.extend(tmp_step(r)?);
     }
     let parts = in_parts(
@@ -129,16 +204,19 @@ pub(crate) fn constraint_roots(suffix: &str, dag: &ConstraintDag, ctx: &LowerCtx
         roots.len(),
         parts.body
     );
-    for (k, r) in roots.iter().enumerate() {
+    out += &domains.gl_lines(ctx, roots.iter().map(|(_, b)| *b))?;
+    for (k, (r, b)) in roots.iter().enumerate() {
         let x = gl_operand(r)?;
-        out += &if r.dim == 3 {
-            format!("    roots[{k}] <== {x};\n")
-        } else {
-            format!("    roots[{k}] <== [{x}, 0, 0];\n")
+        out += &match (*b, r.dim) {
+            (0, 3) => format!("    roots[{k}] <== {x};\n"),
+            (0, _) => format!("    roots[{k}] <== [{x}, 0, 0];\n"),
+            (b, 3) => format!("    roots[{k}] <== CMul()({x}, zd_{b});\n"),
+            (b, _) => format!("    roots[{k}] <== [{x} * zd_{b}[0], {x} * zd_{b}[1], {x} * zd_{b}[2]];\n"),
         };
     }
     out += "}\n";
-    let first_root_dim = roots.first().map_or(3, |r| r.dim);
+    // a domain root leaves in the extension, times its zerofier
+    let first_root_dim = roots.first().map_or(3, |(r, b)| if *b == 0 { r.dim } else { 3 });
     Ok(ConstraintRoots { template: out, n_roots: roots.len(), first_root_dim })
 }
 
@@ -383,8 +461,45 @@ impl Bn128Code {
             Operand::Challenge { id, .. } => format!("challenges[{id}]"),
             Operand::Public(k) => format!("publics[{k}]"),
             Operand::Zi { boundary: 0 } => "Zh".into(),
+            Operand::Zi { boundary } => format!("Zd_{boundary}"),
             v => bail!("the BN128 verifier does not take {v:?} (its transcript does not bind it)"),
         })
+    }
+
+    /// `Zd_<b>[3]` of each used domain in lazily reduced `GLC*` templates, from `zp_j = xi^(2^j)`.
+    fn zerofiers(&mut self, domains: &Domains, ctx: &LowerCtx, used: impl IntoIterator<Item = u32>) -> Result<()> {
+        let used = domains.used(used)?;
+        if used.is_empty() {
+            return Ok(());
+        }
+        let xi = format!("challenges[{}]", xi_index(ctx)?);
+        let n = domains.n_bits as usize;
+        self.lines.push(format!("    signal {{maxNum}} zp_0[3] <== {xi};"));
+        for j in 1..=n {
+            self.lines.push(format!("    signal {{maxNum}} zp_{j}[3] <== GLCMul()(zp_{}, zp_{});", j - 1, j - 1));
+        }
+        let one = self.constant(1, 3);
+        self.lines.push(format!("    signal {{maxNum}} xn_minus_1[3] <== GLCSub()(zp_{n}, {one});"));
+        for (b, d) in used {
+            let xm = format!("zp_{}", n - d.cycle_bits as usize);
+            let mut v = String::new();
+            for (k, &o) in d.offsets.iter().enumerate() {
+                let w = self.constant(u128::from(domain_root(d.cycle_bits, o)), 3);
+                self.lines.push(format!("    signal {{maxNum}} zf_{b}_{k}[3] <== GLCSub()({xm}, {w});"));
+                v = if k == 0 {
+                    format!("zf_{b}_0")
+                } else {
+                    self.lines.push(format!("    signal {{maxNum}} zv_{b}_{k}[3] <== GLCMul()({v}, zf_{b}_{k});"));
+                    format!("zv_{b}_{k}")
+                };
+            }
+            self.lines.push(if d.complement {
+                format!("    signal {{maxNum}} Zd_{b}[3] <== {v};")
+            } else {
+                format!("    signal {{maxNum}} Zd_{b}[3] <== GLCMul()(xn_minus_1, GLCInv()({v}));")
+            });
+        }
+        Ok(())
     }
 
     /// A non-zero base value next to an extension one, lifted.
@@ -445,11 +560,16 @@ impl Bn128Code {
 }
 
 /// `template ConstraintEval()`: the folded constraints at xi times Zh, as `evalP` (BN128 verifier).
-pub(crate) fn constraint_eval_bn128(dag: &ConstraintDag, ctx: &LowerCtx) -> Result<String> {
-    let code = lower_to_code(dag, ctx, Fold::Stark).map_err(|e| anyhow!("constraintDag: {e:?}"))?;
+pub(crate) fn constraint_eval_bn128(dag: &ConstraintDag, ctx: &LowerCtx, domains: &Domains) -> Result<String> {
+    let code = lower_to_code(dag, ctx).map_err(|e| anyhow!("constraintDag: {e:?}"))?;
     code.check_dims(3).map_err(|e| anyhow!("constraintDag: {e:?}"))?;
     let code = code.code;
     let mut b = Bn128Code::default();
+    let used = code.iter().flat_map(|i| i.src.iter()).filter_map(|s| match s.operand {
+        Operand::Zi { boundary } => Some(boundary),
+        _ => None,
+    });
+    b.zerofiers(domains, ctx, used)?;
     for i in &code {
         b.instr(i)?;
     }
@@ -497,6 +617,16 @@ mod tests {
         DagNode::Col { col: ColType::Witness, commit_id: None, id, offset: 0 }
     }
 
+    /// everyRow, then the first row of 2^3 (domain 1) and every row but the last (domain 2).
+    fn boundaries() -> Vec<Boundary> {
+        let d = |offsets: Vec<u32>, complement| Boundary::Domain(Domain { cycle_bits: 3, offsets, complement });
+        vec![Boundary::EveryRow, d(vec![0], false), d(vec![7], true)]
+    }
+
+    fn none() -> Domains<'static> {
+        Domains { n_bits: 3, boundaries: &[] }
+    }
+
     /// 3 op nodes, 2 roots: one signal per op node, the roots read from the part as the fixed-size output.
     #[test]
     fn one_signal_per_op_node() {
@@ -511,7 +641,7 @@ mod tests {
             ],
             &[5, 2],
         );
-        let r = constraint_roots("0", &d, &ctx()).unwrap();
+        let r = constraint_roots("0", &d, &ctx(), &none()).unwrap();
         assert_eq!(r.n_roots, 2);
         assert_eq!(r.template.matches(" <== ").count(), 3 + 1 + 2, "{}", r.template);
         for l in [
@@ -535,7 +665,7 @@ mod tests {
             vec![DagNode::Public { id: 0 }, DagNode::AirValue { id: 0 }, DagNode::Mul { a: 0, b: 1 }, cm(0)],
             &[2, 3],
         );
-        let r = constraint_roots("0", &d, &ctx()).unwrap();
+        let r = constraint_roots("0", &d, &ctx(), &none()).unwrap();
         assert_eq!(r.first_root_dim, 1);
         assert!(r.template.contains("    tmp_0 <== publics[0] * airvalues[0][0];"), "{}", r.template);
         assert!(r.template.contains("roots[0] <== [tmp_0, 0, 0];"), "{}", r.template);
@@ -575,7 +705,7 @@ mod tests {
             });
         }
         let roots: Vec<u32> = (0..20).map(|k| 3999 - 150 * k).collect();
-        let r = constraint_roots("0", &dag(nodes, &roots), &ctx()).unwrap();
+        let r = constraint_roots("0", &dag(nodes, &roots), &ctx(), &none()).unwrap();
         let out = &r.template;
 
         let (mut defined, mut n_parts) = (BTreeSet::<String>::new(), 0);
@@ -622,12 +752,30 @@ mod tests {
         assert!(pending.is_empty(), "returned but never read: {pending:?}");
     }
 
+    /// A domain root leaves times its zd, computed from xi's squaring chain; an everyRow root as it is.
     #[test]
-    fn refuses_a_non_every_row_root() {
-        let mut d = dag(vec![cm(0)], &[0]);
-        d.roots[0].boundary = DagBoundary::FirstRow;
-        let Err(e) = constraint_roots("0", &d, &ctx()) else { panic!("a firstRow root must be refused") };
-        assert!(e.to_string().contains("everyRow"), "{e}");
+    fn a_domain_root_is_times_its_zerofier() {
+        let mut t = ctx().tables().clone();
+        t.challenges.push((4, 0));
+        let ctx = LowerCtx::new(t).unwrap();
+        let mut d = dag(vec![cm(0), cm(1), DagNode::Mul { a: 0, b: 1 }], &[2, 0, 1]);
+        d.roots[0].boundary = DagBoundary::Domain(1);
+        d.roots[2].boundary = DagBoundary::Domain(2);
+        let b = boundaries();
+        let r = constraint_roots("0", &d, &ctx, &Domains { n_bits: 3, boundaries: &b }).unwrap();
+        let w = r.template.as_str();
+        assert!(w.contains("signal zp_0[3] <== challenges[2];") && w.contains("signal zp_3[3]"), "{w}");
+        assert!(w.contains("signal zd_1[3] <== CDiv()(zh, zv_1_0);"), "{w}");
+        assert!(w.contains("signal zd_2[3] <== zv_2_0;"), "a complement is V_O itself: {w}");
+        assert!(w.contains("roots[0] <== CMul()(") && w.contains(", zd_1);"), "{w}");
+        assert!(w.contains("roots[1] <== evals[0];"), "{w}");
+        assert!(w.contains("roots[2] <== CMul()(evals[1], zd_2);"), "{w}");
+        assert_eq!(r.first_root_dim, 3);
+        // without xi, or past the starkinfo's boundaries, there is no zerofier
+        assert!(constraint_roots("0", &d, &self::ctx(), &Domains { n_bits: 3, boundaries: &b }).is_err());
+        assert!(constraint_roots("0", &d, &ctx, &none()).is_err());
+        let e = constraint_eval_bn128(&d, &ctx, &Domains { n_bits: 3, boundaries: &b }).unwrap();
+        assert!(e.contains("Zd_1[3] <== GLCMul()(xn_minus_1, GLCInv()(") && e.contains("Zd_2[3] <== zf_2_0;"), "{e}");
     }
 
     /// globalInfo with two airgroups (stages [1, 2] and [2]), 2 publics, proof values of stages 1 and 2, and
@@ -637,7 +785,7 @@ mod tests {
             "nPublics": 2, "numChallenges": [1, 2],
             "proofValuesMap": [{"stage": 1}, {"stage": 2}],
             "aggTypes": [[{"aggType": 0, "stage": 1}, {"aggType": 0, "stage": 2}], [{"aggType": 1, "stage": 2}]],
-            "globalConstraintDag": {"version": 1, "field": "gl", "extDim": 3, "nodes": nodes, "roots": roots},
+            "globalConstraintDag": {"version": 2, "field": "gl", "extDim": 3, "nodes": nodes, "roots": roots},
         })
     }
 
@@ -656,7 +804,7 @@ mod tests {
                 [1, 5, 6],  // 7: 5 - 6
                 [3, 7],     // 8: -7
             ]),
-            serde_json::json!([[4, 1, "line 1"], [8, 1, "line 2"]]),
+            serde_json::json!([[4, u32::MAX, "line 1"], [8, u32::MAX, "line 2"]]),
         );
         let out = global_constraints(&gi).unwrap();
         for l in [
@@ -686,7 +834,10 @@ mod tests {
             let (op, other) = if k % 2 == 1 { (2, 0) } else { (0, 1) };
             nodes.push(serde_json::json!([op, other.min(k - 1), other.max(k - 1)]));
         }
-        let gi = global_info(serde_json::Value::Array(nodes), serde_json::json!([[421, 1, "chain"], [201, 1, "mid"]]));
+        let gi = global_info(
+            serde_json::Value::Array(nodes),
+            serde_json::json!([[421, u32::MAX, "chain"], [201, u32::MAX, "mid"]]),
+        );
         let out = global_constraints(&gi).unwrap();
         for l in [
             "template GlobalConstraintsPart2(nAg, maxAgg, nPub, nPV, nCh) {",
@@ -706,7 +857,7 @@ mod tests {
     #[test]
     fn global_constraints_refuse_what_vadcop_final_does_not_read() {
         let refused = |leaf: serde_json::Value| {
-            let gi = global_info(serde_json::json!([leaf]), serde_json::json!([[0, 1, ""]]));
+            let gi = global_info(serde_json::json!([leaf]), serde_json::json!([[0, u32::MAX, ""]]));
             global_constraints(&gi).unwrap_err().to_string()
         };
         assert!(refused(serde_json::json!([6, 1, 0])).contains("stage-2"), "a stage-1 challenge");
@@ -735,7 +886,7 @@ mod tests {
             vec![DagNode::Public { id: 0 }, zero, DagNode::Sub { a: 0, b: 1 }, cm(0), DagNode::Mul { a: 2, b: 3 }],
             &[4],
         );
-        let out = constraint_eval_bn128(&d, &ctx()).unwrap();
+        let out = constraint_eval_bn128(&d, &ctx(), &none()).unwrap();
         assert!(!out.contains("GLSub") && !out.contains("GLCSub"), "{out}");
         assert!(out.contains("GLC3()(publics[0])"), "x - 0 reads x: {out}");
     }
@@ -747,7 +898,7 @@ mod tests {
         t.ext_dim = 2;
         let mut d = dag(vec![cm(0), cm(1), DagNode::Mul { a: 0, b: 1 }], &[2]);
         d.ext_dim = 2;
-        let e = constraint_eval_bn128(&d, &LowerCtx::new(t).unwrap()).unwrap_err();
+        let e = constraint_eval_bn128(&d, &LowerCtx::new(t).unwrap(), &none()).unwrap_err();
         assert!(e.to_string().contains("Dimension"), "{e}");
     }
 }

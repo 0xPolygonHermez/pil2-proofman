@@ -6,6 +6,8 @@ use crate::types::goldilocks_u64;
 use crate::types::stark_info::{ExpressionsInfo, Hint, OpType, StarkInfo};
 
 const CHELPERS_NSECTIONS: u32 = 3;
+/// 2: constraints carry a boundaryId instead of a firstRow/lastRow window (EXPRESSIONS_BIN_VERSION in C++).
+const CHELPERS_VERSION: u32 = 2;
 const CHELPERS_EXPRESSIONS_SECTION: u32 = 1;
 const CHELPERS_CONSTRAINTS_DEBUG_SECTION: u32 = 2;
 const CHELPERS_HINTS_SECTION: u32 = 3;
@@ -32,8 +34,6 @@ fn prepare_expressions_bin(
     let mut numbers_exps: Vec<String> = Vec::new();
     let mut numbers_constraints: Vec<String> = Vec::new();
 
-    let n = 1u64 << stark_info.stark_struct.n_bits;
-
     let (mut max_tmp1, mut max_tmp3, mut max_args, mut max_ops) = (0u64, 0u64, 0u64, 0u64);
     let mut bump = |i: &ExpsInfo| {
         max_tmp1 = max_tmp1.max(i.n_temp1);
@@ -44,16 +44,9 @@ fn prepare_expressions_bin(
 
     // Process constraints
     for constraint_code in &expressions_info.constraints {
-        // the STARK refuses every other boundary at ingestion
-        if constraint_code.boundary != "everyRow" {
-            anyhow::bail!("constraint boundary {}, and the STARK takes only everyRow", constraint_code.boundary);
-        }
-        let (first_row, last_row) = (0, n);
-
         let mut info = get_parser_args(stark_info, &constraint_code.code, &mut numbers_constraints)?;
         info.stage = constraint_code.stage;
-        info.first_row = first_row;
-        info.last_row = last_row;
+        info.boundary_id = constraint_code.boundary_id;
         info.line = constraint_code.line.clone();
         info.im_pol = constraint_code.im_pol;
 
@@ -222,8 +215,7 @@ fn write_constraints_section(
         writer.write_u32(constraint.stage as u32)?;
         writer.write_u32(constraint.dest_dim as u32)?;
         writer.write_u32(constraint.dest_id as u32)?;
-        writer.write_u32(constraint.first_row as u32)?;
-        writer.write_u32(constraint.last_row as u32)?;
+        writer.write_u32(constraint.boundary_id as u32)?;
         writer.write_u32(constraint.n_temp1 as u32)?;
         writer.write_u32(constraint.n_temp3 as u32)?;
 
@@ -310,7 +302,7 @@ pub fn write_expressions_bin_file(
 
     let bin = prepare_expressions_bin(stark_info, expressions_info)?;
 
-    let mut writer = BinFileWriter::new(path, "chps", 1, CHELPERS_NSECTIONS)?;
+    let mut writer = BinFileWriter::new(path, "chps", CHELPERS_VERSION, CHELPERS_NSECTIONS)?;
 
     write_expressions_section(
         &mut writer,

@@ -37,7 +37,7 @@ pub struct VerifierView {
     pub airgroup_values_map: Vec<NamedValue>,
     pub ev_map: Vec<EvEntry>,
     pub opening_points: Vec<i64>,
-    /// Distinct constraint boundaries in first-appearance order; `[EveryRow]` under Deep.
+    /// everyRow, then the domains in first-appearance order (`ConstraintSystem::boundaries`).
     pub boundaries: Vec<Boundary>,
     pub q_deg: u32,
     pub q_dim: u32,
@@ -78,7 +78,7 @@ pub fn stark_info(
         airgroup_values_map: lay.airgroup_values_map.clone(),
         ev_map: ops.ev_map.clone(),
         opening_points: ops.opening_points.clone(),
-        boundaries: cs.boundaries(),
+        boundaries: cs.boundaries.clone(),
         q_deg: chk.q_deg,
         // today's qDim is the extension degree even when the Q pieces are base
         q_dim: cs.field.ext_dim() as u32,

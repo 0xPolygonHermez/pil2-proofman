@@ -167,7 +167,7 @@ pub struct StarkInfoOutput {
     pub custom_commits: Vec<CustomCommit>,
     pub custom_commits_map: Vec<Vec<PolEntry>>,
     pub stark_struct: StarkStructOutput,
-    pub boundaries: Vec<BoundaryEntry>,
+    pub boundaries: Vec<Boundary>,
     pub opening_points: Vec<i64>,
     pub c_exp_id: u32,
     pub q_dim: u32,
@@ -212,15 +212,6 @@ pub struct AirGroupValueEntry {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
-pub struct BoundaryEntry {
-    pub name: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub offset_min: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub offset_max: Option<u32>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EvMapEntry {
     #[serde(rename = "type")]
@@ -249,13 +240,6 @@ fn starkinfo_output(
     stark_struct: StarkStructOutput,
     security: SecurityInfo,
 ) -> StarkInfoOutput {
-    let boundary = |b: &Boundary| {
-        let (offset_min, offset_max) = match b {
-            Boundary::EveryFrame { min, max } => (Some(*min), Some(*max)),
-            _ => (None, None),
-        };
-        BoundaryEntry { name: b.name(), offset_min, offset_max }
-    };
     let ev = |e: &EvEntry| EvMapEntry {
         kind: match e.pol.col {
             ColType::Witness => "cm",
@@ -306,7 +290,7 @@ fn starkinfo_output(
         custom_commits: v.custom_commits.clone(),
         custom_commits_map: v.custom_pols_map.iter().map(|m| m.iter().enumerate().map(custom_pol).collect()).collect(),
         stark_struct,
-        boundaries: v.boundaries.iter().map(boundary).collect(),
+        boundaries: v.boundaries.clone(),
         opening_points: v.opening_points.clone(),
         c_exp_id: v.c_exp_id,
         q_dim: v.q_dim,

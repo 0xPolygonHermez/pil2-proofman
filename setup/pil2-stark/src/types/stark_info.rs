@@ -80,9 +80,8 @@ pub struct ExpCode {
     pub tmp_used: u64,
     pub code: Vec<CodeOperation>,
     pub line: String,
-    pub boundary: String,
-    pub offset_min: u64,
-    pub offset_max: u64,
+    /// Index into the starkinfo's `boundaries`.
+    pub boundary_id: u64,
     pub im_pol: u64,
 }
 
@@ -283,9 +282,7 @@ fn parse_exp_code(v: &Value) -> Result<ExpCode> {
         tmp_used: get_u64(v, "tmpUsed"),
         code,
         line: get_str(v, "line").to_string(),
-        boundary: get_str(v, "boundary").to_string(),
-        offset_min: get_u64(v, "offsetMin"),
-        offset_max: get_u64(v, "offsetMax"),
+        boundary_id: get_u64(v, "boundaryId"),
         im_pol: get_u64(v, "imPol"),
     })
 }
@@ -401,9 +398,7 @@ fn expression_entry_to_exp_code(e: &crate::pil::gen_code::ExpressionCodeEntry) -
         tmp_used: e.tmp_used as u64,
         code: code_to_operations(&e.code).with_context(|| format!("the code of expression {}", e.exp_id))?,
         line: e.line.clone(),
-        boundary: String::new(),
-        offset_min: 0,
-        offset_max: 0,
+        boundary_id: 0,
         im_pol: 0,
     })
 }
@@ -416,9 +411,7 @@ fn constraint_entry_to_exp_code(c: &crate::pil::gen_code::ConstraintCodeEntry) -
         tmp_used: c.tmp_used as u64,
         code: code_to_operations(&c.code).with_context(|| format!("the code of constraint {line}"))?,
         line,
-        boundary: c.boundary.clone(),
-        offset_min: c.offset_min.unwrap_or(0) as u64,
-        offset_max: c.offset_max.unwrap_or(0) as u64,
+        boundary_id: c.boundary_id as u64,
         im_pol: c.im_pol as u64,
     })
 }
@@ -585,7 +578,7 @@ mod tests {
                 operation: Some(expression::Operation::Sub(expression::Sub { lhs: a, rhs: c })),
             }],
             constraints: vec![pb::Constraint {
-                constraint: Some(constraint::Constraint::EveryRow(constraint::EveryRow {
+                constraint: Some(constraint::Constraint::AllRows(constraint::AllRows {
                     expression_idx: Some(operand::Expression { idx: 0 }),
                     debug_line: None,
                 })),

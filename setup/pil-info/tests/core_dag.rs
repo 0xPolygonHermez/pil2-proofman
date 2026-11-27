@@ -4,8 +4,8 @@ mod common;
 
 use common::*;
 use pil_info::core::dag::build::build_dag;
-use pil_info::core::dag::format::{ColType, ConstraintDag, DagBoundary, DagError, DagNode};
-use pil_info::core::dag::lower_code::{ev_col_ref, lower_to_code, Fold, LowerCtx, LowerTables};
+use pil_info::core::dag::format::{ColType, ConstraintDag, DagError, DagNode};
+use pil_info::core::dag::lower_code::{ev_col_ref, lower_to_code, LowerCtx, LowerTables};
 use pil_info::core::im::{im_column_id, im_order, ImChoice};
 use pil_info::core::ir::{ColRef, ConstraintSystem};
 use pil_info::emit::verifier::expression_code;
@@ -71,7 +71,7 @@ fn roots_are_constraints_then_im_roots() {
     let im = choice(&[0, 1]);
     let d = build_dag(&cs, &im).unwrap();
     assert_eq!(d.roots.len(), 4);
-    assert!(d.roots.iter().all(|r| r.boundary == DagBoundary::EveryRow));
+    assert!(d.roots.iter().all(|r| r.boundary == pil_info::core::dag::format::DagBoundary::EveryRow));
     assert_eq!(d.roots[0].label, "constraint on expression 2");
     assert_eq!(d.roots[1].label, "constraint on expression 1");
     assert!(matches!(d.nodes[d.roots[0].node as usize], DagNode::Mul { .. }));
@@ -247,16 +247,16 @@ fn dag(nodes: Vec<DagNode>, roots: &[u32]) -> ConstraintDag {
         .iter()
         .map(|&node| pil_info::core::dag::format::DagRoot {
             node,
-            boundary: DagBoundary::EveryRow,
+            boundary: pil_info::core::dag::format::DagBoundary::EveryRow,
             label: format!("r{node}"),
         })
         .collect();
-    ConstraintDag { version: 1, field: "gl".into(), ext_dim: 3, nodes, roots }
+    ConstraintDag { version: 2, field: "gl".into(), ext_dim: 3, nodes, roots }
 }
 
 /// Lowered, then in the qVerifier JSON vocabulary.
 fn lower(d: &ConstraintDag) -> ExpressionCodeEntry {
-    expression_code(&lower_to_code(d, &ctx(), Fold::Stark).unwrap())
+    expression_code(&lower_to_code(d, &ctx()).unwrap())
 }
 
 /// (type, id) of every operand, for compact assertions.
@@ -365,7 +365,7 @@ fn leaf_references_use_the_old_vocabulary() {
 
 #[test]
 fn unresolved_col_is_error() {
-    let unresolved = |d: ConstraintDag| match lower_to_code(&d, &ctx(), Fold::Stark) {
+    let unresolved = |d: ConstraintDag| match lower_to_code(&d, &ctx()) {
         Err(DagError::Unresolved { node, .. }) => node,
         other => panic!("expected Unresolved, got {other:?}"),
     };

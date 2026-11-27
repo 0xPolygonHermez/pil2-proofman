@@ -32,6 +32,8 @@ pub(crate) fn parse_stark_info(si: &Value) -> Result<StarkInfo> {
         bail!("splitLinearHash has no verifier circuits");
     }
     proof_inputs(&info).map_err(anyhow::Error::msg)?;
+    proofman_common::stark_info::validate_boundaries(&info.boundaries, info.stark_struct.n_bits as u32)
+        .map_err(|e| anyhow::anyhow!("starkinfo boundaries: {e}"))?;
     Ok(info)
 }
 

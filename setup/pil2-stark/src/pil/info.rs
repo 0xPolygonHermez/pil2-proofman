@@ -234,7 +234,7 @@ fn get_num_nodes_mt(height: u64, merkle_tree_arity: usize) -> u64 {
 /// buffer with. Keep the two in step: a layout change there must be repeated here.
 fn get_prover_memory(v: &VerifierView, stark_struct: &StarkStruct, inplace_stage_commit: bool) -> String {
     let (n_evals, n_opening_points) = (v.ev_map.len(), v.opening_points.len());
-    let (n_boundaries, q_deg) = (v.boundaries.len(), v.q_deg as u64);
+    let q_deg = v.q_deg as u64;
     if stark_struct.n_bits_ext >= 64 || stark_struct.n_bits >= 64 {
         return "N/A".to_string();
     }
@@ -345,7 +345,9 @@ fn get_prover_memory(v: &VerifierView, stark_struct: &StarkStruct, inplace_stage
     // Q, with the boundary helpers (zi) above it while the quotient is built
     let q_offset = total;
     total += n_ext * fe;
-    let mut max_total = total + n_boundaries as u64 * n_ext;
+    let (n_bits, n_bits_ext) = (stark_struct.n_bits as u32, stark_struct.n_bits_ext as u32);
+    let zi_size: u64 = v.boundaries.iter().map(|b| 1u64 << b.period_bits(n_bits, n_bits_ext)).sum();
+    let mut max_total = total + align(zi_size);
     max_total = max_total.max(q_offset + n * fe + 2 * fe + n_evals as u64 * EVALS_HELPER_CHUNKS * fe);
     max_total = max_total.max(q_offset + n_ext * fe + n_ext * fe + q_deg);
 

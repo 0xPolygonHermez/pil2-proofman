@@ -187,7 +187,7 @@ fn check_key(
             let main = format!(
                 "{}template CheckedRoots() {{\n{}    signal output roots[{}][3];\n    \
                  roots <== {name}()(evals, challenges, publics, proofvalues, airvalues, airgroupvalues);\n}}\n\ncomponent main = CheckedRoots();\n",
-                program(&["cmul.circom"], &blocks),
+                program(&["cmul.circom", "cinv.circom"], &blocks),
                 declarations(&inputs),
                 air.n_roots
             );

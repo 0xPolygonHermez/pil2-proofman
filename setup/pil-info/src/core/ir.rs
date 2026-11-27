@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use num_bigint::BigUint;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use super::pilout_core::AggType;
 use crate::cfg::{FieldCfg, Opening};
@@ -45,35 +45,13 @@ pub enum Expr {
     Ref(ExprId),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Boundary {
-    EveryRow,
-    FirstRow,
-    LastRow,
-    EveryFrame {
-        #[serde(rename = "offsetMin")]
-        min: u32,
-        #[serde(rename = "offsetMax")]
-        max: u32,
-    },
-}
-
-impl Boundary {
-    pub fn name(&self) -> &'static str {
-        match self {
-            Boundary::EveryRow => "everyRow",
-            Boundary::FirstRow => "firstRow",
-            Boundary::LastRow => "lastRow",
-            Boundary::EveryFrame { .. } => "everyFrame",
-        }
-    }
-}
+pub use super::domain::{Boundary, Domain};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Constraint {
     pub e: Expr,
-    pub boundary: Boundary,
+    /// Index into `ConstraintSystem::boundaries`.
+    pub boundary: u32,
     pub label: String,
 }
 
@@ -163,18 +141,13 @@ pub struct ConstraintSystem {
     pub airgroup_values: Vec<NamedValue>,
     pub hints: Vec<Hint>,
     pub custom_commits: Vec<CustomCommit>,
+    /// everyRow, then each domain at its first constraint: the starkinfo's `boundaries`, by `boundaryId`.
+    pub boundaries: Vec<Boundary>,
 }
 
 impl ConstraintSystem {
-    /// everyRow, then each other boundary at its first constraint: pilfflonk's `boundaryId` order.
-    pub fn boundaries(&self) -> Vec<Boundary> {
-        let mut out = vec![Boundary::EveryRow];
-        for c in &self.constraints {
-            if !out.contains(&c.boundary) {
-                out.push(c.boundary.clone());
-            }
-        }
-        out
+    pub fn boundary(&self, c: &Constraint) -> &Boundary {
+        &self.boundaries[c.boundary as usize]
     }
 }
 

@@ -7,10 +7,12 @@
 
 extern crate alloc;
 
+pub mod boundary;
 pub mod format;
 pub mod global;
 pub mod lower_code;
 
+pub use boundary::*;
 pub use format::*;
 pub use global::*;
 pub use lower_code::*;

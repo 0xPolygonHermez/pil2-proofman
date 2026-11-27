@@ -694,7 +694,7 @@ fn binary(operation: expression::Operation) -> pb::Expression {
 
 fn every_row(idx: u32) -> pb::Constraint {
     pb::Constraint {
-        constraint: Some(constraint::Constraint::EveryRow(constraint::EveryRow {
+        constraint: Some(constraint::Constraint::AllRows(constraint::AllRows {
             expression_idx: Some(operand::Expression { idx }),
             debug_line: Some(format!("constraint on expression {idx}")),
         })),
@@ -847,7 +847,8 @@ fn a_constraint_that_is_an_im_pol_is_a_copy_of_its_column() {
     let setup = &result.setup;
     let im = setup.cm_pols_map.iter().position(|p| p.im_pol).expect("the search chooses an im pol");
     assert_eq!(setup.cm_pols_map[im].exp_id, Some(setup.constraints[0].e), "the whole constraint is the im pol");
-    assert!(result.pil_code.expressions_info.constraints[0].code.is_empty(), "pil-info leaves its code empty");
+    let code = &result.pil_code.expressions_info.constraints[0].code;
+    assert_eq!(code.iter().map(|e| e.op.as_str()).collect::<Vec<_>>(), ["copy"], "pil-info's code is a copy");
 
     let path = tmp_path("im_pol_constraint.bin");
     write_air_bin(&result, &path).unwrap();

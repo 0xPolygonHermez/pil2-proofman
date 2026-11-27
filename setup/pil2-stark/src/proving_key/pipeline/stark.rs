@@ -165,6 +165,7 @@ fn air_shape(cs: &ConstraintSystem) -> AirShape {
         proof_values: stages(&cs.proof_values),
         air_values: stages(&cs.air_values),
         airgroup_values: cs.airgroup_values.iter().map(|v| (v.stage, v.agg_type)).collect(),
+        boundaries: cs.boundaries.clone(),
     }
 }
 
@@ -192,10 +193,9 @@ mod tests {
             let mut relabelled = p.clone();
             for c in &mut relabelled.air_groups[0].airs[0].constraints {
                 match c.constraint.as_mut() {
-                    Some(constraint::Constraint::EveryRow(x)) => x.debug_line = Some("other.pil:1".into()),
-                    Some(constraint::Constraint::FirstRow(x)) => x.debug_line = Some("other.pil:2".into()),
-                    Some(constraint::Constraint::LastRow(x)) => x.debug_line = Some("other.pil:3".into()),
-                    Some(constraint::Constraint::EveryFrame(x)) => x.debug_line = Some("other.pil:4".into()),
+                    Some(constraint::Constraint::AllRows(x)) => x.debug_line = Some("other.pil:1".into()),
+                    Some(constraint::Constraint::DomainRows(x)) => x.debug_line = Some("other.pil:2".into()),
+                    Some(constraint::Constraint::ComplementDomainRows(x)) => x.debug_line = Some("other.pil:3".into()),
                     None => {}
                 }
             }

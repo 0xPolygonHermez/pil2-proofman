@@ -12,7 +12,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::pil::codegen::{build_code, pil_code_gen, CalcEntry, CodeGenCtx};
+use crate::pil::codegen::{build_code, im_pol_copy_code, pil_code_gen, CalcEntry, CodeGenCtx};
 use crate::expr::expression::Expression;
 use crate::types::pilout_info::{ConstraintInfo, HintFieldValue, HintInfo, SymbolInfo};
 use crate::expr::print::PrintCtx;
@@ -72,14 +72,11 @@ pub struct ConstraintCodeEntry {
     pub tmp_used: usize,
     pub code: Vec<crate::types::output::CodeEntry>,
     pub boundary: String,
+    pub boundary_id: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line: Option<String>,
     pub im_pol: usize,
     pub stage: usize,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub offset_min: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub offset_max: Option<u32>,
 }
 
 /// A processed hint field value (leaf node).
@@ -453,28 +450,23 @@ fn generate_constraints_debug_code(
         }
 
         pil_code_gen(&mut ctx, symbols, expressions, constraint.e, 0)?;
+        if ctx.code.is_empty() {
+            im_pol_copy_code(&mut ctx, symbols, expressions, constraint.e)?;
+        }
         let block = build_code(&mut ctx)?;
 
         let stage =
             if constraint.stage == Some(0) || constraint.stage.is_none() { 1 } else { constraint.stage.unwrap_or(1) };
 
-        let mut entry = ConstraintCodeEntry {
+        result.push(ConstraintCodeEntry {
             tmp_used: block.tmp_used,
             code: block.code,
-            boundary: constraint.boundary.clone(),
+            boundary: constraint.boundary.name().into(),
+            boundary_id: constraint.boundary_id,
             line: constraint.line.clone(),
             im_pol: if constraint.im_pol { 1 } else { 0 },
             stage,
-            offset_min: None,
-            offset_max: None,
-        };
-
-        if constraint.boundary == "everyFrame" {
-            entry.offset_min = constraint.offset_min;
-            entry.offset_max = constraint.offset_max;
-        }
-
-        result.push(entry);
+        });
     }
 
     Ok(result)
@@ -723,11 +715,10 @@ mod tests {
         let expressions = vec![make_number("1"), make_cm(0, 1), make_add(0, 1)];
         let symbols: Vec<SymbolInfo> = Vec::new();
         let constraints = vec![ConstraintInfo {
-            boundary: "everyRow".to_string(),
+            boundary: crate::core::ir::Boundary::EveryRow,
+            boundary_id: 0,
             e: 2,
             line: Some("test".to_string()),
-            offset_min: None,
-            offset_max: None,
             stage: Some(1),
             im_pol: false,
         }];

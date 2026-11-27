@@ -1,5 +1,6 @@
 // The arena's hint and symbol types.
 
+use crate::core::ir::Boundary;
 use crate::expr::expression::Expression;
 
 // ---------------------------------------------------------------------------
@@ -9,11 +10,11 @@ use crate::expr::expression::Expression;
 /// A constraint as the code generator reads it.
 #[derive(Debug, Clone)]
 pub struct ConstraintInfo {
-    pub boundary: String,
+    pub boundary: Boundary,
+    /// Index of `boundary` in the starkinfo's `boundaries`.
+    pub boundary_id: usize,
     pub e: usize,
     pub line: Option<String>,
-    pub offset_min: Option<u32>,
-    pub offset_max: Option<u32>,
     pub stage: Option<usize>,
     pub im_pol: bool,
 }

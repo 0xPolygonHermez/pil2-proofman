@@ -132,21 +132,21 @@ pub fn pilout(air: Air) -> pb::PilOut {
                 e.sub(square, public(n_publics));
                 symbols.push(symbol(&format!("p{j}"), SymbolType::PublicValue, n_publics, None, false));
                 n_publics += 1;
-                C::EveryRow(constraint::EveryRow {
+                C::AllRows(constraint::AllRows {
                     expression_idx: e.last(),
                     debug_line: line(&format!("x{j}*x{j} - p{j}")),
                 })
             }
             Rule::Scaled => {
                 e.sub(x(0), k());
-                C::EveryRow(constraint::EveryRow { expression_idx: e.last(), debug_line: line(&format!("x{j} - K")) })
+                C::AllRows(constraint::AllRows { expression_idx: e.last(), debug_line: line(&format!("x{j} - K")) })
             }
         });
     }
     let x0_k = e.mul(witness_col(0, 0), k());
     e.sub(witness_col(y, 0), x0_k);
     let line = Some(format!("{}: y - x0*K", air.name()));
-    constraints.push(C::EveryRow(constraint::EveryRow { expression_idx: e.last(), debug_line: line }));
+    constraints.push(C::AllRows(constraint::AllRows { expression_idx: e.last(), debug_line: line }));
     symbols.push(symbol("y", SymbolType::WitnessCol, y, Some(1), true));
     symbols.push(symbol(&format!("{}.K", air.name()), SymbolType::FixedCol, 0, Some(0), true));
 

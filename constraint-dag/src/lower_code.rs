@@ -34,8 +34,8 @@ pub struct LowerCtx {
     challenges: BTreeMap<(u32, u32), usize>,
 }
 
-/// A resolved leaf: what lowering and evaluation read; `Zi` is the inverse zerofier of a boundary
-/// (pilfflonk's `boundaryId`; 0, everyRow, for the STARK).
+/// A resolved leaf: what lowering and evaluation read; `Zi` is the zerofier factor of a starkinfo boundary
+/// (`1/Z_H` for 0, everyRow; `Z_H/Z_D` for a domain `D`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Operand {
     Tmp(u32),
@@ -257,26 +257,17 @@ impl LowerCtx {
     }
 }
 
-/// How the roots combine into the quotient.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Fold<'a> {
-    Stark,
-    /// pilfflonk's: each non-everyRow root times its boundary's `Zi` (`boundaries` in `boundaryId` order).
-    Shplonk {
-        boundaries: &'a [DagBoundary],
-    },
-}
-
-/// The root nodes in order; a STARK root must be everyRow.
-pub fn stark_roots(dag: &ConstraintDag) -> Result<Vec<u32>, DagError> {
+/// Each air root's node and starkinfo boundary id (0 is everyRow), in order.
+pub fn roots(dag: &ConstraintDag) -> Result<Vec<(u32, u32)>, DagError> {
     if dag.roots.is_empty() {
         return Err(DagError::Empty);
     }
     dag.roots
         .iter()
         .map(|r| match r.boundary {
-            DagBoundary::EveryRow => Ok(r.node),
-            _ => Err(DagError::NonCanonical { node: r.node, why: "a STARK root is everyRow" }),
+            DagBoundary::EveryRow => Ok((r.node, 0)),
+            DagBoundary::Domain(b) => Ok((r.node, b)),
+            DagBoundary::Global => Err(DagError::NonCanonical { node: r.node, why: "a global root in an air's DAG" }),
         })
         .collect()
 }
@@ -307,35 +298,34 @@ fn lower_nodes(dag: &ConstraintDag, ctx: &LowerCtx) -> Result<(Vec<Instr>, Vec<S
     Ok((code, val))
 }
 
-/// The node code and every STARK root as an operand, unfolded (the circom verifier folds them itself).
-pub fn lower_roots(dag: &ConstraintDag, ctx: &LowerCtx) -> Result<(Vec<Instr>, Vec<Src>), DagError> {
+/// The node code, and each root's operand with its boundary id.
+pub type LoweredRoots = (Vec<Instr>, Vec<(Src, u32)>);
+
+/// The node code and every root as an operand with its boundary id, unfolded (the circom verifier folds them).
+pub fn lower_roots(dag: &ConstraintDag, ctx: &LowerCtx) -> Result<LoweredRoots, DagError> {
     let (code, val) = lower_nodes(dag, ctx)?;
-    let roots = stark_roots(dag)?
+    let roots = roots(dag)?
         .into_iter()
-        .map(|node| val.get(node as usize).cloned().ok_or(DagError::ForwardRef { node }))
+        .map(|(node, b)| val.get(node as usize).cloned().map(|v| (v, b)).ok_or(DagError::ForwardRef { node }))
         .collect::<Result<Vec<_>, _>>()?;
     Ok((code, roots))
 }
 
-/// One instruction per operation node in node order, then the fold (`core::fold::fold_roots`) times `Zi`.
-/// Shplonk first multiplies each non-everyRow root by its boundary's `Zi`.
-pub fn lower_to_code(dag: &ConstraintDag, ctx: &LowerCtx, fold: Fold<'_>) -> Result<VerifierCode, DagError> {
+/// One instruction per operation node in node order, then the fold (`fold_roots`) times `Zi(0)`;
+/// a root of boundary `b > 0` is first multiplied by `Zi(b)`.
+pub fn lower_to_code(dag: &ConstraintDag, ctx: &LowerCtx) -> Result<VerifierCode, DagError> {
     let ext = ctx.tables().ext_dim;
-    let (roots, every_row) = match fold {
-        Fold::Stark => (stark_roots(dag)?.into_iter().map(|n| (n, None)).collect(), 0),
-        Fold::Shplonk { boundaries } => shplonk_roots(dag, boundaries)?,
-    };
     let zi = |boundary: u32| Src { operand: Operand::Zi { boundary }, dim: ext };
     let (mut code, val) = lower_nodes(dag, ctx)?;
     let vc = Src { operand: ctx.vc_operand()?, dim: ext };
-    let mut folded = Vec::with_capacity(roots.len());
-    for (node, boundary) in roots {
+    let mut folded = Vec::with_capacity(dag.roots.len());
+    for (node, boundary) in roots(dag)? {
         let v = val.get(node as usize).cloned().ok_or(DagError::ForwardRef { node })?;
         folded.push(match boundary {
-            Some(b) => emit(&mut code, CodeOp::Mul, vec![v, zi(b)]),
-            None if matches!(v.operand, Operand::Tmp(_)) => v,
+            0 if matches!(v.operand, Operand::Tmp(_)) => v,
             // a leaf root is copied into a temporary first, as the old code did
-            None => emit(&mut code, CodeOp::Copy, vec![v]),
+            0 => emit(&mut code, CodeOp::Copy, vec![v]),
+            b => emit(&mut code, CodeOp::Mul, vec![v, zi(b)]),
         });
     }
     let code = RefCell::new(code);
@@ -346,29 +336,8 @@ pub fn lower_to_code(dag: &ConstraintDag, ctx: &LowerCtx, fold: Fold<'_>) -> Res
     )
     .ok_or(DagError::Empty)?;
     let mut code = code.into_inner();
-    emit(&mut code, CodeOp::Mul, vec![acc, zi(every_row)]);
+    emit(&mut code, CodeOp::Mul, vec![acc, zi(0)]);
     Ok(VerifierCode { tmp_used: code.len(), code })
-}
-
-/// Each root with its `boundaries` index unless everyRow, and everyRow's index (the final `Zi`).
-type FoldRoots = (Vec<(u32, Option<u32>)>, u32);
-
-fn shplonk_roots(dag: &ConstraintDag, boundaries: &[DagBoundary]) -> Result<FoldRoots, DagError> {
-    let first = dag.roots.first().ok_or(DagError::Empty)?;
-    let id = |node: u32, b: &DagBoundary| match boundaries.iter().position(|x| x == b) {
-        Some(k) => Ok(k as u32),
-        None => Err(DagError::Unresolved { node, what: format!("boundary {b:?}") }),
-    };
-    let every_row = id(first.node, &DagBoundary::EveryRow)?;
-    let roots = dag
-        .roots
-        .iter()
-        .map(|r| match r.boundary {
-            DagBoundary::EveryRow => Ok((r.node, None)),
-            ref b => Ok((r.node, Some(id(r.node, b)?))),
-        })
-        .collect::<Result<_, DagError>>()?;
-    Ok((roots, every_row))
 }
 
 /// Appends `tmp[k] = op(src)` with `k` the next temporary; returns it as an operand.
@@ -384,7 +353,8 @@ fn emit(code: &mut Vec<Instr>, op: CodeOp, src: Vec<Src>) -> Src {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolvedDag<L> {
     nodes: Vec<Resolved<L>>,
-    roots: Vec<u32>,
+    /// (node, starkinfo boundary id)
+    roots: Vec<(u32, u32)>,
     vc: L,
 }
 
@@ -398,7 +368,7 @@ enum Resolved<L> {
 }
 
 impl LowerCtx {
-    /// `dag` (its roots everyRow) with each leaf resolved and `std_vc`, then mapped by `leaf`.
+    /// `dag` (an air's) with each leaf resolved and `std_vc`, then mapped by `leaf`.
     pub fn resolve_dag<L>(
         &self,
         dag: &ConstraintDag,
@@ -407,7 +377,7 @@ impl LowerCtx {
         if dag.ext_dim as usize != self.t.ext_dim {
             return Err(DagError::NonCanonical { node: 0, why: "the DAG's extDim is not the lowering context's" });
         }
-        let roots = stark_roots(dag)?;
+        let roots = roots(dag)?;
         let mut nodes = Vec::with_capacity(dag.nodes.len());
         for (i, n) in dag.nodes.iter().enumerate() {
             let i = i as u32;
@@ -426,14 +396,23 @@ impl LowerCtx {
 }
 
 impl<L> ResolvedDag<L> {
-    /// `fold_roots` of the roots' values with `std_vc`, `value` reading each leaf; `None` when a leaf has none.
-    pub fn eval<T>(&self, mut value: impl FnMut(&L) -> Option<T>) -> Option<T>
+    /// `fold_roots` of the roots' values with `std_vc`, a root of boundary `b > 0` first times `zi(b)`; the caller
+    /// multiplies by everyRow's. `None` when a leaf or a `zi` has none.
+    pub fn eval<T>(&self, mut value: impl FnMut(&L) -> Option<T>, zi: impl Fn(u32) -> Option<T>) -> Option<T>
     where
         T: Copy + Add<Output = T> + Sub<Output = T> + Mul<Output = T> + Neg<Output = T>,
     {
         let v = self.node_values(&mut value)?;
         let vc = value(&self.vc)?;
-        fold_roots(self.roots.iter().map(|&r| v[r as usize]), |acc| vc * acc, |acc, c| acc + c)
+        let roots = (self.roots.iter())
+            .map(|&(r, b)| if b == 0 { Some(v[r as usize]) } else { zi(b).map(|z| v[r as usize] * z) })
+            .collect::<Option<Vec<T>>>()?;
+        fold_roots(roots, |acc| vc * acc, |acc, c| acc + c)
+    }
+
+    /// Each root's starkinfo boundary id, in root order.
+    pub fn root_boundaries(&self) -> impl Iterator<Item = u32> + '_ {
+        self.roots.iter().map(|&(_, b)| b)
     }
 
     /// Each root's value, in root order, unfolded; `None` when a leaf has none.
@@ -442,7 +421,7 @@ impl<L> ResolvedDag<L> {
         T: Copy + Add<Output = T> + Sub<Output = T> + Mul<Output = T> + Neg<Output = T>,
     {
         let v = self.node_values(&mut value)?;
-        Some(self.roots.iter().map(|&r| v[r as usize]).collect())
+        Some(self.roots.iter().map(|&(r, _)| v[r as usize]).collect())
     }
 
     /// The DAG was validated (children precede their parents, roots in range), so indexing cannot fail.
@@ -494,6 +473,6 @@ mod tests {
             _ => None,
         };
         assert_eq!(r.eval_roots(value), Some(vec![35, -7]));
-        assert_eq!(r.eval(value), Some(10 * 35 - 7));
+        assert_eq!(r.eval(value, |_| None), Some(10 * 35 - 7));
     }
 }

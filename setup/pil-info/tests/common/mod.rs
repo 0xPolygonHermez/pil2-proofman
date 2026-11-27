@@ -58,41 +58,51 @@ pub fn neg(v: Option<pb::Operand>) -> pb::Expression {
 
 pub fn every_row(idx: u32) -> pb::Constraint {
     pb::Constraint {
-        constraint: Some(constraint::Constraint::EveryRow(constraint::EveryRow {
+        constraint: Some(constraint::Constraint::AllRows(constraint::AllRows {
             expression_idx: Some(operand::Expression { idx }),
             debug_line: Some(format!("constraint on expression {idx}")),
         })),
     }
 }
-pub fn first_row(idx: u32) -> pb::Constraint {
+/// `pilout`'s domains (16 rows): the first row and the last row.
+pub const FIRST: u32 = 0;
+pub const LAST: u32 = 1;
+pub fn standard_domains() -> Vec<pb::Domain> {
+    vec![pb::Domain { cycle_bits: 4, offsets: vec![0] }, pb::Domain { cycle_bits: 4, offsets: vec![15] }]
+}
+/// Expression `idx` on the rows of `domain`.
+pub fn on_domain(idx: u32, domain: u32) -> pb::Constraint {
     pb::Constraint {
-        constraint: Some(constraint::Constraint::FirstRow(constraint::FirstRow {
+        constraint: Some(constraint::Constraint::DomainRows(constraint::DomainRows {
+            domain_idx: domain,
             expression_idx: Some(operand::Expression { idx }),
-            debug_line: Some(format!("firstRow {idx}")),
+            debug_line: Some(format!("on domain {domain}: {idx}")),
         })),
     }
+}
+/// Expression `idx` on the rows `domain` leaves out.
+pub fn off_domain(idx: u32, domain: u32) -> pb::Constraint {
+    pb::Constraint {
+        constraint: Some(constraint::Constraint::ComplementDomainRows(constraint::ComplementDomainRows {
+            domain_idx: domain,
+            expression_idx: Some(operand::Expression { idx }),
+            debug_line: Some(format!("off domain {domain}: {idx}")),
+        })),
+    }
+}
+pub fn first_row(idx: u32) -> pb::Constraint {
+    on_domain(idx, FIRST)
 }
 pub fn last_row(idx: u32) -> pb::Constraint {
-    pb::Constraint {
-        constraint: Some(constraint::Constraint::LastRow(constraint::LastRow {
-            expression_idx: Some(operand::Expression { idx }),
-            debug_line: Some(format!("lastRow {idx}")),
-        })),
-    }
+    on_domain(idx, LAST)
 }
-pub fn every_frame(idx: u32, min: u32, max: u32) -> pb::Constraint {
-    pb::Constraint {
-        constraint: Some(constraint::Constraint::EveryFrame(constraint::EveryFrame {
-            expression_idx: Some(operand::Expression { idx }),
-            offset_min: min,
-            offset_max: max,
-            debug_line: Some(format!("everyFrame {idx}")),
-        })),
-    }
+/// Every row but the last.
+pub fn not_last_row(idx: u32) -> pb::Constraint {
+    off_domain(idx, LAST)
 }
 pub fn every_row_no_idx() -> pb::Constraint {
     pb::Constraint {
-        constraint: Some(constraint::Constraint::EveryRow(constraint::EveryRow {
+        constraint: Some(constraint::Constraint::AllRows(constraint::AllRows {
             expression_idx: None,
             debug_line: Some("no idx".to_string()),
         })),
@@ -124,6 +134,7 @@ pub fn pilout(
     let mut symbols: Vec<pb::Symbol> =
         fixed_names.iter().enumerate().map(|(i, n)| symbol(n, SymbolType::FixedCol, 0, i as u32)).collect();
     symbols.extend(witness_names.iter().enumerate().map(|(i, n)| symbol(n, SymbolType::WitnessCol, 1, i as u32)));
+    symbols.extend(["FIRST", "LAST"].iter().enumerate().map(|(i, n)| symbol(n, SymbolType::Domain, 0, i as u32)));
     let air = pb::Air {
         name: Some("Synthetic".to_string()),
         num_rows: Some(16),
@@ -131,6 +142,7 @@ pub fn pilout(
         stage_widths: vec![witness_names.len() as u32],
         expressions,
         constraints,
+        domains: standard_domains(),
         ..Default::default()
     };
     pb::PilOut {
@@ -247,11 +259,12 @@ impl Rng {
 
 /// A seeded random DAG of <= 9 expressions over 4 columns, depth <= 6, every constraint of degree 1..=24.
 pub fn random_pilout(seed: u64) -> (pb::PilOut, ConstraintSystem) {
-    random_pilout_in(seed, Opening::Deep)
+    random_pilout_in(seed, Opening::Deep, false)
 }
 
-/// As `random_pilout`; under Shplonk the roots also take firstRow/lastRow/everyFrame boundaries.
-pub fn random_pilout_in(seed: u64, opening: Opening) -> (pb::PilOut, ConstraintSystem) {
+/// As `random_pilout`; with `domains` (the STARK only) the roots also hold on the first row, the last row or
+/// every row but the last.
+pub fn random_pilout_in(seed: u64, opening: Opening, domains: bool) -> (pb::PilOut, ConstraintSystem) {
     let mut rng = Rng(seed);
     loop {
         let n = 3 + rng.below(7) as u32;
@@ -290,11 +303,11 @@ pub fn random_pilout_in(seed: u64, opening: Opening) -> (pb::PilOut, ConstraintS
         }
         let cons = roots
             .iter()
-            .map(|r| match (opening, rng.below(4)) {
-                (Opening::Deep, _) | (_, 0) => every_row(*r),
+            .map(|r| match (domains && opening == Opening::Deep, rng.below(4)) {
+                (false, _) | (_, 0) => every_row(*r),
                 (_, 1) => first_row(*r),
                 (_, 2) => last_row(*r),
-                _ => every_frame(*r, 0, 1),
+                _ => not_last_row(*r),
             })
             .collect();
         let p = pilout(&["a", "b", "c", "d"], &[], exprs, cons);

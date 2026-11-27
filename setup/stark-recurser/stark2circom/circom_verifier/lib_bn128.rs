@@ -6,7 +6,7 @@
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
 
-use super::constraint_roots::constraint_eval_bn128;
+use super::constraint_roots::{constraint_eval_bn128, Domains};
 use super::lib_params::{parse_stark_info, KeyData, KeyOpts};
 use super::{KeyVerifier, Pil2CircomOptions};
 
@@ -96,7 +96,14 @@ fn gen(
     let pragma = if custom { "pragma custom_templates;\n" } else { "" };
     let mut circom = format!("pragma circom 2.1.0;\n{pragma}\ninclude \"verifier/bn128_open_{family}.circom\";\n");
     let (dag, ctx) = super::dag_and_ctx(&info, vi)?;
-    circom += &format!("\n{}", constraint_eval_bn128(&dag, &ctx)?);
+    circom += &format!(
+        "\n{}",
+        constraint_eval_bn128(
+            &dag,
+            &ctx,
+            &Domains { n_bits: info.stark_struct.n_bits as u32, boundaries: &info.boundaries }
+        )?
+    );
     Ok(KeyVerifier { circom, data })
 }
 
@@ -127,7 +134,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn verifier_info() -> Value {
-        json!({ "constraintDag": { "version": 1, "field": "gl", "extDim": 3, "nodes": [[5, 1, 0, 0]], "roots": [[0, 0, "c"]] } })
+        json!({ "constraintDag": { "version": 2, "field": "gl", "extDim": 3, "nodes": [[5, 1, 0, 0]], "roots": [[0, 0, "c"]] } })
     }
 
     /// The key's verifier file and, after it, the data its main carries.

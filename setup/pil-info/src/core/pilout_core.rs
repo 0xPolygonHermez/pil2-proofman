@@ -7,16 +7,18 @@ use pil2_pilout::pilout::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::ir::Boundary;
-
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum PiloutError {
     #[error("constraint {constraint} has no expression_idx")]
     MissingExpressionIdx { constraint: usize },
     #[error("constraint {constraint} has no body")]
     EmptyConstraint { constraint: usize },
-    #[error("constraint {constraint} (`{line}`) is {boundary}, and the STARK takes only everyRow")]
-    BoundaryNotEveryRow { constraint: usize, line: String, boundary: String },
+    #[error("constraint {constraint} (`{line}`) holds on a domain, and pilfflonk takes only everyRow")]
+    BoundaryNotEveryRow { constraint: usize, line: String },
+    #[error("constraint {constraint} refers to domain {domain}, which the air does not declare")]
+    UnknownDomain { constraint: usize, domain: u32 },
+    #[error("invalid domain: {0}")]
+    InvalidDomain(String),
     #[error("expression {expr} refers to expression {to}, which does not exist")]
     DanglingRef { expr: usize, to: u32 },
     #[error("expression {expr} refers to itself through its references")]
@@ -107,6 +109,26 @@ pub struct Air {
     pub custom_commits: Vec<CustomCommit>,
     pub expressions: Vec<Expression>,
     pub constraints: Vec<Constraint>,
+    /// The row sets the constraints refer to by index.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub domains: Vec<DomainDecl>,
+}
+
+/// Rows `o + k*2^cycle_bits` for `o` in `offsets`, as the pilout declares them (not normalized).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DomainDecl {
+    pub cycle_bits: u32,
+    pub offsets: Vec<u32>,
+}
+
+/// The rows a constraint holds on: all, `domains[i]`, or the rows `domains[i]` leaves out.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Rows {
+    EveryRow,
+    Domain(u32),
+    Complement(u32),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -214,7 +236,7 @@ pub struct StagedId {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Constraint {
-    pub kind: Boundary,
+    pub kind: Rows,
     pub expression_idx: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub debug_line: Option<String>,
@@ -231,6 +253,7 @@ pub enum SymbolKind {
     Challenge,
     AirValue,
     CustomCol,
+    Domain,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -376,6 +399,7 @@ fn air_header(a: &pb::Air, airgroup: usize, air: usize) -> Result<Air, PiloutErr
         custom_commits: Vec::new(),
         expressions: Vec::new(),
         constraints: Vec::new(),
+        domains: Vec::new(),
     })
 }
 
@@ -399,6 +423,11 @@ pub(crate) fn air_of(a: &pb::Air, airgroup: usize, air: usize) -> Result<Air, Pi
             .collect::<Result<_, PiloutError>>()?,
         expressions,
         constraints,
+        domains: a
+            .domains
+            .iter()
+            .map(|d| DomainDecl { cycle_bits: d.cycle_bits, offsets: d.offsets.clone() })
+            .collect(),
         ..air_header(a, airgroup, air)?
     })
 }
@@ -471,12 +500,9 @@ fn operand_of(o: &pb::Operand) -> Option<Operand> {
 fn constraint_of(c: &pb::Constraint, k: usize) -> Result<Constraint, PiloutError> {
     use constraint::Constraint as C;
     let (kind, e, line) = match c.constraint.as_ref().ok_or(PiloutError::EmptyConstraint { constraint: k })? {
-        C::EveryRow(x) => (Boundary::EveryRow, &x.expression_idx, &x.debug_line),
-        C::FirstRow(x) => (Boundary::FirstRow, &x.expression_idx, &x.debug_line),
-        C::LastRow(x) => (Boundary::LastRow, &x.expression_idx, &x.debug_line),
-        C::EveryFrame(x) => {
-            (Boundary::EveryFrame { min: x.offset_min, max: x.offset_max }, &x.expression_idx, &x.debug_line)
-        }
+        C::AllRows(x) => (Rows::EveryRow, &x.expression_idx, &x.debug_line),
+        C::DomainRows(x) => (Rows::Domain(x.domain_idx), &x.expression_idx, &x.debug_line),
+        C::ComplementDomainRows(x) => (Rows::Complement(x.domain_idx), &x.expression_idx, &x.debug_line),
     };
     let expression_idx = e.as_ref().map(|e| e.idx).ok_or(PiloutError::MissingExpressionIdx { constraint: k })?;
     Ok(Constraint { kind, expression_idx, debug_line: line.clone() })
@@ -493,6 +519,7 @@ fn symbol_of(s: &pb::Symbol) -> Result<Option<Symbol>, PiloutError> {
         Ok(SymbolType::Challenge) => SymbolKind::Challenge,
         Ok(SymbolType::AirValue) => SymbolKind::AirValue,
         Ok(SymbolType::CustomCol) => SymbolKind::CustomCol,
+        Ok(SymbolType::Domain) => SymbolKind::Domain,
         Ok(SymbolType::ImCol | SymbolType::PeriodicCol | SymbolType::PublicTable) => return Ok(None),
         Err(_) => return Err(input(format!("symbol `{}` has unknown type {}", s.name, s.r#type))),
     };

@@ -441,7 +441,7 @@ pub(super) mod tests {
     fn custom_final_compiles() {
         let mut stark_info = recursivef_stark_info(true);
         stark_info["nPublics"] = json!(10);
-        let verifier_info = json!({ "constraintDag": { "version": 1, "field": "gl", "extDim": 3, "nodes": [[5, 1, 0, 0]], "roots": [[0, 0, "c"]] } });
+        let verifier_info = json!({ "constraintDag": { "version": 2, "field": "gl", "extDim": 3, "nodes": [[5, 1, 0, 0]], "roots": [[0, 0, "c"]] } });
         let root_c = ["1".to_string(), "0".to_string(), "0".to_string(), "0".to_string()];
         let verifier =
             gen_stark_verifier_bn128(Some(&root_c), &stark_info, &verifier_info, &Pil2CircomOptions::default())
@@ -460,7 +460,7 @@ pub(super) mod tests {
     /// one with blake3 trees over Goldilocks.
     #[test]
     fn plain_poseidon_and_blake3_finals_compile() {
-        let verifier_info = json!({ "constraintDag": { "version": 1, "field": "gl", "extDim": 3, "nodes": [[5, 1, 0, 0]], "roots": [[0, 0, "c"]] } });
+        let verifier_info = json!({ "constraintDag": { "version": 2, "field": "gl", "extDim": 3, "nodes": [[5, 1, 0, 0]], "roots": [[0, 0, "c"]] } });
         let root_c = ["1".to_string(), "0".to_string(), "0".to_string(), "0".to_string()];
 
         let mut plain = recursivef_stark_info(false);

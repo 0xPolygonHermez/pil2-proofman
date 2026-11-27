@@ -116,12 +116,8 @@ pub enum DagNode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DagBoundary {
     EveryRow,
-    FirstRow,
-    LastRow,
-    EveryFrame {
-        min: i64,
-        max: i64,
-    },
+    /// An air root on starkinfo boundary `id` (>= 1), a constraint domain.
+    Domain(u32),
     /// A global constraint: one value over the proof's publics, proof values, challenges and airgroup values.
     Global,
 }
@@ -163,7 +159,8 @@ pub enum DagError {
 }
 
 impl ConstraintDag {
-    pub const VERSION: u32 = 1;
+    // 2: a root's boundary is its starkinfo boundary id, a global root u32::MAX
+    pub const VERSION: u32 = 2;
 
     /// Every canonical-form rule except the node order.
     pub fn validate(&self, f: impl Into<DagField>) -> Result<(), DagError> {
@@ -315,8 +312,9 @@ const OP_PROOFVALUE: u32 = 8;
 const OP_AIRVALUE: u32 = 9;
 const OP_AIRGROUPVALUE: u32 = 10;
 
+// a root's boundary on the wire: an air's starkinfo boundary id (0 = everyRow), or GLOBAL
 const BOUNDARY_EVERY_ROW: u32 = 0;
-const BOUNDARY_GLOBAL: u32 = 1;
+const BOUNDARY_GLOBAL: u32 = u32::MAX;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -401,8 +399,9 @@ impl Serialize for RootOut<'_> {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         let boundary = match self.0.boundary {
             DagBoundary::EveryRow => BOUNDARY_EVERY_ROW,
+            DagBoundary::Domain(id) if id != BOUNDARY_EVERY_ROW && id != BOUNDARY_GLOBAL => id,
             DagBoundary::Global => BOUNDARY_GLOBAL,
-            _ => return Err(S::Error::custom("only everyRow and global roots are serialisable")),
+            DagBoundary::Domain(id) => return Err(S::Error::custom(format!("domain boundary id {id}"))),
         };
         (self.0.node, boundary, &self.0.label).serialize(s)
     }
@@ -492,11 +491,11 @@ impl<'de> Deserialize<'de> for ConstraintDag {
             .roots
             .into_iter()
             .map(|(node, boundary, label)| match boundary {
-                BOUNDARY_EVERY_ROW => Ok(DagRoot { node, boundary: DagBoundary::EveryRow, label }),
-                BOUNDARY_GLOBAL => Ok(DagRoot { node, boundary: DagBoundary::Global, label }),
-                b => Err(D::Error::custom(format!("unknown root boundary {b} (0 = everyRow, 1 = global)"))),
+                BOUNDARY_EVERY_ROW => DagRoot { node, boundary: DagBoundary::EveryRow, label },
+                BOUNDARY_GLOBAL => DagRoot { node, boundary: DagBoundary::Global, label },
+                b => DagRoot { node, boundary: DagBoundary::Domain(b), label },
             })
-            .collect::<Result<_, _>>()?;
+            .collect();
         Ok(ConstraintDag {
             version: raw.version,
             field: raw.field,
@@ -525,7 +524,7 @@ mod tests {
         DagRoot { node, boundary: DagBoundary::EveryRow, label: format!("r{node}") }
     }
     fn dag(nodes: Vec<DagNode>, roots: Vec<DagRoot>) -> ConstraintDag {
-        ConstraintDag { version: 1, field: "gl".into(), ext_dim: 3, nodes, roots }
+        ConstraintDag { version: 2, field: "gl".into(), ext_dim: 3, nodes, roots }
     }
     /// col0 * col1 as the single root: nodes 0,1 are leaves, node 2 the product.
     fn product() -> ConstraintDag {
@@ -535,7 +534,7 @@ mod tests {
     #[test]
     fn json_round_trip_all_kinds() {
         // the spec example parses to exactly these nodes and roots
-        let spec = r#"{"version": 1, "field": "gl", "extDim": 3,
+        let spec = r#"{"version": 2, "field": "gl", "extDim": 3,
             "nodes": [[5,0,3,0], [6,3,0], [2,0,1], [5,0,4,0], [1,3,2]],
             "roots": [[2,0,"c0 line 12"], [4,0,"im.0 ImPol"]]}"#;
         let d: ConstraintDag = serde_json::from_str(spec).unwrap();
@@ -549,7 +548,7 @@ mod tests {
                 DagNode::Sub { a: 3, b: 2 },
             ]
         );
-        assert_eq!((d.version, d.field.as_str(), d.ext_dim), (1, "gl", 3));
+        assert_eq!((d.version, d.field.as_str(), d.ext_dim), (2, "gl", 3));
         let labels: Vec<(u32, &str)> = d.roots.iter().map(|r| (r.node, r.label.as_str())).collect();
         assert_eq!(labels, vec![(2, "c0 line 12"), (4, "im.0 ImPol")]);
         assert!(d.roots.iter().all(|r| r.boundary == DagBoundary::EveryRow));
@@ -577,7 +576,7 @@ mod tests {
         );
         let v = serde_json::to_value(&all).unwrap();
         let want = serde_json::json!({
-            "version": 1, "field": "gl", "extDim": 3,
+            "version": 2, "field": "gl", "extDim": 3,
             "nodes": [[5,0,1,-1], [5,1,2,1], [5,2,3,0,7], [4,"42"], [6,2,1], [7,5], [8,6], [9,7], [10,8],
                       [0,0,1], [1,2,3], [2,4,5], [3,6], [0,7,8]],
             "roots": [[9,0,"r9"], [10,0,"r10"], [11,0,"r11"], [12,0,"r12"], [13,0,"r13"]],
@@ -597,8 +596,9 @@ mod tests {
     #[test]
     fn rejects_wrong_version() {
         let mut d = product();
-        d.version = 2;
-        assert_eq!(d.validate(gl()), Err(DagError::Version { found: 2 }));
+        // version 1 read a root's boundary 1 as global
+        d.version = 1;
+        assert_eq!(d.validate(gl()), Err(DagError::Version { found: 1 }));
         d.version = 0;
         assert_eq!(d.validate(gl()), Err(DagError::Version { found: 0 }));
     }
@@ -689,7 +689,7 @@ mod tests {
     #[test]
     fn rejects_unknown_opcode_or_arity() {
         let with = |nodes: &str| {
-            let j = format!(r#"{{"version":1,"field":"gl","extDim":3,"nodes":{nodes},"roots":[[0,0,"r"]]}}"#);
+            let j = format!(r#"{{"version":2,"field":"gl","extDim":3,"nodes":{nodes},"roots":[[0,0,"r"]]}}"#);
             serde_json::from_str::<ConstraintDag>(&j)
         };
         with("[[5,0,0,0]]").unwrap();
@@ -732,7 +732,7 @@ mod tests {
         assert!(g.is_global() && !product().is_global());
         let v = serde_json::to_value(&g).unwrap();
         assert_eq!(v["nodes"][1], serde_json::json!([10, 2, 1]));
-        assert_eq!(v["roots"], serde_json::json!([[4, 1, "g4"]]));
+        assert_eq!(v["roots"], serde_json::json!([[4, u32::MAX, "g4"]]));
         let back: ConstraintDag = serde_json::from_value(v).unwrap();
         assert_eq!(back, g);
         // an air's airgroup value keeps its two-field form
@@ -763,7 +763,7 @@ mod tests {
         assert!(non_canonical(d));
         // the airgroup value's extra field is refused on any other opcode, and a fourth on it
         let with = |nodes: &str| {
-            let j = format!(r#"{{"version":1,"field":"gl","extDim":3,"nodes":{nodes},"roots":[[0,1,"r"]]}}"#);
+            let j = format!(r#"{{"version":2,"field":"gl","extDim":3,"nodes":{nodes},"roots":[[0,4294967295,"r"]]}}"#);
             serde_json::from_str::<ConstraintDag>(&j)
         };
         // an air's verifierinfo does not take a global DAG
@@ -772,10 +772,23 @@ mod tests {
         with("[[10,0,1]]").unwrap();
         assert!(with("[[10,0,1,2]]").is_err());
         assert!(with("[[7,0,1]]").is_err());
-        assert!(serde_json::from_str::<ConstraintDag>(
-            r#"{"version":1,"field":"gl","extDim":3,"nodes":[[7,0]],"roots":[[0,2,"r"]]}"#
-        )
-        .is_err());
+        // global and domain roots together
+        let mut d = global();
+        d.roots.push(DagRoot { node: 2, boundary: DagBoundary::Domain(1), label: String::new() });
+        assert!(non_canonical(d));
+    }
+
+    /// An air root carries its starkinfo boundary id on the wire.
+    #[test]
+    fn domain_roots_round_trip() {
+        let mut d = product();
+        d.roots.push(DagRoot { node: 0, boundary: DagBoundary::Domain(2), label: "on a domain".into() });
+        d.validate(gl()).unwrap();
+        let v = serde_json::to_value(&d).unwrap();
+        assert_eq!(v["roots"][1], serde_json::json!([0, 2, "on a domain"]));
+        assert_eq!(serde_json::from_value::<ConstraintDag>(v).unwrap(), d);
+        d.roots[1].boundary = DagBoundary::Domain(0);
+        assert!(serde_json::to_value(&d).is_err(), "boundary 0 is everyRow, not a domain");
     }
 
     #[test]

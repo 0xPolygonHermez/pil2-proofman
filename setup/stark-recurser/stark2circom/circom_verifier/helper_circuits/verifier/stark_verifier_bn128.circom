@@ -12,7 +12,7 @@ include "transcript.circom";
     is the same. StarkVerifierBN128(k) (below) wires:
 
         StarkVerifierTranscript   shared with the GL verifier (transcript.circom)
-        ZhBN128, ConstraintEval (the key's, everyRow roots only), QuotientCheckBN128
+        ZhBN128, ConstraintEval (the key's, domain roots times their zerofier), QuotientCheckBN128
         DeepConstantsBN128
         VerifySingleQueryBN128: per query the Merkle openings (BN128Open, bn128_open_<family>.circom),
                                 DeepQueryBN128, VerifyFRIBN128

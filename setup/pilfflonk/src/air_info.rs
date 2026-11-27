@@ -279,10 +279,11 @@ fn challenges_map(result: &ShplonkResult) -> Result<Vec<ChallengeMapEntry>, Setu
         .collect()
 }
 
+/// pil-info refuses a domain constraint under Shplonk, so only everyRow reaches here.
 fn boundary(b: &PassesBoundary) -> Result<Boundary, SetupError> {
     match b {
         PassesBoundary::EveryRow => Ok(Boundary::EveryRow),
-        other => passes_output(format!("boundary {other:?}: pilfflonk accepts everyRow constraints only")),
+        PassesBoundary::Domain(_) => passes_output("a domain boundary: pilfflonk takes only everyRow".into()),
     }
 }
 

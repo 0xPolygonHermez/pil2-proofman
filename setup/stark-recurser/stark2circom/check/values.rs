@@ -10,6 +10,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use constraint_dag::{
     ev_col_ref, ConstraintDag, DagField, DagNode, GlobalLeaf, GlobalTables, LowerCtx, LowerTables, Operand, ResolvedDag,
 };
+use proofman_common::stark_info::Boundary;
 use proofman_common::{EvMapEType, PolMap, StarkInfo};
 use proofman_fields::{CubicExtensionField, Field, Goldilocks, PrimeField64};
 use serde_json::Value;
@@ -138,21 +139,41 @@ pub struct Air {
     pub labels: Vec<String>,
     pub n_roots: usize,
     pub first_root_dim: usize,
+    /// The starkinfo's boundaries and nBits: a domain root leaves times its zerofier at xi.
+    pub boundaries: Vec<Boundary>,
+    pub n_bits: u32,
+    /// The challenge index of xi, when the DAG has one.
+    pub xi: Option<usize>,
 }
 
 impl Air {
     pub fn new(si: &StarkInfo, vi: &Value) -> Result<Self> {
         let dag = ConstraintDag::from_verifierinfo(vi, DagField::Goldilocks).map_err(|e| anyhow!("{e:?}"))?;
-        Self::from_dag(lower_tables(si)?, &dag)
+        Self::from_dag(lower_tables(si)?, &dag, si.boundaries.clone(), si.stark_struct.n_bits as u32)
     }
 
-    pub fn from_dag(tables: LowerTables, dag: &ConstraintDag) -> Result<Self> {
+    pub fn from_dag(tables: LowerTables, dag: &ConstraintDag, boundaries: Vec<Boundary>, n_bits: u32) -> Result<Self> {
         let ctx = LowerCtx::new(tables.clone()).map_err(|e| anyhow!("{e:?}"))?;
-        let first = dag.roots.first().context("the constraint DAG has no roots")?.node;
-        let first_root_dim = node_dim(dag, &ctx, first)?;
-        let labels = dag.roots.iter().map(|r| r.label.clone()).collect();
+        let first = dag.roots.first().context("the constraint DAG has no roots")?;
         let resolved = ctx.resolve_dag(dag, |_, op| Ok(op)).map_err(|e| anyhow!("{e:?}"))?;
-        Ok(Air { tables, dag: resolved, labels, n_roots: dag.roots.len(), first_root_dim })
+        let first_root_dim = match resolved.root_boundaries().next() {
+            Some(0) => node_dim(dag, &ctx, first.node)?,
+            _ => 3,
+        };
+        let labels = dag.roots.iter().map(|r| r.label.clone()).collect();
+        let xi = crate::stark2circom::circom_verifier::constraint_roots::xi_index(&ctx).ok();
+        Ok(Air { tables, dag: resolved, labels, n_roots: dag.roots.len(), first_root_dim, boundaries, n_bits, xi })
+    }
+
+    /// Each boundary's zerofier at the inputs' xi (`zi[0]`, everyRow's, is the verifier's `Zh`, unused here).
+    fn zerofiers(&self, inputs: &[Signal]) -> Result<Vec<E3>> {
+        if self.dag.root_boundaries().all(|b| b == 0) {
+            return Ok(Vec::new());
+        }
+        let xi = (self.xi.zip(inputs.iter().find(|s| s.name == "challenges")))
+            .and_then(|(k, c)| c.ext(k, 3))
+            .context("no xi")?;
+        Ok(proofman_verifier::zi_vector(xi, self.n_bits, &self.boundaries).map_err(|e| anyhow!("{e}"))?.1)
     }
 
     /// `ConstraintRootsAt`'s inputs: evals, challenges, publics, proof, air and airgroup values (an empty one
@@ -185,14 +206,21 @@ impl Air {
         }
     }
 
+    /// Each root, a domain root times its zerofier: `ConstraintRoots`' output.
     pub fn roots(&self, inputs: &[Signal]) -> Result<Vec<E3>> {
-        self.dag.eval_roots(|op| Self::leaf(inputs, op)).context("a DAG leaf reads past the inputs")
+        let zi = self.zerofiers(inputs)?;
+        let raw = self.dag.eval_roots(|op| Self::leaf(inputs, op)).context("a DAG leaf reads past the inputs")?;
+        (raw.into_iter().zip(self.dag.root_boundaries()))
+            .map(|(r, b)| if b == 0 { Ok(r) } else { zi.get(b as usize).map(|z| r * *z).context("no zerofier") })
+            .collect()
     }
 
     /// The roots folded by `std_vc`, times `Zh`: BN128's `ConstraintEval` output.
     pub fn folded_times_zh(&self, inputs: &[Signal]) -> Result<E3> {
         let zh = inputs.iter().find(|s| s.name == "Zh").and_then(|zh| zh.ext(0, 3)).context("no input Zh")?;
-        let folded = self.dag.eval(|op| Self::leaf(inputs, op)).context("a DAG leaf reads past the inputs")?;
+        let zi = self.zerofiers(inputs)?;
+        let folded = (self.dag.eval(|op| Self::leaf(inputs, op), |b| zi.get(b as usize).copied()))
+            .context("a DAG leaf or zerofier reads past the inputs")?;
         Ok(folded * zh)
     }
 

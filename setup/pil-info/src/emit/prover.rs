@@ -108,7 +108,7 @@ fn formatted(cs: &ConstraintSystem, lay: &Layout) -> Result<Formatted> {
 
     // stage 1, info on the constraints, then on every expression
     arena.iter_mut().for_each(|e| e.stage = 1);
-    let mut constraints = cs.constraints.iter().map(constraint_info).collect::<Result<Vec<_>>>()?;
+    let mut constraints = cs.constraints.iter().map(|c| constraint_info(cs, c)).collect::<Result<Vec<_>>>()?;
     for c in constraints.iter_mut() {
         add_info_expressions(&mut arena, c.e, field)?;
         c.stage = Some(arena[c.e].stage);
@@ -138,7 +138,7 @@ fn fold_quotient(
     });
     let mut roots: Vec<Root> = (0..cs.constraints.len()).map(Root::Constraint).collect();
     roots.extend((0..im.exprs.len()).map(Root::Im));
-    let ctx = Ctx { cs, im, lay, constraints: &constraints, boundaries: cs.boundaries() };
+    let ctx = Ctx { cs, im, lay, constraints: &constraints };
     let roots: Vec<Result<Node>> = roots.into_iter().map(|r| Ok(Node::Root(r))).collect();
     let folded = fold_roots(
         roots,
@@ -188,28 +188,22 @@ fn fold_quotient(
     for (e, stage) in st.im_roots {
         constraints.push(ConstraintInfo {
             e,
-            boundary: "everyRow".into(),
+            boundary: Boundary::EveryRow,
+            boundary_id: 0,
             line: None,
             stage: Some(stage),
-            offset_min: None,
-            offset_max: None,
             im_pol: true,
         });
     }
     Ok(ProverExprs { arena: st.arena, roles: Roles { c_exp }, hints, constraints })
 }
 
-fn constraint_info(c: &crate::core::ir::Constraint) -> Result<ConstraintInfo> {
-    let (offset_min, offset_max) = match c.boundary {
-        Boundary::EveryFrame { min, max } => (Some(min), Some(max)),
-        _ => (None, None),
-    };
+fn constraint_info(cs: &ConstraintSystem, c: &crate::core::ir::Constraint) -> Result<ConstraintInfo> {
     Ok(ConstraintInfo {
-        boundary: c.boundary.name().into(),
+        boundary: cs.boundary(c).clone(),
+        boundary_id: c.boundary as usize,
         e: ref_id(&c.e)?,
         line: Some(c.label.clone()),
-        offset_min,
-        offset_max,
         stage: None,
         im_pol: false,
     })
@@ -240,8 +234,6 @@ struct Ctx<'a> {
     im: &'a ImChoice,
     lay: &'a Layout,
     constraints: &'a [ConstraintInfo],
-    /// In `boundaryId` order.
-    boundaries: Vec<Boundary>,
 }
 
 struct FoldState<'a> {
@@ -307,23 +299,18 @@ impl FoldState<'_> {
 
     fn root(&mut self, ctx: &Ctx, r: Root) -> Result<usize> {
         match r {
-            Root::Constraint(k) if ctx.cs.constraints[k].boundary == Boundary::EveryRow => Ok(ctx.constraints[k].e),
-            // pilfflonk's (from_pilout rejects it for the STARK): `e * Zi`, pushed without info as the old cExp did
+            Root::Constraint(k) if ctx.cs.constraints[k].boundary == 0 => Ok(ctx.constraints[k].e),
+            // a domain root: `e * Zi(b)`, with its info: a lone root is cExp itself
             Root::Constraint(k) => {
-                let b = &ctx.cs.constraints[k].boundary;
-                let id = ctx.boundaries.iter().position(|x| x == b).ok_or_else(fold_bug)?;
+                let c = &ctx.constraints[k];
                 let zi = Expression {
                     op: "Zi".into(),
-                    boundary_id: Some(id),
-                    boundary: Some(b.name().into()),
+                    boundary_id: Some(c.boundary_id),
+                    boundary: Some(c.boundary.name().into()),
                     ..Default::default()
                 };
-                let e = self.exp(ctx.constraints[k].e);
-                Ok(self.push(Expression {
-                    op: "mul".into(),
-                    values: vec![e, ExprChild::Inline(Box::new(zi))],
-                    ..Default::default()
-                }))
+                let e = self.exp(c.e);
+                self.push_bin("mul", e, ExprChild::Inline(Box::new(zi)))
             }
             Root::Im(k) => {
                 let exp_id = ctx.im.exprs[k] as usize;

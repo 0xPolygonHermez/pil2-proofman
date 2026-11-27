@@ -43,16 +43,20 @@ impl AirConstraints {
         LowerCtx::new(t.clone())?.resolve_dag(&dag, leaf).map(AirConstraints)
     }
 
-    /// Horner(roots, challenges[std_vc]) * zi; `None` when an input is shorter than a leaf reads.
-    pub fn eval(&self, challenges: &[E3], evals: &[E3], publics: &[Goldilocks], zi: E3) -> Option<E3> {
+    /// Horner(roots, challenges[std_vc]) * zi[0], a root of boundary b > 0 first times zi[b]; `None` when an input
+    /// is shorter than a leaf or a root's boundary reads.
+    pub fn eval(&self, challenges: &[E3], evals: &[E3], publics: &[Goldilocks], zi: &[E3]) -> Option<E3> {
         let embed = |g: Goldilocks| E3 { value: [g, Goldilocks::ZERO, Goldilocks::ZERO] };
-        let acc = self.0.eval(|l| match *l {
-            Leaf::Number(c) => Some(embed(c)),
-            Leaf::Eval(k) => evals.get(k as usize).copied(),
-            Leaf::Challenge(k) => challenges.get(k as usize).copied(),
-            Leaf::Public(k) => publics.get(k as usize).copied().map(embed),
-        })?;
-        Some(acc * zi)
+        let acc = self.0.eval(
+            |l| match *l {
+                Leaf::Number(c) => Some(embed(c)),
+                Leaf::Eval(k) => evals.get(k as usize).copied(),
+                Leaf::Challenge(k) => challenges.get(k as usize).copied(),
+                Leaf::Public(k) => publics.get(k as usize).copied().map(embed),
+            },
+            |b| zi.get(b as usize).copied(),
+        )?;
+        Some(acc * *zi.first()?)
     }
 }
 
@@ -77,7 +81,7 @@ mod tests {
     }
 
     fn json(nodes: &str, roots: &str) -> String {
-        format!(r#"{{"version":1,"field":"gl","extDim":3,"nodes":{nodes},"roots":{roots}}}"#)
+        format!(r#"{{"version":2,"field":"gl","extDim":3,"nodes":{nodes},"roots":{roots}}}"#)
     }
 
     fn e3(a: u64, b: u64, c: u64) -> E3 {
@@ -94,9 +98,14 @@ mod tests {
         let embed = |v| e3(v, 0, 0);
         let c0 = evals[0] * challenges[0] - embed(7);
         let c1 = evals[1] + evals[2] - embed(16);
-        assert_eq!(dag.eval(&challenges, &evals, &publics, zi), Some((challenges[1] * c0 + c1) * zi));
-        assert_eq!(dag.eval(&challenges, &evals[..2], &publics, zi), None, "evals shorter than the DAG reads");
-        assert_eq!(dag.eval(&challenges, &evals, &[], zi), None, "no publics");
+        assert_eq!(dag.eval(&challenges, &evals, &publics, &[zi]), Some((challenges[1] * c0 + c1) * zi));
+        assert_eq!(dag.eval(&challenges, &evals[..2], &publics, &[zi]), None, "evals shorter than the DAG reads");
+        assert_eq!(dag.eval(&challenges, &evals, &[], &[zi]), None, "no publics");
+        // c1 on boundary 1: times its zi before the fold
+        let dag = AirConstraints::from_json(&json(nodes, r#"[[4,0,"c0"],[9,1,"c1"]]"#), &tables()).unwrap();
+        let zd = e3(20, 21, 22);
+        assert_eq!(dag.eval(&challenges, &evals, &publics, &[zi, zd]), Some((challenges[1] * c0 + c1 * zd) * zi));
+        assert_eq!(dag.eval(&challenges, &evals, &publics, &[zi]), None, "no zi of boundary 1");
     }
 
     /// Each refusal of the former verifier-local checks, now `constraint_dag`'s.
@@ -110,7 +119,7 @@ mod tests {
         assert!(refused(r#"[[5,0,0,0],[7,0]]"#, r0), "a node no root reaches");
         assert!(refused(r#"[[4,"07"]]"#, r0), "a constant not canonical");
         assert!(refused(r#"[[4,"18446744069414584321"]]"#, r0), "a constant out of range");
-        assert!(refused(r#"[[7,0]]"#, r#"[[0,1,"r"]]"#), "a global root");
+        assert!(refused(r#"[[7,0]]"#, r#"[[0,4294967295,"r"]]"#), "a global root");
         assert!(refused(r#"[[10,0,1]]"#, r0), "an airgroup value naming its airgroup");
         for value in ["[[8,0]]", "[[9,0]]", "[[10,0]]"] {
             assert!(refused(value, r0), "a value: {value}");
@@ -124,7 +133,7 @@ mod tests {
         let mut t = tables();
         t.vc = 2;
         assert!(AirConstraints::from_json(&json("[[7,0]]", r0), &t).is_err(), "std_vc past the challenges");
-        let other = r#"{"version":2,"field":"gl","extDim":3,"nodes":[[7,0]],"roots":[[0,0,"r"]]}"#;
+        let other = r#"{"version":1,"field":"gl","extDim":3,"nodes":[[7,0]],"roots":[[0,0,"r"]]}"#;
         assert!(AirConstraints::from_json(other, &tables()).is_err(), "unsupported DAG version");
     }
 }

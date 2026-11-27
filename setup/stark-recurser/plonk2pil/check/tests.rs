@@ -217,7 +217,7 @@ impl<F: PlonkField> Air<F> {
             R1csPrime::Goldilocks => (FieldCfg::goldilocks(), Opening::Deep),
             R1csPrime::Bn128 => (FieldCfg::bn128(), Opening::Shplonk),
         };
-        let every = |e: Expr| Constraint { e, boundary: Boundary::EveryRow, label: String::new() };
+        let every = |e: Expr| Constraint { e, boundary: 0, label: String::new() };
         let cs = ConstraintSystem {
             name: String::new(),
             field,
@@ -236,6 +236,7 @@ impl<F: PlonkField> Air<F> {
             airgroup_values: vec![],
             hints,
             custom_commits: vec![],
+            boundaries: vec![Boundary::EveryRow],
         };
         let n_vars = self.addition_wire();
         let lc = |t: &[(u32, u64)]| t.iter().map(|&(w, c)| (w, k::<F>(c))).collect();

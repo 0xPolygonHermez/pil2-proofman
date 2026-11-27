@@ -5,7 +5,7 @@ mod common;
 use common::*;
 use pil2_pilout::pilout::{self as pb, hint_field, SymbolType};
 use pil_info::core::from_pilout::{from_pilout, from_pilout_core, PiloutError};
-use pil_info::core::ir::{ColType, ConstraintSystem, Expr, HintField, HintValue};
+use pil_info::core::ir::{Boundary, ColType, ConstraintSystem, Domain, Expr, HintField, HintValue};
 use pil_info::core::layout::{layout, LayoutParams};
 use pil_info::core::openings::openings;
 use pil_info::core::pilout_core::PiloutCore;
@@ -181,7 +181,8 @@ const HAND_WRITTEN: &str = r#"{
   "airGroups": [{"airGroupValues": [], "airs": [{
     "numRows": 16, "stageWidths": [1], "nFixedCols": 0, "nPeriodicCols": 0, "airValues": [], "customCommits": [],
     "expressions": [{"sub": [{"witnessCol": {"stage": 1, "colIdx": 0, "rowOffset": 0}}, {"constant": "1"}]}],
-    "constraints": [{"kind": "everyRow", "expressionIdx": 0}]
+    "constraints": [{"kind": "everyRow", "expressionIdx": 0}, {"kind": {"complement": 0}, "expressionIdx": 0}],
+    "domains": [{"cycleBits": 1, "offsets": [0]}]
   }]}],
   "symbols": [{"name": "a", "type": "witnessCol", "airGroupId": 0, "airId": 0, "id": 0, "stage": 1, "dim": 0, "lengths": []}],
   "hints": []
@@ -191,7 +192,9 @@ const HAND_WRITTEN: &str = r#"{
 fn a_hand_written_core_input_parses_and_lowers() {
     let c = PiloutCore::from_json(HAND_WRITTEN).unwrap();
     let cs = from_pilout_core(&c, 0, 0, &gl(), Opening::Deep).unwrap();
-    assert_eq!((cs.n_rows_bits, cs.n_stages, cs.witness.len(), cs.constraints.len()), (4, 1, 1, 1));
+    assert_eq!((cs.n_rows_bits, cs.n_stages, cs.witness.len(), cs.constraints.len()), (4, 1, 1, 2));
+    let odd = Boundary::Domain(Domain { cycle_bits: 1, offsets: vec![1], complement: false });
+    assert_eq!(*cs.boundary(&cs.constraints[1]), odd);
 }
 
 // ---- (e) casts ----

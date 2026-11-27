@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use crate::core::dag::format::{ColType, ConstraintDag, DagField, DagBoundary, DagError, DagNode, DagRoot};
 use crate::core::global::GlobalSystem;
 use crate::core::im::{im_column_id, ImChoice};
-use crate::core::ir::{Boundary, ConstraintSystem, Expr, ExprId};
+use crate::core::ir::{ConstraintSystem, Expr, ExprId};
 use crate::cfg::FieldCfg;
 
 /// Walks the substituted roots with a memo per `ExprId` (never inlines a `Ref`); validates before returning.
@@ -15,7 +15,11 @@ pub fn build_dag(cs: &ConstraintSystem, im: &ImChoice) -> Result<ConstraintDag, 
     let mut roots = Vec::with_capacity(cs.constraints.len() + im.exprs.len());
     for c in &cs.constraints {
         let node = b.expr(&c.e)?;
-        roots.push(DagRoot { node, boundary: dag_boundary(&c.boundary), label: c.label.clone() });
+        let boundary = match c.boundary {
+            0 => DagBoundary::EveryRow,
+            id => DagBoundary::Domain(id),
+        };
+        roots.push(DagRoot { node, boundary, label: c.label.clone() });
     }
     for (k, &id) in im.exprs.iter().enumerate() {
         let col = b.node(DagNode::Col { col: ColType::Witness, commit_id: None, id: im_column_id(cs, k), offset: 0 });
@@ -55,15 +59,6 @@ fn finish(nodes: Vec<DagNode>, roots: Vec<DagRoot>, field: &FieldCfg) -> Result<
     };
     dag.validate(field)?;
     Ok(dag)
-}
-
-pub fn dag_boundary(b: &Boundary) -> DagBoundary {
-    match *b {
-        Boundary::EveryRow => DagBoundary::EveryRow,
-        Boundary::FirstRow => DagBoundary::FirstRow,
-        Boundary::LastRow => DagBoundary::LastRow,
-        Boundary::EveryFrame { min, max } => DagBoundary::EveryFrame { min: min.into(), max: max.into() },
-    }
 }
 
 struct Builder<'a> {

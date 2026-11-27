@@ -5,6 +5,8 @@ use alloc::vec::Vec;
 use num_traits::Float;
 
 use crate::constraints::AirConstraints;
+use crate::domain::zerofiers;
+pub use constraint_dag::{validate_boundaries, Boundary, Domain};
 use crate::layout::{merkle_proof_levels, sibling_words};
 use crate::replay::{fri_transcript, prefix_transcript};
 use proofman_fields::{
@@ -36,6 +38,8 @@ pub struct VerifierInfo {
     pub last_level_verification: u64,
     pub pow_bits: u64,
     pub fri_ev_groups: Vec<FriEvalGroup>,
+    /// The starkinfo's boundaries; `q_verify`'s `zi[b]` is boundary `b`'s zerofier at xi.
+    pub boundaries: Vec<Boundary>,
 }
 
 /// The flat proof's size in bytes, publics excluded.
@@ -509,12 +513,9 @@ where
         }
     };
 
-    let x_n = xi_challenge.pow(1 << verifier_info.n_bits);
-
-    let z_n = x_n - Goldilocks::ONE;
-    let z_n_inv = z_n.inverse();
-    // the only STARK zerofier is everyRow
-    let zi = z_n_inv;
+    let Some((x_n, zi)) = zerofiers(xi_challenge, verifier_info.n_bits, &verifier_info.boundaries) else {
+        return false;
+    };
 
     let mut final_pol_vals: Vec<Goldilocks> = Vec::with_capacity(final_pol.len() * 3);
     for pol in &final_pol {
@@ -690,7 +691,7 @@ where
         x_acc *= x_n;
     }
 
-    let Some(q_val) = constraints.eval(&challenges, &evals, &publics, zi) else {
+    let Some(q_val) = constraints.eval(&challenges, &evals, &publics, &zi) else {
         v_error!("the constraints read past the proof's evaluations, challenges or publics");
         return false;
     };
@@ -778,6 +779,7 @@ mod tests {
             last_level_verification: 0,
             pow_bits: 0,
             fri_ev_groups: groups,
+            boundaries: vec![Boundary::EveryRow],
         }
     }
 

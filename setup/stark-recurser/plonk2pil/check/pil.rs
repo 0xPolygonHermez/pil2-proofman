@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
 use num_bigint::BigUint;
-use pil_info::core::ir::{Boundary, ColType, ConstraintSystem, Expr, HintValue};
+use pil_info::core::ir::{ColType, ConstraintSystem, Expr, HintValue};
 
 use super::CheckError;
 use crate::plonk2pil::field::{modulus, n8, PlonkField};
@@ -319,7 +319,7 @@ pub fn analyse<F: PlonkField>(cs: &ConstraintSystem) -> Result<PilAir<F>, CheckE
     let mut sets = HashMap::new();
     let (mut slots, mut publics, mut other) = (Vec::new(), Vec::new(), Vec::new());
     for (i, c) in cs.constraints.iter().enumerate() {
-        let every = c.boundary == Boundary::EveryRow;
+        let every = c.boundary == 0;
         match every.then(|| ex.expand(&c.e)).flatten().and_then(|e| classify(&e, i)) {
             Some(Ok(s)) => slots.push(s),
             Some(Err(p)) => publics.push(p),

@@ -80,9 +80,9 @@ pub fn im_column_id(cs: &ConstraintSystem, k: usize) -> u32 {
     (cs.witness.len() + k) as u32 // below the ingestion limit
 }
 
-/// The degree a boundary's selector adds to its root (the old cExp's `mul(e, Zi)`).
-pub fn boundary_degree(b: &Boundary) -> u32 {
-    u32::from(*b != Boundary::EveryRow)
+/// Degree of a root `e * Zi` with `e` of degree `d` (`Domain::zi_extra_degree`; everyRow adds nothing).
+pub fn root_degree(b: &Boundary, n_bits: u32, d: u32) -> u32 {
+    d.saturating_add(b.extra_degree(n_bits, d))
 }
 
 /// `Ref` resolved; a promoted `Ref` becomes the im column. Inlines the DAG: for tests and references only.
@@ -121,7 +121,7 @@ pub fn check_im(cs: &ConstraintSystem, im: &ImChoice, max_deg: u32, stark_min_q:
     let read = degree_table_with(cs, &im.exprs).map_err(ImError::Unresolved)?;
     let mut root_degrees = Vec::with_capacity(cs.constraints.len());
     for (k, c) in cs.constraints.iter().enumerate() {
-        let d = degree_of(&c.e, &read).map_err(ImError::Unresolved)?.saturating_add(boundary_degree(&c.boundary));
+        let d = root_degree(cs.boundary(c), cs.n_rows_bits, degree_of(&c.e, &read).map_err(ImError::Unresolved)?);
         if d > max_deg {
             return Err(ImError::RootTooHigh { constraint: k, degree: d, max: max_deg });
         }

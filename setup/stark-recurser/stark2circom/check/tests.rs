@@ -383,3 +383,74 @@ fn a_wrong_bn128_op_is_refused() {
     let broken = v.circom.replacen(op, &op.replace("Add", "Mul").replace("Sub", "Mul"), 1);
     refused(check_bn128("bn128_wrong", &si, &vi, &broken, &main), "a wrong BN128 op", "the DAG's roots folded");
 }
+
+/// `vi`'s roots spread over everyRow and three domains: the first row, rows {0, 3} of every 4 (two factors) and
+/// every row but 1 of every 4 (a periodic complement).
+fn with_domains(si: &mut Value, dag: &mut ConstraintDag) {
+    let n_bits = si["starkStruct"]["nBits"].as_u64().unwrap();
+    si["boundaries"] = json!([
+        {"name": "everyRow"},
+        {"name": "domain", "cycleBits": n_bits, "offsets": [0], "complement": false},
+        {"name": "domain", "cycleBits": 2, "offsets": [0, 3], "complement": false},
+        {"name": "domain", "cycleBits": 2, "offsets": [1], "complement": true}
+    ]);
+    for (k, r) in dag.roots.iter_mut().enumerate() {
+        r.boundary = match k % 4 {
+            0 => DagBoundary::EveryRow,
+            b => DagBoundary::Domain(b as u32),
+        };
+    }
+}
+
+fn gl_domains_key() -> (Value, Value, KeyVerifier, String) {
+    let mut si = crate::stark2circom::circom_verifier::lib_gl::tests::stark_info();
+    let mut dag = random_dag(sample_leaves(), 60, 7, DagBoundary::EveryRow);
+    with_domains(&mut si, &mut dag);
+    let vi = verifier_info(&dag);
+    let opts = Pil2CircomOptions { verkey_input: true, ..Default::default() };
+    let v = gen_stark_verifier_gl(None, &si, &vi, &opts).unwrap();
+    let main = key_dispatch(std::slice::from_ref(&v.data), true);
+    (si, vi, v, main)
+}
+
+/// Domain roots leave times their zerofier at xi, as the native verifier's `zi_vector` gives it.
+#[test]
+fn domain_roots_pass() {
+    let (si, vi, v, main) = gl_domains_key();
+    assert!(["zd_1", "zd_2", "zd_3", "zv_2_1"].iter().all(|z| v.circom.contains(z)), "every domain is read");
+    if let Some(Err(e)) = check_gl("domains", &si, &vi, &v.circom, &main) {
+        panic!("{e:#}");
+    }
+}
+
+/// A domain zerofier built off another row: its V_O root changed.
+#[test]
+fn a_wrong_domain_zerofier_is_refused() {
+    let (si, vi, v, main) = gl_domains_key();
+    let line = v.circom.lines().find(|l| l.contains("signal zv_1_0[3]")).unwrap();
+    let broken = v.circom.replacen(line, &line.replacen("[0] - 1,", "[0] - 2,", 1), 1);
+    assert_ne!(broken, v.circom, "{line}");
+    refused(check_gl("domain_zv", &si, &vi, &broken, &main), "a wrong V_O root", "the DAG gives");
+}
+
+#[test]
+fn bn128_domain_roots_pass() {
+    let mut si = crate::stark2circom::circom_verifier::lib_bn128::tests::stark_info(false, 0);
+    let leaves = vec![
+        col(ColType::Fixed, 0, 0),
+        col(ColType::Witness, 0, 0),
+        DagNode::Challenge { stage: 3, stage_id: 0 },
+        DagNode::Public { id: 0 },
+        constant("7"),
+    ];
+    let mut dag = random_dag(leaves, 40, 5, DagBoundary::EveryRow);
+    with_domains(&mut si, &mut dag);
+    let vi = verifier_info(&dag);
+    let root = ["7".to_string(), "0".into(), "0".into(), "0".into()];
+    let v = gen_stark_verifier_bn128(Some(&root), &si, &vi, &Pil2CircomOptions::default()).unwrap();
+    assert!(["Zd_1", "Zd_2", "Zd_3", "zv_2_1"].iter().all(|z| v.circom.contains(z)), "every domain is read");
+    let main = key_dispatch(std::slice::from_ref(&v.data), false);
+    if let Some(Err(e)) = check_bn128("bn128_domains", &si, &vi, &v.circom, &main) {
+        panic!("{e:#}");
+    }
+}

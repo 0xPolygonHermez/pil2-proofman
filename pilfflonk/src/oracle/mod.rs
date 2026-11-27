@@ -386,8 +386,8 @@ impl AirOracle {
         for (i, c) in air.constraints.iter().enumerate() {
             use constraint::Constraint as C;
             let (expression, debug_line) = match &c.constraint {
-                Some(C::EveryRow(c)) => (&c.expression_idx, &c.debug_line),
-                Some(C::FirstRow(_) | C::LastRow(_) | C::EveryFrame(_)) => {
+                Some(C::AllRows(c)) => (&c.expression_idx, &c.debug_line),
+                Some(C::DomainRows(_) | C::ComplementDomainRows(_)) => {
                     return invalid!("pilfflonk accepts everyRow constraints only (constraint {i})")
                 }
                 None => return invalid!("constraint {i} is empty"),

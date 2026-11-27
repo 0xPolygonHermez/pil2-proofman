@@ -1,8 +1,8 @@
 //! Core verifier code -> the qVerifier `ExpressionCodeEntry` (the only conversion).
 
-use crate::core::dag::build::{build_dag, dag_boundary};
-use crate::core::dag::format::{DagBoundary, DagError};
-use crate::core::dag::lower_code::{lower_to_code, CodeOp, Fold, LowerCtx, LowerTables, Operand, Src, VerifierCode};
+use crate::core::dag::build::build_dag;
+use crate::core::dag::format::DagError;
+use crate::core::dag::lower_code::{lower_to_code, CodeOp, LowerCtx, LowerTables, Operand, Src, VerifierCode};
 use crate::core::im::ImChoice;
 use crate::core::ir::ConstraintSystem;
 use crate::core::layout::Layout;
@@ -10,7 +10,7 @@ use crate::core::openings::Openings;
 use crate::pil::gen_code::ExpressionCodeEntry;
 use crate::types::output::{CodeEntry, CodeRef};
 
-/// pilfflonk's qVerifier: the constraint DAG lowered with `Fold::Shplonk`, dimensions checked.
+/// pilfflonk's qVerifier: the constraint DAG lowered, dimensions checked.
 pub fn shplonk_q_verifier(
     cs: &ConstraintSystem,
     im: &ImChoice,
@@ -18,8 +18,7 @@ pub fn shplonk_q_verifier(
     ops: &Openings,
 ) -> Result<ExpressionCodeEntry, DagError> {
     let dag = build_dag(cs, im)?;
-    let boundaries: Vec<DagBoundary> = cs.boundaries().iter().map(dag_boundary).collect();
-    let code = lower_to_code(&dag, &lower_ctx(cs, lay, ops)?, Fold::Shplonk { boundaries: &boundaries })?;
+    let code = lower_to_code(&dag, &lower_ctx(cs, lay, ops)?)?;
     code.check_dims(cs.field.ext_dim())?;
     Ok(expression_code(&code))
 }

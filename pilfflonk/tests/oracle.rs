@@ -146,7 +146,7 @@ fn pilout() -> pb::PilOut {
 
     use constraint::Constraint as C;
     let every_row = |e, line: &str| {
-        C::EveryRow(constraint::EveryRow { expression_idx: expression_idx(e), debug_line: Some(line.into()) })
+        C::AllRows(constraint::AllRows { expression_idx: expression_idx(e), debug_line: Some(line.into()) })
     };
     let constraints = vec![every_row(c0, "c0"), every_row(c1, "c1"), every_row(c2, "c2"), every_row(c3, "c3")];
     let bytes = |v: &Fr| v.as_biguint().to_bytes_be();
@@ -419,17 +419,20 @@ fn the_oracle_refuses_what_it_cannot_evaluate() {
         err(AirOracle::new(&other, 0, 0)).contains("pilfflonk accepts everyRow constraints only (constraint 1)")
     };
     let e = || expression_idx(0);
-    assert!(refuses(constraint::Constraint::FirstRow(constraint::FirstRow { expression_idx: e(), debug_line: None })));
-    assert!(refuses(constraint::Constraint::LastRow(constraint::LastRow { expression_idx: e(), debug_line: None })));
-    assert!(refuses(constraint::Constraint::EveryFrame(constraint::EveryFrame {
+    let (domain_idx, debug_line) = (0, None);
+    assert!(refuses(constraint::Constraint::DomainRows(constraint::DomainRows {
+        domain_idx,
         expression_idx: e(),
-        offset_min: 1,
-        offset_max: 0,
-        debug_line: None,
+        debug_line: debug_line.clone(),
+    })));
+    assert!(refuses(constraint::Constraint::ComplementDomainRows(constraint::ComplementDomainRows {
+        domain_idx,
+        expression_idx: e(),
+        debug_line,
     })));
 
     let mut dangling = pilout();
-    if let Some(constraint::Constraint::EveryRow(c)) = &mut dangling.air_groups[0].airs[0].constraints[3].constraint {
+    if let Some(constraint::Constraint::AllRows(c)) = &mut dangling.air_groups[0].airs[0].constraints[3].constraint {
         c.expression_idx = expression_idx(99);
     }
     assert!(err(AirOracle::new(&dangling, 0, 0)).contains("constraint 3 has no expression"));

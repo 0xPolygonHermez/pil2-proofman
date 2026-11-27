@@ -56,5 +56,12 @@ pub fn shplonk_info(
         constraints: e.constraints,
         opening_points: ops.opening_points.clone(),
     };
-    Ok(ShplonkResult { setup, pil_code: e.code, c_exp_id, q_deg, boundaries: cs.boundaries(), ev_map: ops.ev_map })
+    Ok(ShplonkResult {
+        setup,
+        pil_code: e.code,
+        c_exp_id,
+        q_deg,
+        boundaries: cs.boundaries.clone(),
+        ev_map: ops.ev_map,
+    })
 }

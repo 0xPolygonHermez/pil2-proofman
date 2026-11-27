@@ -78,6 +78,7 @@ mod tests {
     use crate::output::json::to_json_string;
     use crate::output::test_support::common;
     use crate::types::stark_struct::{generate_stark_struct, StarkSettings};
+    use pil_info::core::ir::{Boundary, Domain};
 
     const N_BITS: usize = 18;
 
@@ -130,20 +131,22 @@ mod tests {
         assert!(err.to_string().contains("regenerate the setup"), "{err}");
     }
 
+    /// A firstRow constraint is a domain boundary: listed in the starkinfo, referenced by its constraint's boundaryId.
     #[test]
-    fn rejects_first_row_constraint_with_message() {
-        let p = sized(common::pilout(
+    fn a_first_row_constraint_is_a_domain_boundary() {
+        let mut p = sized(common::pilout(
             &["a"],
             &[],
             vec![common::sub(common::witness(0, 0), common::constant("1"))],
             vec![common::first_row(0)],
         ));
-        let err = match stark_setup(&p, 0, 0, stark_struct(1), &PrepareOptions::default(), &KeyIdentity::default()) {
-            Ok(_) => panic!("a firstRow constraint was accepted"),
-            Err(e) => format!("{e:#}"),
-        };
-        assert!(err.contains("is firstRow, and the STARK takes only everyRow"), "{err}");
-        assert!(err.contains("firstRow 0"), "{err}");
+        p.air_groups[0].airs[0].domains = vec![pb::Domain { cycle_bits: N_BITS as u32, offsets: vec![0] }];
+        let r = stark_setup(&p, 0, 0, stark_struct(1), &PrepareOptions::default(), &KeyIdentity::default()).unwrap();
+        let first = Boundary::Domain(Domain { cycle_bits: N_BITS as u32, offsets: vec![0], complement: false });
+        assert_eq!(r.starkinfo.boundaries, vec![Boundary::EveryRow, first]);
+        let ids: Vec<usize> = r.pil_code.expressions_info.constraints.iter().map(|c| c.boundary_id).collect();
+        assert_eq!(ids[0], 1, "{ids:?}");
+        assert!(ids[1..].iter().all(|&b| b == 0), "im roots are everyRow: {ids:?}");
     }
 
     /// The 128-bit gate sits in `solve_low_degree_test`; a schedule it refuses must stop the setup.

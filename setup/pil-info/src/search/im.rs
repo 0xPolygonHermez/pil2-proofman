@@ -3,8 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::cfg::DegreePolicy;
-use crate::core::im::{boundary_degree, check_im, im_order};
-use crate::core::ir::{degree_of, degree_table, dim_table, ColType, ConstraintSystem, Expr, ExprId};
+use crate::core::im::{check_im, im_order, root_degree};
+use crate::core::ir::Boundary;
+use crate::core::ir::{degree_of, degree_table, dim_table, ConstraintSystem, Expr, ExprId};
 use crate::error::PilInfoError;
 
 type Set = BTreeSet<ExprId>;
@@ -84,12 +85,20 @@ impl<'a> Search<'a> {
     fn roots(&mut self) -> Option<Set> {
         let mut set = Set::new();
         for c in &self.cs.constraints {
-            let root = match boundary_degree(&c.boundary) {
-                0 => c.e.clone(),
-                // the boundary selector as a degree-1 leaf: only its degree matters to the search
-                _ => Expr::Mul(Box::new(c.e.clone()), Box::new(selector())),
+            set = match self.cs.boundary(c) {
+                Boundary::EveryRow => self.expr(&c.e, set, self.abs_max).0?,
+                // a domain's Zi adds 0 or 1 by the root's degree: try it at the bound, then one below
+                b => {
+                    let max = self.abs_max as u32;
+                    let fits =
+                        |(s, d): Found| s.filter(|_| d >= 0 && root_degree(b, self.cs.n_rows_bits, d as u32) <= max);
+                    let at = |me: &mut Self, l: usize| fits(me.expr(&c.e, set.clone(), l));
+                    match at(self, self.abs_max) {
+                        Some(s) => s,
+                        None => at(self, self.abs_max.saturating_sub(1))?,
+                    }
+                }
             };
-            set = self.expr(&root, set, self.abs_max).0?;
         }
         Some(set)
     }
@@ -207,8 +216,4 @@ impl<'a> Search<'a> {
 /// A degree-0 leaf (not a composite, `Neg` being the old `mul(-1, x)`, nor a `Ref`): a product by it is skipped.
 fn is_const_leaf(e: &Expr) -> bool {
     !matches!(e, Expr::Add(..) | Expr::Sub(..) | Expr::Mul(..) | Expr::Neg(_) | Expr::Ref(_) | Expr::Col { .. })
-}
-
-fn selector() -> Expr {
-    Expr::Col { col: ColType::Fixed, commit_id: None, id: u32::MAX, offset: 0 }
 }

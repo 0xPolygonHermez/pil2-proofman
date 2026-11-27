@@ -31,10 +31,9 @@ fn remap_operand(o: &mut Option<pb::Operand>, p: &[u32]) {
 fn remap_constraint(c: &mut pb::Constraint, p: &[u32]) {
     use constraint::Constraint as C;
     let slot = match c.constraint.as_mut() {
-        Some(C::EveryRow(x)) => &mut x.expression_idx,
-        Some(C::FirstRow(x)) => &mut x.expression_idx,
-        Some(C::LastRow(x)) => &mut x.expression_idx,
-        Some(C::EveryFrame(x)) => &mut x.expression_idx,
+        Some(C::AllRows(x)) => &mut x.expression_idx,
+        Some(C::DomainRows(x)) => &mut x.expression_idx,
+        Some(C::ComplementDomainRows(x)) => &mut x.expression_idx,
         None => return,
     };
     if let Some(e) = slot {
