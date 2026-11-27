@@ -444,7 +444,7 @@ impl ProveAirCmd {
             report_repeat("proof", &times);
         }
 
-        // challenges=None: the verifier reseeds from verkey + publics, as the prover did.
+        // challenges=None: the verifier reseeds from rootC (else circuitType) + publics, as the prover did.
         timer_start_info!(VERIFY_RECURSIVE_PROOF);
         let valid = verify_proof::<Goldilocks>(
             &proof_buffer[publics_aggregation..],

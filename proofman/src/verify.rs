@@ -51,7 +51,8 @@ pub fn verify_proof<F: PrimeField64>(
     let proof_values_size = get_proof_values_size_c(p_stark_info) as usize;
     let n_publics_given = publics.as_ref().map_or(0, |p| p.len());
     let n_proof_values_given = proof_values.as_ref().map_or(0, |p| p.len());
-    let too_short = if proof.len() < proof_size {
+    // Exact: short reads past the end, and unread trailing words would make the proof malleable.
+    let mismatch = if proof.len() != proof_size {
         Some(format!("proof has {} words but the setup's proofSize is {proof_size}", proof.len()))
     } else if n_publics_given < n_publics {
         Some(format!("{n_publics_given} publics were given but the setup declares {n_publics}"))
@@ -60,7 +61,7 @@ pub fn verify_proof<F: PrimeField64>(
     } else {
         None
     };
-    if let Some(reason) = too_short {
+    if let Some(reason) = mismatch {
         constraint_dag_free_c(p_constraint_dag);
         stark_info_free_c(p_stark_info);
         return refuse(&stark_info_path, &reason);
