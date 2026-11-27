@@ -519,6 +519,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "domains"
+version = "1.5.0-alpha"
+dependencies = [
+ "proofman-common",
+ "proofman-fields",
+ "proofman-macros",
+ "proofman-witness",
+]
+
+[[package]]
 name = "either"
 version = "1.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1333,11 +1343,13 @@ dependencies = [
  "clap",
  "colored",
  "convert_case",
+ "domains",
  "fibonacci-square",
  "libloading",
  "num-bigint",
  "pil-info",
  "pil2-pilout",
+ "pil2-stark-setup",
  "pilfflonk-all",
  "pilfflonk-connection",
  "pilfflonk-fibonacci",

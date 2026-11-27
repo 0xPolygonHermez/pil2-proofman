@@ -1,0 +1,40 @@
+// No std: a std bus gives every air of the pilout challenges and an airgroup value that the native
+// Rust verifier does not replay, and this example is its domain test too.
+
+// Every domain shape in one air: a failure names its constraint.
+airtemplate DomMain(const int N = 2**10) {
+    col fixed PHASE = [0..3]...;
+    col witness x, w, e, f, a, s, u, b;
+    challenge stage(2) alpha;
+    challenge stage(2) beta;
+    domain FIRST = [1,0...];
+    domain LAST = [0...,1];
+    domain EVEN = [1,0];
+    domain EVEN4 = [1,0,1,0];
+    domain LIMITS_16 = [1,0:14,1];
+    domain Q1 = [1,0,0,0];
+    x * x * x === 8 domain FIRST;           // degree 3 on 1 row: an im pol
+    x * x * x === w domain !FIRST;          // 1023 rows absorb the zerofier
+    e === 0 domain EVEN;
+    domain EVEN4 {                          // EVEN again, one boundary
+        f === 0;
+    }
+    a' === a + 1 domain !LAST;              // the wrap row is the one excluded
+    s * s * (1 - s) === 0 domain LIMITS_16; // two vanishing factors
+    (u - PHASE) * (u + alpha) * (b + beta) === 0 domain !Q1; // a periodic complement, stage 2
+    b === 0 domain LAST;
+}
+
+// Its extended domain is under 256 rows (the GPU's small-domain launches).
+airtemplate DomSmall(const int N = 2**4) {
+    col fixed STEP = [1...];
+    col witness a;
+    domain FIRST = [1,0...];
+    a * a * a === 125 domain FIRST;         // an im pol, so the stage 2 a STARK needs
+    (a - 'a - STEP) * (a - 'a - STEP) === 0 domain !FIRST;
+}
+
+airgroup Domains {
+    DomMain(N: 2**10);
+    DomSmall(N: 2**4);
+}
