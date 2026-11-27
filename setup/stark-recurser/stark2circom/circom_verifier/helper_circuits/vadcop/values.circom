@@ -59,9 +59,9 @@ template Stage1Hash(k, circuitType) {
     signal output out[W];
 
     if (vadcop_ec() == 0) {
-        out <== CalculateStage1Hash(circuitType, nAV, key_AIR_VALUE_STAGE(k), W)(rootC, root1, airvalues);
+        out <== CalculateStage1Hash(circuitType, key_hasConstants(k), nAV, key_AIR_VALUE_STAGE(k), W)(rootC, root1, airvalues);
     } else {
-        signal P[2][5] <== CalculateStage1HashEC(circuitType, nAV, key_AIR_VALUE_STAGE(k), vadcop_ecA(), vadcop_ecB(), vadcop_ecZ(), vadcop_ecC1(), vadcop_ecC2())(rootC, root1, airvalues);
+        signal P[2][5] <== CalculateStage1HashEC(circuitType, key_hasConstants(k), nAV, key_AIR_VALUE_STAGE(k), vadcop_ecA(), vadcop_ecB(), vadcop_ecZ(), vadcop_ecC1(), vadcop_ecC2())(rootC, root1, airvalues);
         for (var i = 0; i < 10; i++) { out[i] <== P[i \ 5][i % 5]; }
     }
 }

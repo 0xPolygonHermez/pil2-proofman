@@ -5,7 +5,7 @@ use proofman_common::{
     calculate_fixed_tree, init_gpu_setup, initialize_logger, load_exec_file, GetWitnessTraceFunc, ProofmanOptions,
     SetupCtx, SetupsVadcop, MpiCtx, ProofCtx, ProofmanError, ProofType,
 };
-use proofman::{n_publics_aggregation, verify_proof, ProofMan};
+use proofman::{n_publics_aggregation, verify_proof_with_info, ProofMan};
 use proofman_witness::load_packed_info;
 use proofman_starks_lib_c::{
     add_publics_aggregation_c, expand_gate_bands_c, gen_recursive_proof_c, get_stream_id_proof_c,
@@ -238,11 +238,10 @@ impl ProveAirCmd {
         // A recursive-test key holds its single AIR in the Basic slot, so fall back to that -- but
         // only if it exists, else a missing setup silently proves a different circuit.
         let has_setup = |t: &ProofType| {
-            Path::new(&format!(
-                "{}.starkinfo.json",
-                pctx.global_info.get_air_setup_path(airgroup_id, air_id, t).display()
-            ))
-            .exists()
+            // recursive1 borrows its recursive2's starkinfo: look for its own exec
+            let own = if *t == ProofType::Recursive1 { "exec" } else { "starkinfo.json" };
+            Path::new(&format!("{}.{own}", pctx.global_info.get_air_setup_path(airgroup_id, air_id, t).display()))
+                .exists()
         };
         let setup_proof_type = if has_setup(proof_type) {
             *proof_type
@@ -446,9 +445,17 @@ impl ProveAirCmd {
 
         // challenges=None: the verifier reseeds from rootC (else circuitType) + publics, as the prover did.
         timer_start_info!(VERIFY_RECURSIVE_PROOF);
-        let valid = verify_proof::<Goldilocks>(
+        let base = setup.setup_path.display().to_string();
+        let info_base = match setup_proof_type {
+            ProofType::Recursive1 => {
+                pctx.global_info.get_air_setup_path(airgroup_id, air_id, &ProofType::Recursive2).display().to_string()
+            }
+            _ => base.clone(),
+        };
+        let valid = verify_proof_with_info::<Goldilocks>(
             &proof_buffer[publics_aggregation..],
-            &setup.setup_path.display().to_string(),
+            &info_base,
+            &base,
             Some(publics.clone()),
             None,
             None,

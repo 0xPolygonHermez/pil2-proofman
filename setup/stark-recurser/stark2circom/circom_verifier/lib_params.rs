@@ -37,17 +37,20 @@ pub(crate) fn parse_stark_info(si: &Value) -> Result<StarkInfo> {
     Ok(info)
 }
 
-/// The L_0 trees in evaluation order (stage trees with columns and Q, fixed, custom commits) and
-/// the index of the fixed one.
-fn l0_trees(si: &StarkInfo) -> Result<(Vec<Tree>, usize)> {
+/// The L_0 trees in evaluation order (stage trees with columns and Q, fixed if any, custom commits), the
+/// index of the fixed one (`None` without fixed columns) and of the first custom commit.
+fn l0_trees(si: &StarkInfo) -> Result<(Vec<Tree>, Option<usize>, usize)> {
     let q = u64::from(si.n_stages) + 1;
     let sec = |k: String| si.map_sections_n.get(&k).copied().unwrap_or(0);
     let mut trees: Vec<Tree> = (1..=q)
         .filter(|&s| s == q || sec(format!("cm{s}")) > 0)
         .map(|s| Tree { suffix: s.to_string(), width: sec(format!("cm{s}")), root: format!("root{s}") })
         .collect();
-    let const_tree = trees.len();
-    trees.push(Tree { suffix: "C".into(), width: si.n_constants, root: "rootC".into() });
+    let const_tree = (si.n_constants > 0).then_some(trees.len());
+    if const_tree.is_some() {
+        trees.push(Tree { suffix: "C".into(), width: si.n_constants, root: "rootC".into() });
+    }
+    let custom_start = trees.len();
     for cc in &si.custom_commits {
         if cc.public_values.len() != 4 {
             bail!("custom commit {}: its root needs 4 publics", cc.name);
@@ -58,7 +61,7 @@ fn l0_trees(si: &StarkInfo) -> Result<(Vec<Tree>, usize)> {
             root: String::new(),
         });
     }
-    Ok((trees, const_tree))
+    Ok((trees, const_tree, custom_start))
 }
 
 /// A data value: a number or an array of numbers, as circom literals.
@@ -109,6 +112,7 @@ pub(crate) const FIELDS: &[&str] = &[
     "nChallenges",
     "hashCommits",
     "circuitType",
+    "hasConstants",
     "nRoots",
     "firstRootDim",
     "verkeyInput",
@@ -200,7 +204,13 @@ struct Deep {
     n_col_groups: usize,
 }
 
-fn deep_data(si: &StarkInfo, trees: &[Tree], const_tree: usize, s0: &[u64]) -> Result<Deep> {
+fn deep_data(
+    si: &StarkInfo,
+    trees: &[Tree],
+    const_tree: Option<usize>,
+    custom_start: usize,
+    s0: &[u64],
+) -> Result<Deep> {
     let n_bits = si.stark_struct.n_bits as usize;
     let cm_pols = si.cm_pols_map.as_deref().unwrap_or(&[]);
     let groups = fri_ev_groups(si);
@@ -224,15 +234,15 @@ fn deep_data(si: &StarkInfo, trees: &[Tree], const_tree: usize, s0: &[u64]) -> R
         }
         let (id, commit) = (ev.id as usize, ev.commit_id as usize);
         let (tree, pos) = match ev.type_ {
-            EvMapEType::Const => (const_tree, ev.id),
+            EvMapEType::Const => (const_tree.context("a fixed-column evaluation without fixed columns")?, ev.id),
             EvMapEType::Cm => {
                 let pol = cm_pols.get(id).with_context(|| format!("cmPolsMap[{id}]"))?;
-                let t = trees[..const_tree].iter().position(|t| t.suffix == pol.stage.to_string());
+                let t = trees[..custom_start].iter().position(|t| t.suffix == pol.stage.to_string());
                 (t.with_context(|| format!("no tree for stage {}", pol.stage))?, pol.stage_pos)
             }
             EvMapEType::Custom => {
                 let pol = si.custom_commits_map.get(commit).and_then(|m| m.as_ref()?.get(id));
-                (const_tree + 1 + commit, pol.with_context(|| format!("customCommitsMap[{commit}][{id}]"))?.stage_pos)
+                (custom_start + commit, pol.with_context(|| format!("customCommitsMap[{commit}][{id}]"))?.stage_pos)
             }
         };
         leaf.push((s0[tree] + pos, u64::from(r.dim)));
@@ -335,7 +345,7 @@ impl KeyData {
             0
         };
 
-        let (trees, const_tree) = l0_trees(si)?;
+        let (trees, const_tree, custom_start) = l0_trees(si)?;
         let mut s0 = vec![0];
         for t in &trees {
             s0.push(s0.last().unwrap() + t.width);
@@ -369,7 +379,7 @@ impl KeyData {
             bail!("std_vc must be the quotient-stage challenge {q}.0");
         }
 
-        let deep = deep_data(si, &trees, const_tree, &s0)?;
+        let deep = deep_data(si, &trees, const_tree, custom_start, &s0)?;
         let fl_stir = stir.map_or(0, |s| s.num_iterations());
         let fold = |what: &str| off.all((1..=nf).map(|f| format!("s{f}_{what}")));
         let s0_of = |what: &str| off.all(trees.iter().map(|t| format!("s0_{what}{}", t.suffix)));
@@ -377,10 +387,10 @@ impl KeyData {
         let mut tree_root = Vec::new();
         let mut tree_pub = Vec::new();
         for (t, tr) in trees.iter().enumerate() {
-            let (root, pubs) = if t == const_tree {
+            let (root, pubs) = if Some(t) == const_tree {
                 (-1, vec![0; 4])
-            } else if t > const_tree {
-                (-2, si.custom_commits[t - const_tree - 1].public_values.iter().map(|p| p.idx).collect())
+            } else if t >= custom_start {
+                (-2, si.custom_commits[t - custom_start].public_values.iter().map(|p| p.idx).collect())
             } else {
                 (off.of(&tr.root), vec![0; 4])
             };
@@ -415,6 +425,7 @@ impl KeyData {
             ("nChallenges", n(challenges.len())),
             ("hashCommits", n(u64::from(ss.hash_commits))),
             ("circuitType", n(circuit_type)),
+            ("hasConstants", n(u64::from(const_tree.is_some()))),
             ("nRoots", n(o.roots.map_or(0, |r| r.0))),
             ("firstRootDim", n(o.roots.map_or(0, |r| r.1))),
             ("verkeyInput", n(u64::from(o.verkey_input))),

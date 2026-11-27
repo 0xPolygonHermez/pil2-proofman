@@ -70,9 +70,18 @@ pub fn expected_offsets(si: &StarkInfo) -> Result<Vec<(&'static str, Val)>> {
     let stage_root: Vec<i128> = (0..q).map(|s| root_start + 4 * s as i128).collect();
     let off_evals = w.take(data(segs.next())?);
 
-    let (fixed_tree, fixed_last) = (segs.next().context("no fixed tree")?, segs.next().context("no last levels")?);
-    let fixed = w.tree(fixed_tree, fixed_last)?;
-    let &Segment::Tree { n_queries, n_levels, leaf_bits, .. } = fixed_tree else { bail!("no fixed tree") };
+    // the fixed tree, if any; the custom commits are shaped like the first L_0 tree (all share their queries and depth)
+    let (first_tree, first_last) =
+        (segs.clone().next().context("no L_0 tree")?, segs.clone().nth(1).context("no last levels")?);
+    let fixed = if si.n_constants > 0 {
+        segs.nth(1);
+        w.tree(first_tree, first_last)?
+    } else {
+        [-1; 3]
+    };
+    let (fixed_last, &Segment::Tree { n_queries, n_levels, leaf_bits, .. }) = (first_last, first_tree) else {
+        bail!("no L_0 tree")
+    };
     let mut custom = Vec::new();
     for cc in &si.custom_commits {
         let width = si.map_sections_n.get(&format!("{}0", cc.name)).copied().unwrap_or(0) as usize;

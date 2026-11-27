@@ -26,7 +26,7 @@ fn refuse(stark_info_path: &str, reason: &str) -> bool {
 ///
 /// `proof` is the proof body only (no publics prefix). C++ reads `proofSize` words, `nPublics`
 /// publics and `proofValuesSize` proof values through raw pointers with no bound of its own, so
-/// an untrusted proof is measured here first. Long buffers are accepted (pooled/padded).
+/// an untrusted proof is measured here first, and must be exactly `proofSize` words.
 pub fn verify_proof<F: PrimeField64>(
     proof: &[u64],
     base: &str,
@@ -34,7 +34,20 @@ pub fn verify_proof<F: PrimeField64>(
     proof_values: Option<Vec<F>>,
     global_challenge: Option<Vec<F>>,
 ) -> bool {
-    let (stark_info_path, verifier_info_path, verkey_path) = key_paths(base);
+    verify_proof_with_info(proof, base, base, publics, proof_values, global_challenge)
+}
+
+/// [`verify_proof`] with the starkinfo and verifierinfo of `info_base` (a recursive1 borrows its recursive2's).
+pub fn verify_proof_with_info<F: PrimeField64>(
+    proof: &[u64],
+    info_base: &str,
+    base: &str,
+    publics: Option<Vec<F>>,
+    proof_values: Option<Vec<F>>,
+    global_challenge: Option<Vec<F>>,
+) -> bool {
+    let (stark_info_path, verifier_info_path, _) = key_paths(info_base);
+    let verkey_path = key_paths(base).2;
     // C++ `StarkInfo::load` exits the process on a stale key.
     if let Err(e) = check_key_version_file(std::path::Path::new(&stark_info_path)) {
         return refuse(&stark_info_path, &e.to_string());

@@ -373,7 +373,9 @@ pub fn verifier_hashes(geom: &VerifierGeometry, family: HashFamily) -> HashCount
     for &width in &geom.stage_widths {
         open(width, geom.n_bits_ext, &mut counts.leaf, &mut counts.merkle);
     }
-    open(geom.n_constants, geom.n_bits_ext, &mut counts.leaf, &mut counts.merkle);
+    if geom.n_constants > 0 {
+        open(geom.n_constants, geom.n_bits_ext, &mut counts.leaf, &mut counts.merkle);
+    }
     for &width in &geom.custom_commit_widths {
         open(width, geom.n_bits_ext, &mut counts.leaf, &mut counts.merkle);
     }

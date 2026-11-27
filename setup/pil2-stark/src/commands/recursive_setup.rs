@@ -221,10 +221,17 @@ fn air_items(
                 files_dir
             );
         }
-        let stark_info = serde_json::from_str(&fs::read_to_string(&si_path)?)?;
+        let stark_info: serde_json::Value = serde_json::from_str(&fs::read_to_string(&si_path)?)?;
         let verifier_info = serde_json::from_str(&fs::read_to_string(&vi_path)?)?;
-        let const_root_strings =
-            parse_verkey_json(&vk_path).with_context(|| format!("Failed to load verkey for air '{}'", air_name))?;
+        // Without fixed columns there is no verkey: the verifier's key data marks the air hasConstants = 0.
+        let const_root_strings = if stark_info["nConstants"].as_u64() == Some(0) {
+            if vk_path.exists() {
+                anyhow::bail!("stale verkey for '{air_name}', which has no fixed columns: rerun setup");
+            }
+            ["0".to_string(), "0".to_string(), "0".to_string(), "0".to_string()]
+        } else {
+            parse_verkey_json(&vk_path).with_context(|| format!("Failed to load verkey for air '{}'", air_name))?
+        };
         let has_compressor = settings_map.has_compressor(airgroup_name, &air_name);
         if has_compressor {
             tracing::info!("Air '{}': hasCompressor=true from settings", air_name);

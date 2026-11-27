@@ -10,9 +10,9 @@ include "verifier/proof_shape.circom";
     constraints' challenges.
 */
 
-// Absorbs rootC, root1, circuitType and the stage-1 airvalues (AIR_VALUE_STAGE[j] = stage of airvalue j); returns the
-// first `nOut` squeezed words. Airvalues of later stages are not absorbed.
-template Stage1Transcript(circuitType, nAirValues, AIR_VALUE_STAGE, nOut) {
+// Absorbs rootC (if hasC), root1, circuitType and the stage-1 airvalues (AIR_VALUE_STAGE[j] = stage of airvalue j);
+// returns the first `nOut` squeezed words. Airvalues of later stages are not absorbed.
+template Stage1Transcript(circuitType, hasC, nAirValues, AIR_VALUE_STAGE, nOut) {
     signal input rootC[4];
     signal input root1[4];
     signal input airValues[nonEmpty(nAirValues)][3];
@@ -20,14 +20,16 @@ template Stage1Transcript(circuitType, nAirValues, AIR_VALUE_STAGE, nOut) {
 
     var n1 = 0;
     for (var j = 0; j < nAirValues; j++) { if (AIR_VALUE_STAGE[j] == 1) { n1++; } }
-    var ops[4] = [0, 9 + n1, 1, nOut];
-    component tr = TranscriptEngine(9 + n1, nOut, 2, ops);
+    var c = 4 * hasC;
+    var ops[4] = [0, c + 5 + n1, 1, nOut];
+    component tr = TranscriptEngine(c + 5 + n1, nOut, 2, ops);
     for (var i = 0; i < 4; i++) {
-        tr.in[i] <== rootC[i];
-        tr.in[4 + i] <== root1[i];
+        if (hasC == 1) { tr.in[i] <== rootC[i]; }
+        tr.in[c + i] <== root1[i];
     }
-    tr.in[8] <== circuitType;
-    var k = 9;
+    if (hasC == 0) { _ <== rootC; }
+    tr.in[c + 4] <== circuitType;
+    var k = c + 5;
     for (var j = 0; j < nAirValues; j++) {
         if (AIR_VALUE_STAGE[j] == 1) {
             tr.in[k] <== airValues[j][0];
@@ -41,7 +43,7 @@ template Stage1Transcript(circuitType, nAirValues, AIR_VALUE_STAGE, nOut) {
 }
 
 // The lattice contribution: chain_w() squeezed words, then ChainPermutation round after round.
-template CalculateStage1Hash(circuitType, nAirValues, AIR_VALUE_STAGE, latticeSize) {
+template CalculateStage1Hash(circuitType, hasC, nAirValues, AIR_VALUE_STAGE, latticeSize) {
     signal input rootC[4];
     signal input root1[4];
     signal input airValues[nonEmpty(nAirValues)][3];
@@ -49,7 +51,7 @@ template CalculateStage1Hash(circuitType, nAirValues, AIR_VALUE_STAGE, latticeSi
 
     var w = chain_w();
     assert(latticeSize % w == 0);
-    signal seed[w] <== Stage1Transcript(circuitType, nAirValues, AIR_VALUE_STAGE, w)(rootC, root1, airValues);
+    signal seed[w] <== Stage1Transcript(circuitType, hasC, nAirValues, AIR_VALUE_STAGE, w)(rootC, root1, airValues);
     for (var i = 0; i < w; i++) { values[i] <== seed[i]; }
     component ch[nonEmpty(latticeSize \ w - 1)];
     for (var r = 0; r + 1 < latticeSize \ w; r++) {
@@ -60,13 +62,13 @@ template CalculateStage1Hash(circuitType, nAirValues, AIR_VALUE_STAGE, latticeSi
 }
 
 // The curve contribution: ten squeezed words as a point (elliptic_curve.circom's HashToCurve).
-template CalculateStage1HashEC(circuitType, nAirValues, AIR_VALUE_STAGE, A, B, Z, C1, C2) {
+template CalculateStage1HashEC(circuitType, hasC, nAirValues, AIR_VALUE_STAGE, A, B, Z, C1, C2) {
     signal input rootC[4];
     signal input root1[4];
     signal input airValues[nonEmpty(nAirValues)][3];
     signal output P[2][5];
 
-    signal xy[10] <== Stage1Transcript(circuitType, nAirValues, AIR_VALUE_STAGE, 10)(rootC, root1, airValues);
+    signal xy[10] <== Stage1Transcript(circuitType, hasC, nAirValues, AIR_VALUE_STAGE, 10)(rootC, root1, airValues);
     signal x[5] <== [xy[0], xy[1], xy[2], xy[3], xy[4]];
     signal y[5] <== [xy[5], xy[6], xy[7], xy[8], xy[9]];
     P <== HashToCurve(A, B, Z, C1, C2)(x, y);

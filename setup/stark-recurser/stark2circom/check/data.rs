@@ -42,7 +42,7 @@ pub enum L0Tree {
     Custom(usize),
 }
 
-/// The L_0 trees and their widths in the main's order: stage trees with columns (and Q's), the fixed one, each
+/// The L_0 trees and their widths in the main's order: stage trees with columns (and Q's), the fixed one (if any), each
 /// custom commit's.
 pub fn l0_trees(si: &StarkInfo) -> Vec<(L0Tree, u64)> {
     let q = u64::from(si.n_stages) + 1;
@@ -51,7 +51,9 @@ pub fn l0_trees(si: &StarkInfo) -> Vec<(L0Tree, u64)> {
         .filter(|&s| s == q || width(format!("cm{s}")) > 0)
         .map(|s| (L0Tree::Stage(s), width(format!("cm{s}"))))
         .collect();
-    trees.push((L0Tree::Fixed, si.n_constants));
+    if si.n_constants > 0 {
+        trees.push((L0Tree::Fixed, si.n_constants));
+    }
     trees.extend(
         si.custom_commits.iter().enumerate().map(|(c, cc)| (L0Tree::Custom(c), width(format!("{}0", cc.name)))),
     );
@@ -118,6 +120,7 @@ pub fn expected_key_data(si: &StarkInfo, u: &KeyUse) -> Result<Vec<(&'static str
         ("nStages", int(n_stages)),
         ("nChallenges", int(challenges.len())),
         ("circuitType", int(circuit_type)),
+        ("hasConstants", int(u64::from(si.n_constants > 0))),
         ("nRoots", int(u.roots.map_or(0, |r| r.0))),
         ("firstRootDim", int(u.roots.map_or(0, |r| r.1))),
         ("verkeyInput", int(u64::from(u.const_root.is_none()))),
