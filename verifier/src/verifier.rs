@@ -208,6 +208,10 @@ where
     TranscriptT: TranscriptLike<Goldilocks>,
     GrindingHash: Hash<Goldilocks>,
 {
+    if verifier_info.n_constants == 0 {
+        v_error!("native verifier: zero-fixed airs are not supported");
+        return false;
+    }
     if proof.is_empty() || vk.len() < 4 {
         return false;
     }

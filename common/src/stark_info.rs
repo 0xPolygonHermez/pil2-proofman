@@ -352,6 +352,10 @@ impl StarkInfo {
         Self::try_from_value(&serde_json::from_str(stark_info_json)?)
     }
 
+    pub fn has_constants(&self) -> bool {
+        self.n_constants > 0
+    }
+
     /// The flat proof's geometry, shared by the prover, the CLI and the generated verifiers.
     pub fn proof_layout(&self) -> ProofLayout {
         let ss = &self.stark_struct;

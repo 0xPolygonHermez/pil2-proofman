@@ -87,9 +87,11 @@ pub fn proof_inputs(si: &StarkInfo) -> Result<Vec<ProofInput>, String> {
             (f.log_domain_sizes[0], f.num_queries)
         }
     };
-    // The fixed tree, the custom commits, then every stage tree (an empty one is unread).
+    // The fixed tree (none without fixed columns), the custom commits, then every stage tree (an empty one is unread).
     let sec = |k: &str| si.map_sections_n.get(k).copied().unwrap_or(0);
-    v.tree("s0_", "C", si.n_constants, nq, l0, Origin::Proof);
+    if si.has_constants() {
+        v.tree("s0_", "C", si.n_constants, nq, l0, Origin::Proof);
+    }
     for cc in &si.custom_commits {
         v.tree("s0_", &format!("_{}_0", cc.name), sec(&format!("{}0", cc.name)), nq, l0, Origin::Proof);
     }

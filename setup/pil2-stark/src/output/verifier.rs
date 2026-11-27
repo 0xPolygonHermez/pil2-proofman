@@ -14,6 +14,11 @@ pub fn write_verifier_rust_file(
     verifier_info: &VerifierInfo,
     hash: HashFamily,
 ) -> Result<()> {
+    // The native verifier opens tree 0 as the const tree and seeds its transcript with rootC.
+    anyhow::ensure!(
+        stark_info.n_constants > 0,
+        "{path}: the native Rust verifier does not support airs without fixed columns"
+    );
     // The native verifier parses no custom-commit openings; fail here, not at verification.
     anyhow::ensure!(
         stark_info.custom_commits.is_empty(),
@@ -376,5 +381,13 @@ mod tests {
         });
         let e = prepare_verifier_rust(&si, &vi, HashFamily::Blake3).expect_err("an air value is refused");
         assert!(format!("{e:#}").contains("value"), "{e:#}");
+    }
+
+    #[test]
+    fn the_native_verifier_refuses_an_air_without_fixed_columns() {
+        let f = full_random(1).pop().expect("a random key");
+        let si = StarkInfo { n_constants: 0, ..f.si };
+        let e = write_verifier_rust_file("Air.verifier.rs", &si, &f.vi, HashFamily::Blake3).unwrap_err();
+        assert!(format!("{e:#}").contains("without fixed columns"), "{e:#}");
     }
 }

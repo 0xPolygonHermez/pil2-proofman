@@ -123,6 +123,7 @@ TARGET_CONSTRAINT_DAG_TEST := constraintDagTests
 TARGET_STARK_INFO_TEST := starkInfoTests
 TARGET_POLYNOMIAL_TEST := polynomialTests
 TARGET_DOMAIN_ZEROFIER_TEST := domainZerofierTest
+TARGET_ZERO_CONSTANTS_TEST := zeroConstantsLayoutTest
 
 BUILD_DIR := ./build
 BUILD_DIR_GPU := ./build-gpu
@@ -282,6 +283,13 @@ $(BUILD_DIR)/$(TARGET_DOMAIN_ZEROFIER_TEST): $(OBJS_DOMAIN_ZEROFIER_TEST) $(LIB_
 	$(CXX) $(OBJS_DOMAIN_ZEROFIER_TEST) $(LIB_DIR)/$(TARGET_STARKS_LIB) $(CXXFLAGS) -o $@ $(LDFLAGS) $(CFLAGS) $(CPPFLAGS) -lgtest -lgtest_main
 -include $(DEPS_DOMAIN_ZEROFIER_TEST)
 
+# Zero-fixed-air layout tests (gtest), against the CPU archive.
+OBJS_ZERO_CONSTANTS_TEST := $(BUILD_DIR)/./src/starkpil/tests/test_zero_constants_layout.cpp.o
+DEPS_ZERO_CONSTANTS_TEST := $(OBJS_ZERO_CONSTANTS_TEST:.o=.d)
+$(BUILD_DIR)/$(TARGET_ZERO_CONSTANTS_TEST): $(OBJS_ZERO_CONSTANTS_TEST) $(LIB_DIR)/$(TARGET_STARKS_LIB)
+	$(CXX) $(OBJS_ZERO_CONSTANTS_TEST) $(LIB_DIR)/$(TARGET_STARKS_LIB) $(CXXFLAGS) -o $@ $(LDFLAGS) $(CFLAGS) $(CPPFLAGS) -lgtest -lgtest_main
+-include $(DEPS_ZERO_CONSTANTS_TEST)
+
 # rapidsnark Polynomial tests (gtest). The polynomials are header-only templates over ffiasm's
 # BN128 engine, so this links ffiasm and the Keccak of the tests' digests rather than the library.
 $(eval $(call GTEST,$(TARGET_POLYNOMIAL_TEST),$(shell find ./src/rapidsnark/polynomial/tests ./src/rapidsnark/keccak_wrapper.cpp ./src/XKCP -name "*.cpp") \
@@ -360,6 +368,8 @@ constraint_dag_test: $(BUILD_DIR)/$(TARGET_CONSTRAINT_DAG_TEST)
 
 stark_info_test: $(BUILD_DIR)/$(TARGET_STARK_INFO_TEST)
 domain_zerofier_test: $(BUILD_DIR)/$(TARGET_DOMAIN_ZEROFIER_TEST)
+
+zero_constants_layout_test: $(BUILD_DIR)/$(TARGET_ZERO_CONSTANTS_TEST)
 
 ifeq ($(UNAME_S),Darwin)
 polynomial_test:
@@ -483,7 +493,7 @@ $(SPPARK_GPU_OBJ): ./external/sppark/util/all_gpus.cpp
 	$(MKDIR_P) $(dir $@)
 	$(NVCC) -D__USE_CUDA__ $(NVCCFLAGS) $(CPPFLAGS) -x cu -c $< -o $@
 
-.PHONY: clean clean_cpu clean_gpu domain_zerofier_test pilfflonk_test pilfflonk_gpu_test stir_test deep_test constraint_dag_test stark_info_test stir_test_gpu stir_bench_gpu polynomial_test interp_test_gpu deep_test_gpu
+.PHONY: clean clean_cpu clean_gpu domain_zerofier_test zero_constants_layout_test pilfflonk_test pilfflonk_gpu_test stir_test deep_test constraint_dag_test stark_info_test stir_test_gpu stir_bench_gpu polynomial_test interp_test_gpu deep_test_gpu
 
 clean:
 	$(RM) -r $(BUILD_DIR) $(BUILD_DIR_GPU)

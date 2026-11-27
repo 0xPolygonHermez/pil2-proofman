@@ -271,9 +271,9 @@ fn get_prover_memory(v: &VerifierView, stark_struct: &StarkStruct, inplace_stage
     };
     let num_nodes = num_nodes_commit(n_ext);
 
-    // Constant tree, then the constants on the small domain
+    // Constant tree, then the constants on the small domain; a zero-fixed air has no tree (hasConstants())
     let n_constants = v.n_constants as u64;
-    let mut total = align(n_ext * n_constants + num_nodes);
+    let mut total = if n_constants > 0 { align(n_ext * n_constants + num_nodes) } else { 0 };
     total += n * n_constants;
 
     let mut custom_fixed = 0u64;
