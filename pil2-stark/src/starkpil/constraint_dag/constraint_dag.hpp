@@ -6,6 +6,7 @@
 // the constraint-dag crate (constraint-dag/src); this file mirrors it.
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <map>
 #include <string>
 #include <tuple>
@@ -37,11 +38,14 @@ struct DagLeaf
     uint64_t pos, dim;
 };
 
+// A global root's boundary on the wire; an air root's is its starkinfo boundary id (0 = everyRow).
+constexpr uint64_t DAG_GLOBAL_ROOT = 0xFFFFFFFFull;
+
 struct ConstraintDag
 {
     std::vector<DagNode> nodes;
     std::vector<uint64_t> rootNode;
-    std::vector<uint8_t> rootBoundary; // labels ignored
+    std::vector<uint64_t> rootBoundary; // starkinfo boundary ids; labels ignored
     // Filled by checkConstraintDag: each node's resolved leaf (unused for an op node) and std_vc's index.
     std::vector<DagLeaf> leaves;
     uint64_t vc = 0;
@@ -190,8 +194,8 @@ inline bool readConstraintDag(const json &j, ConstraintDag &out, std::string &er
     using namespace constraint_dag_detail;
     out = ConstraintDag{};
     if (!j.is_object()) return fail(err, "not an object");
-    if (!j.contains("version") || !j["version"].is_number_unsigned() || j["version"].get<uint64_t>() != 1)
-        return fail(err, "unsupported version (expected 1)");
+    if (!j.contains("version") || !j["version"].is_number_unsigned() || j["version"].get<uint64_t>() != 2)
+        return fail(err, "unsupported version (expected 2): regenerate the setup");
     if (!j.contains("field") || j["field"] != "gl" || !j.contains("extDim") || j["extDim"] != FIELD_EXTENSION)
         return fail(err, "field must be gl with extDim 3");
     if (!j.contains("nodes") || !j["nodes"].is_array() || !j.contains("roots") || !j["roots"].is_array())
@@ -255,16 +259,16 @@ inline bool readConstraintDag(const json &j, ConstraintDag &out, std::string &er
     {
         uint64_t node, boundary;
         const json &a = roots[r];
-        if (!a.is_array() || a.size() != 3 || !readU64(a[0], node) || !readU64(a[1], boundary) || boundary > 255 || !a[2].is_string())
+        if (!a.is_array() || a.size() != 3 || !readU64(a[0], node) || !readU64(a[1], boundary) || !a[2].is_string())
             return fail(err, "root " + std::to_string(r) + ": not [node, boundary, label]");
         if (node >= out.nodes.size()) return fail(err, "root " + std::to_string(r) + ": node out of range (forward reference)");
         out.rootNode.push_back(node);
-        out.rootBoundary.push_back(uint8_t(boundary));
+        out.rootBoundary.push_back(boundary);
     }
     return true;
 }
 
-// Resolves col/challenge/value refs and std_vc once, into dag.leaves/dag.vc; every root everyRow (0); dimensions;
+// Resolves col/challenge/value refs and std_vc once, into dag.leaves/dag.vc; every root a starkinfo boundary; dimensions;
 // unique evMap/challenge matches.
 inline bool checkConstraintDag(ConstraintDag &dag, const StarkInfo &si, std::string &err)
 {
@@ -282,7 +286,7 @@ inline bool checkConstraintDag(ConstraintDag &dag, const StarkInfo &si, std::str
         }
     }
     for (uint64_t r = 0; r < dag.rootNode.size(); r++)
-        if (dag.rootBoundary[r] != 0) return fail(err, "root " + std::to_string(r) + " is not everyRow");
+        if (dag.rootBoundary[r] >= si.boundaries.size()) return fail(err, "root " + std::to_string(r) + ": no boundary " + std::to_string(dag.rootBoundary[r]));
     dag.leaves = std::move(leaves);
     dag.vc = res.vc;
     return true;
@@ -304,12 +308,52 @@ inline bool verifierInputsMissing(const StarkInfo &si, const ConstraintDag &dag,
     return (publics == nullptr && readsPublics) || (proofValues == nullptr && dagReads(dag, DagSrc::ProofValue));
 }
 
+// zi[3b..3b+3] at z: 1/Zh(z) for everyRow, Zh(z)/V_O(z) for a domain, V_O(z) for its complement. False if Zh(z) = 0,
+// which the verifier must reject (every V_O divides Zh, so no other denominator can vanish). xN = z^N.
+inline bool zerofiersAt(const StarkInfo &starkInfo, const Goldilocks::Element *z, Goldilocks::Element *zi, Goldilocks::Element *xN = nullptr)
+{
+    uint64_t nBits = starkInfo.starkStruct.nBits;
+    // zPow[i] = z^(2^i)
+    std::vector<Goldilocks::Element> zPowBuf((nBits + 1) * FIELD_EXTENSION);
+    Goldilocks3::Element *zPow = (Goldilocks3::Element *)zPowBuf.data();
+    Goldilocks3::copy(zPow[0], *(const Goldilocks3::Element *)z);
+    for (uint64_t i = 1; i <= nBits; ++i) Goldilocks3::square(zPow[i], zPow[i - 1]);
+
+    if (xN != nullptr) Goldilocks3::copy(*(Goldilocks3::Element *)xN, zPow[nBits]);
+    Goldilocks3::Element zN;
+    Goldilocks3::sub(zN, zPow[nBits], Goldilocks::one());
+    if (Goldilocks::isZero(zN[0]) && Goldilocks::isZero(zN[1]) && Goldilocks::isZero(zN[2])) {
+        std::memset(zi, 0, starkInfo.boundaries.size() * FIELD_EXTENSION * sizeof(Goldilocks::Element));
+        return false;
+    }
+    Goldilocks3::inv((Goldilocks3::Element *)&zi[0], &zN);
+    for (uint64_t i = 1; i < starkInfo.boundaries.size(); ++i) {
+        const Boundary &boundary = starkInfo.boundaries[i];
+        const Goldilocks3::Element &zm = zPow[nBits - boundary.cycleBits];
+        Goldilocks3::Element v = {Goldilocks::one(), Goldilocks::zero(), Goldilocks::zero()};
+        for (uint64_t o : boundary.offsets) {
+            Goldilocks3::Element f;
+            Goldilocks3::sub(f, zm, Goldilocks::exp(Goldilocks::w(boundary.cycleBits), o));
+            Goldilocks3::mul(v, v, f);
+        }
+        Goldilocks3::Element &dst = *(Goldilocks3::Element *)&zi[i * FIELD_EXTENSION];
+        if (boundary.complement) {
+            Goldilocks3::copy(dst, v);
+        } else {
+            Goldilocks3::inv(&dst, &v);
+            Goldilocks3::mul(dst, dst, zN);
+        }
+    }
+    return true;
+}
+
 // evals/challenges: 3 elements per evMap/challengesMap entry; publics: 1 per entry; proofValues/airValues/airgroupValues:
 // consecutive, each map entry taking 1 element if its stage is 1, else 3.
 struct DagInputs
 {
     const Goldilocks::Element *evals, *challenges, *publics, *proofValues, *airValues, *airgroupValues;
-    Goldilocks::Element zi[3];
+    // 3 elements per starkinfo boundary (zerofiersAt)
+    const Goldilocks::Element *zi;
 };
 
 namespace constraint_dag_detail
@@ -347,32 +391,36 @@ inline std::vector<Goldilocks::Element> evalNodes(const ConstraintDag &dag, cons
 }
 } // namespace constraint_dag_detail
 
-// out = Horner(roots, vc) * zi; the DAG must have passed checkConstraintDag (its resolved leaves).
+// out = Horner(roots, vc) * zi[0], a root of boundary b > 0 first times zi[b]; the DAG must have passed checkConstraintDag.
 inline void evalConstraintDag(const ConstraintDag &dag, const DagInputs &in, Goldilocks::Element out[3])
 {
     using E3 = Goldilocks3::Element;
     std::vector<Goldilocks::Element> v = constraint_dag_detail::evalNodes(dag, in);
     auto at = [&](uint64_t k) -> E3 & { return *(E3 *)&v[k * FIELD_EXTENSION]; };
 
-    // The protocol fold: acc = c_0, acc = vc*acc + c_i, then times zi.
+    // The protocol fold: acc = c_0, acc = vc*acc + c_i, then times zi[0].
     const E3 &vc = *(const E3 *)&in.challenges[dag.vc * FIELD_EXTENSION];
+    auto zi = [&](uint64_t b) -> const E3 & { return *(const E3 *)&in.zi[b * FIELD_EXTENSION]; };
     E3 acc;
     for (uint64_t r = 0; r < dag.rootNode.size(); r++)
     {
+        E3 c;
+        if (dag.rootBoundary[r] == 0) Goldilocks3::copy(c, at(dag.rootNode[r]));
+        else Goldilocks3::mul(c, at(dag.rootNode[r]), zi(dag.rootBoundary[r]));
         if (r == 0)
         {
-            for (int k = 0; k < 3; k++) acc[k] = at(dag.rootNode[0])[k];
+            Goldilocks3::copy(acc, c);
             continue;
         }
         Goldilocks3::mul(acc, vc, acc);
-        Goldilocks3::add(acc, acc, at(dag.rootNode[r]));
+        Goldilocks3::add(acc, acc, c);
     }
-    Goldilocks3::mul(*(E3 *)out, acc, *(const E3 *)in.zi);
+    Goldilocks3::mul(*(E3 *)out, acc, zi(0));
 }
 
 // A global DAG's leaves (mirrors constraint_dag::GlobalTables): publics; challenges numbered across stages (numChallenges);
 // proof values packed by stage (1 element at stage 1, else 3); airgroup values, the airgroups one after the other,
-// 3 elements each (a stage-1 one reads its first). Every root global (boundary 1); no column or air value.
+// 3 elements each (a stage-1 one reads its first). Every root global (DAG_GLOBAL_ROOT); no column or air value.
 inline bool checkGlobalConstraintDag(ConstraintDag &dag, const json &globalInfo, std::string &err)
 {
     using namespace constraint_dag_detail;
@@ -441,7 +489,7 @@ inline bool checkGlobalConstraintDag(ConstraintDag &dag, const json &globalInfo,
         }
     }
     for (uint64_t r = 0; r < dag.rootNode.size(); r++)
-        if (dag.rootBoundary[r] != 1) return fail(err, "root " + std::to_string(r) + " is not global");
+        if (dag.rootBoundary[r] != DAG_GLOBAL_ROOT) return fail(err, "root " + std::to_string(r) + " is not global");
     dag.leaves = std::move(leaves);
     return true;
 }

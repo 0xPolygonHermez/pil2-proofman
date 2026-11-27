@@ -58,7 +58,10 @@ pub struct StarkInfo {
     pub custom_commits: Vec<CustomCommit>,
     #[serde(default)]
     pub custom_commits_map: Vec<Vec<CustomPol>>,
+    pub boundaries: Vec<Boundary>,
 }
+
+pub use constraint_dag::Boundary;
 
 /// A custom (preprocessed) commit declaration, e.g. zisk's `rom`.
 #[derive(Debug, Deserialize)]
@@ -92,8 +95,9 @@ pub struct Src {
     pub prime: Option<i64>,
     #[serde(default)]
     pub commit_id: Option<u64>,
-    // Note: a `Zi` operand also carries `boundaryId`, but the emitted load uses a
-    // single zerofier (`aux[off_zi + row]`) and ignores it.
+    /// A `Zi` operand's boundary (index into the starkinfo's `boundaries`).
+    #[serde(default)]
+    pub boundary_id: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]

@@ -25,6 +25,32 @@ StarkInfo::StarkInfo(string file, bool final_, bool recursive_, bool verify_cons
     if (!verify_constraints_) deepTables = std::make_shared<const DeepTables>(buildDeepTables(*this));
 }
 
+// The starkinfo's `boundaries`, shape-checked without throwing: {name: everyRow} or {name: domain, cycleBits, offsets, complement}.
+static std::string parseBoundaries(const json &j, std::vector<Boundary> &out)
+{
+    if (!j.is_array()) return "boundaries is not an array";
+    for (uint64_t i = 0; i < j.size(); i++) {
+        const json &e = j[i];
+        std::string where = "boundary " + std::to_string(i) + ": ";
+        if (!e.is_object() || !e.contains("name") || !e["name"].is_string()) return where + "not an object with a name";
+        Boundary b;
+        b.name = e["name"];
+        if (b.name == "domain") {
+            if (!e.contains("cycleBits") || !e["cycleBits"].is_number_unsigned()) return where + "no cycleBits";
+            if (!e.contains("offsets") || !e["offsets"].is_array()) return where + "no offsets";
+            if (!e.contains("complement") || !e["complement"].is_boolean()) return where + "no complement";
+            b.cycleBits = e["cycleBits"];
+            for (const json &o : e["offsets"]) {
+                if (!o.is_number_unsigned()) return where + "an offset is not an unsigned integer";
+                b.offsets.push_back(o);
+            }
+            b.complement = e["complement"];
+        }
+        out.push_back(b);
+    }
+    return "";
+}
+
 void StarkInfo::load(json j)
 {
     if (!j.contains("keyVersion") || j["keyVersion"] != STARK_INFO_KEY_VERSION) {
@@ -142,11 +168,13 @@ void StarkInfo::load(json j)
         openingPoints.push_back(j["openingPoints"][i]);
     }
 
-    const json &boundaries = j["boundaries"];
-    if (!(boundaries.is_array() && boundaries.size() == 1 && boundaries[0].is_object() && boundaries[0].value("name", "") == "everyRow")) {
-        zklog.error("StarkInfo::load() a STARK key has the everyRow boundary only: regenerate the setup");
+    std::string boundariesError = parseBoundaries(j["boundaries"], boundaries);
+    if(boundariesError.empty()) boundariesError = validateBoundaries(boundaries, starkStruct.nBits);
+    if(!boundariesError.empty()) {
+        zklog.error("StarkInfo::load() " + boundariesError + ": regenerate the setup");
         exitProcess();
     }
+    ziSize = ziLayout(boundaries, starkStruct.nBits, starkStruct.nBitsExt, ziOffsets, ziMasks);
 
     for (uint64_t i = 0; i < j["challengesMap"].size(); i++) 
     {
@@ -732,7 +760,7 @@ void StarkInfo::setMapOffsets() {
 
     uint64_t maxSizeHelper = 0;
     if(gpu) {
-        maxSizeHelper += NExtended;
+        maxSizeHelper += alignRegion(ziSize);
         mapOffsets[std::make_pair("zi", true)] = mapTotalN;
     }
     

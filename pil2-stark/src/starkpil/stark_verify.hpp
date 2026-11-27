@@ -449,11 +449,13 @@ bool starkVerify(json jproof, StarkInfo& starkInfo, const ConstraintDag& dag, st
 
     zklog.trace("Verifying evaluations");
     Goldilocks::Element xN[3];
-    Goldilocks3::pow((Goldilocks3::Element &)xN, (Goldilocks3::Element &)xiChallenge, uint64_t(1) << starkInfo.starkStruct.nBits);
 
-    // Zi(everyRow) = 1/(xi^N - 1), the only STARK zerofier.
-    DagInputs dagInputs = {evals, challenges, publics, proofValues, airValues, airgroupValues, {xN[0] - Goldilocks::one(), xN[1], xN[2]}};
-    Goldilocks3::inv((Goldilocks3::Element &)dagInputs.zi, (Goldilocks3::Element &)dagInputs.zi);
+    std::vector<Goldilocks::Element> zi(starkInfo.boundaries.size() * FIELD_EXTENSION);
+    if (!zerofiersAt(starkInfo, xiChallenge, zi.data(), xN)) {
+        zklog.error("starkVerify: Zh(xi) is zero: xi lies on the trace domain");
+        return false;
+    }
+    DagInputs dagInputs = {evals, challenges, publics, proofValues, airValues, airgroupValues, zi.data()};
     Goldilocks::Element buff[FIELD_EXTENSION];
     evalConstraintDag(dag, dagInputs, buff);
 

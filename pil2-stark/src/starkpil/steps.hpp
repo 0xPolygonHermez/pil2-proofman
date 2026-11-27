@@ -25,7 +25,8 @@ struct StepsParams
 };
 
 // Stamped into every generated .exps.so (exps_abi); bump on any StepsParams or exps_* launcher change.
-#define EXPS_ABI_VERSION 1ull
+// 2: zi holds one period per boundary, read at off_zi + offset_b + (row & mask_b)
+#define EXPS_ABI_VERSION 2ull
 #define EXPS_ABI ((EXPS_ABI_VERSION << 32) | sizeof(StepsParams))
 
 #endif

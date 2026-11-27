@@ -19,6 +19,8 @@ const int EXPRESSIONS_SECTION = 1;
 const int CONSTRAINTS_SECTION = 2;
 const int HINTS_SECTION = 3;
 const int N_SECTIONS = 3;
+// 2: constraints carry a boundaryId instead of a firstRow/lastRow window.
+const uint32_t EXPRESSIONS_BIN_VERSION = 2;
 
 const int GLOBAL_HINTS_SECTION = 1;
 const int N_GLOBAL_SECTIONS = 1;
@@ -57,8 +59,7 @@ struct ParserParams
     uint32_t opsOffset = 0;
     uint32_t nArgs = 0;
     uint32_t argsOffset = 0;
-    uint32_t firstRow = 0;
-    uint32_t lastRow = 0;
+    uint32_t boundaryId = 0;
     uint32_t destDim = 0;
     uint32_t destId = 0;
     bool imPol = false;
@@ -111,6 +112,7 @@ public:
     };
 
     /* Constructor */
+    ExpressionsBin() = default; // an empty bin (loader tests)
     ExpressionsBin(string file, bool globalBin = false);
 
     void loadExpressionsBin(BinFileUtils::BinFile *expressionsBin);

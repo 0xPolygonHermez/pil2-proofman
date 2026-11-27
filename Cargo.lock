@@ -1406,6 +1406,7 @@ name = "proofman-exps-codegen"
 version = "1.5.0-alpha"
 dependencies = [
  "anyhow",
+ "constraint-dag",
  "num-bigint",
  "proofman-starks-src",
  "rayon",

@@ -203,45 +203,78 @@ void unpack_trace(
     CHECKCUDAERR(cudaGetLastError());
 }
 
-// everyRow only: StarkInfo::load refuses any other boundary.
-void computeZerofier(Goldilocks::Element *d_zi, uint64_t nBits, uint64_t nBitsExt, cudaStream_t stream) {
-    uint64_t NExtended = 1 << nBitsExt;
-    uint64_t extendBits = nBitsExt - nBits;
-    uint64_t extend = (1 << extendBits);
+// Entries per thread of buildZerofier_kernel: one inversion each (Montgomery's trick).
+#define ZEROFIER_BATCH 8
 
-    Goldilocks::Element w = Goldilocks::w(extendBits);
-    Goldilocks::Element sn = Goldilocks::shift();
-    for (uint64_t i = 0; i < nBits; i++) Goldilocks::square(sn, sn);
-    
-    dim3 threads(256);
-    dim3 blocks((NExtended + threads.x - 1) / threads.x);
-    size_t shared_mem_size = extend * sizeof(gl64_t);
-    buildZHInv_kernel<<<blocks, threads, shared_mem_size, stream>>>((gl64_t *)d_zi, extend, NExtended, w, sn);
+void computeZerofier(Goldilocks::Element *d_zi, StarkInfo &starkInfo, cudaStream_t stream) {
+    uint64_t nBits = starkInfo.starkStruct.nBits;
+    uint64_t nBitsExt = starkInfo.starkStruct.nBitsExt;
+    for (uint64_t b = 0; b < starkInfo.boundaries.size(); b++) {
+        const Boundary &boundary = starkInfo.boundaries[b];
+        ZerofierTable t = {};
+        t.everyRow = boundary.name == "everyRow";
+        t.complement = boundary.complement;
+        uint64_t pBits = periodBits(boundary, nBits, nBitsExt);
+        t.P = uint64_t(1) << pBits;
+        t.wP = Goldilocks::toU64(Goldilocks::w(pBits));
+        t.nRoots = t.everyRow ? 0 : boundary.offsets.size();
+        Goldilocks::Element roots[MAX_DOMAIN_OFFSETS];
+        Goldilocks::Element shiftM = domainRoots(boundary, nBits, roots);
+        t.shiftM = Goldilocks::toU64(shiftM);
+        Goldilocks::Element xN0 = shiftM, wN = Goldilocks::w(pBits);
+        for (uint64_t c = 0; c < (t.everyRow ? 0 : boundary.cycleBits); c++) {
+            Goldilocks::square(xN0, xN0);
+            Goldilocks::square(wN, wN);
+        }
+        t.xN0 = Goldilocks::toU64(xN0);
+        t.wN = Goldilocks::toU64(wN);
+        for (uint32_t k = 0; k < t.nRoots; k++) t.roots[k] = Goldilocks::toU64(roots[k]);
+        dim3 threads(256);
+        dim3 blocks((t.P + threads.x * ZEROFIER_BATCH - 1) / (threads.x * ZEROFIER_BATCH));
+        buildZerofier_kernel<<<blocks, threads, 0, stream>>>((gl64_t *)d_zi + starkInfo.ziOffsets[b], t);
+    }
+    CHECKCUDAERR(cudaGetLastError());
+}
+
+// ProverHelpers::buildZHInv / buildDomainZerofier at x^m = shift^m * w(log P)^i, stored canonical.
+__global__ void buildZerofier_kernel(gl64_t *d_zi, ZerofierTable t) {
+    uint64_t i0 = (threadIdx.x + blockIdx.x * (uint64_t)blockDim.x) * ZEROFIER_BATCH;
+    if (i0 >= t.P) return;
+    uint32_t n = (uint32_t)min((uint64_t)ZEROFIER_BATCH, t.P - i0);
+    uint64_t *out = (uint64_t *)d_zi + i0;
+    gl64_t one(uint64_t(1));
+    gl64_t xm = gl64_t(t.shiftM) * (gl64_t(t.wP) ^ (uint32_t)i0);
+    gl64_t xn = gl64_t(t.xN0) * (gl64_t(t.wN) ^ (uint32_t)i0);
+    gl64_t num[ZEROFIER_BATCH], den[ZEROFIER_BATCH], prefix[ZEROFIER_BATCH];
+    gl64_t acc = one;
+    for (uint32_t j = 0; j < n; j++) {
+        if (t.everyRow) {
+            num[j] = one;
+            den[j] = xn - one;
+        } else {
+            gl64_t v = one;
+            for (uint32_t k = 0; k < t.nRoots; k++) v = v * (xm - gl64_t(t.roots[k]));
+            num[j] = xn - one;
+            den[j] = v;
+        }
+        if (t.complement) out[j] = (uint64_t)den[j];
+        prefix[j] = acc;
+        acc = acc * den[j];
+        xm = xm * gl64_t(t.wP);
+        xn = xn * gl64_t(t.wN);
+    }
+    if (t.complement) return;
+    gl64_t inv = acc.reciprocal();
+    for (int j = (int)n - 1; j >= 0; j--) {
+        out[j] = (uint64_t)(num[j] * (inv * prefix[j]));
+        inv = inv * den[j];
+    }
 }
 
 __global__ void setProdIdentity3(gl64_t *pol) {
     pol[0] = gl64_t(uint64_t(1));
     pol[1] = gl64_t(uint64_t(0));
     pol[2] = gl64_t(uint64_t(0));
-}
-
-__global__ void buildZHInv_kernel(gl64_t *d_zi, uint64_t extend, uint64_t NExtended, Goldilocks::Element w, Goldilocks::Element sn) {
-    extern __shared__ gl64_t zi_shared[];
-
-    uint32_t k = threadIdx.x;
-
-    if (k < extend) {
-        gl64_t w_k = gl64_t(w.fe) ^ k;
-        gl64_t val = (gl64_t(sn.fe) * w_k) - gl64_t(uint64_t(1));
-        zi_shared[k] = val.reciprocal();
-    }
-
-    __syncthreads();
-
-    uint64_t idx = threadIdx.x + blockIdx.x * blockDim.x;
-    if (idx < NExtended) {
-        d_zi[idx] = zi_shared[idx % extend];
-    }
 }
 
 static void buildCommitTreeGPU(bool dropLeaves, uint32_t arity, uint64_t *nodes, uint64_t *src, uint64_t nCols,

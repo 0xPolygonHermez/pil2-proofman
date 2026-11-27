@@ -122,6 +122,7 @@ TARGET_DEEP_TEST := deepTests
 TARGET_CONSTRAINT_DAG_TEST := constraintDagTests
 TARGET_STARK_INFO_TEST := starkInfoTests
 TARGET_POLYNOMIAL_TEST := polynomialTests
+TARGET_DOMAIN_ZEROFIER_TEST := domainZerofierTest
 
 BUILD_DIR := ./build
 BUILD_DIR_GPU := ./build-gpu
@@ -274,6 +275,12 @@ $(eval $(call GTEST,$(TARGET_STIR_TEST),$(shell find ./src/starkpil/stir/tests -
 $(eval $(call GTEST,$(TARGET_DEEP_TEST),$(shell find ./src/starkpil/deep/tests -name "*.cpp") $(GTEST_CORE)))
 $(eval $(call GTEST,$(TARGET_CONSTRAINT_DAG_TEST),$(shell find ./src/starkpil/constraint_dag/tests -name "*.cpp") $(GTEST_CORE)))
 $(eval $(call GTEST,$(TARGET_STARK_INFO_TEST),./src/starkpil/tests/stark_info_test.cpp ./src/starkpil/stark_info.cpp ./src/starkpil/merkleTree/merkleTreeGL.cpp $(GTEST_CORE)))
+# Domain zerofier tests (gtest), against the CPU archive.
+OBJS_DOMAIN_ZEROFIER_TEST := $(BUILD_DIR)/./src/starkpil/expressions/tests/test_domain_zerofier.cpp.o
+DEPS_DOMAIN_ZEROFIER_TEST := $(OBJS_DOMAIN_ZEROFIER_TEST:.o=.d)
+$(BUILD_DIR)/$(TARGET_DOMAIN_ZEROFIER_TEST): $(OBJS_DOMAIN_ZEROFIER_TEST) $(LIB_DIR)/$(TARGET_STARKS_LIB)
+	$(CXX) $(OBJS_DOMAIN_ZEROFIER_TEST) $(LIB_DIR)/$(TARGET_STARKS_LIB) $(CXXFLAGS) -o $@ $(LDFLAGS) $(CFLAGS) $(CPPFLAGS) -lgtest -lgtest_main
+-include $(DEPS_DOMAIN_ZEROFIER_TEST)
 
 # rapidsnark Polynomial tests (gtest). The polynomials are header-only templates over ffiasm's
 # BN128 engine, so this links ffiasm and the Keccak of the tests' digests rather than the library.
@@ -352,6 +359,7 @@ deep_test: $(BUILD_DIR)/$(TARGET_DEEP_TEST)
 constraint_dag_test: $(BUILD_DIR)/$(TARGET_CONSTRAINT_DAG_TEST)
 
 stark_info_test: $(BUILD_DIR)/$(TARGET_STARK_INFO_TEST)
+domain_zerofier_test: $(BUILD_DIR)/$(TARGET_DOMAIN_ZEROFIER_TEST)
 
 ifeq ($(UNAME_S),Darwin)
 polynomial_test:
@@ -405,6 +413,14 @@ $$(BUILD_DIR_GPU)/$(1): $$(BUILD_DIR_GPU)/./$(2).o $$(LIB_DIR_GPU)/$$(TARGET_STA
 endef
 $(eval $(call GTEST_GPU,$(TARGET_STIR_TEST_GPU),src/starkpil/stir/tests/test_stir_gpu.cu))
 $(eval $(call GTEST_GPU,$(TARGET_INTERP_TEST_GPU),src/starkpil/expressions/tests/test_interpreter_gpu.cu))
+# Fake .exps.so files for StaleExpsSoRejected, next to the binary: the layout hash of its starkinfo, another, none.
+EXPS_FIXTURES := $(addprefix $(BUILD_DIR_GPU)/exps_fixtures/,match.exps.so stale.exps.so nohash.exps.so)
+$(BUILD_DIR_GPU)/exps_fixtures/match.exps.so: FIXTURE_HASH := -DLAYOUT_HASH=0xfb1d2cc6ab8792b6ull
+$(BUILD_DIR_GPU)/exps_fixtures/stale.exps.so: FIXTURE_HASH := -DLAYOUT_HASH=0xfb1d2cc6ab8792b7ull
+$(BUILD_DIR_GPU)/exps_fixtures/%.exps.so: src/starkpil/expressions/tests/exps_fixture.c
+	$(MKDIR_P) $(dir $@)
+	$(CXX) -x c++ -shared -fPIC -I./src/starkpil $(FIXTURE_HASH) $< -o $@
+$(BUILD_DIR_GPU)/$(TARGET_INTERP_TEST_GPU): $(EXPS_FIXTURES)
 $(eval $(call GTEST_GPU,$(TARGET_DEEP_TEST_GPU),src/starkpil/deep/tests/test_fri_expression_gpu.cu))
 $(eval $(call GTEST_GPU,$(TARGET_STIR_BENCH_GPU),src/starkpil/stir/tests/bench_stir_gpu.cu))
 
@@ -467,7 +483,7 @@ $(SPPARK_GPU_OBJ): ./external/sppark/util/all_gpus.cpp
 	$(MKDIR_P) $(dir $@)
 	$(NVCC) -D__USE_CUDA__ $(NVCCFLAGS) $(CPPFLAGS) -x cu -c $< -o $@
 
-.PHONY: clean clean_cpu clean_gpu pilfflonk_test pilfflonk_gpu_test stir_test deep_test constraint_dag_test stark_info_test stir_test_gpu stir_bench_gpu polynomial_test interp_test_gpu deep_test_gpu
+.PHONY: clean clean_cpu clean_gpu domain_zerofier_test pilfflonk_test pilfflonk_gpu_test stir_test deep_test constraint_dag_test stark_info_test stir_test_gpu stir_bench_gpu polynomial_test interp_test_gpu deep_test_gpu
 
 clean:
 	$(RM) -r $(BUILD_DIR) $(BUILD_DIR_GPU)

@@ -3,7 +3,10 @@
 // multiply by a non-canonical operand (>= p) read a stale register: on such a build this test fails.
 #include <gtest/gtest.h>
 #include <vector>
+#include <unistd.h>
 #include "expressions_gpu.cuh"
+#include "starks_gpu.cuh"
+#include "expressions_codegen.cuh"
 #include "cuda_utils.cuh"
 
 namespace {
@@ -151,4 +154,87 @@ TEST(InterpreterGpu, BinaryOpsOnEdgeOperands) {
                         }
                     }
     EXPECT_EQ(failures, 0);
+}
+
+// ---- Domain zerofiers on the GPU: the tables, the interpreter's Zi read, the .exps.so layout guard.
+
+namespace {
+
+Boundary everyRowB() { Boundary b; b.name = "everyRow"; return b; }
+
+Boundary domainB(uint64_t cycleBits, std::vector<uint64_t> offsets, bool complement) {
+    Boundary b;
+    b.name = "domain";
+    b.cycleBits = cycleBits;
+    b.offsets = offsets;
+    b.complement = complement;
+    return b;
+}
+
+// everyRow, FIRST, LAST, !FIRST, LIMITS_16, ODD, !ODD, !QUARTER.
+StarkInfo zerofierStarkInfo(uint64_t nBits, uint64_t nBitsExt) {
+    StarkInfo si;
+    si.starkStruct.nBits = nBits;
+    si.starkStruct.nBitsExt = nBitsExt;
+    const uint64_t last = (1ull << nBits) - 1;
+    si.boundaries = {everyRowB(), domainB(nBits, {0}, false), domainB(nBits, {last}, false), domainB(nBits, {0}, true),
+                     domainB(4, {0, 15}, false), domainB(1, {1}, false), domainB(1, {1}, true), domainB(2, {0}, true)};
+    si.ziSize = ziLayout(si.boundaries, nBits, nBitsExt, si.ziOffsets, si.ziMasks);
+    return si;
+}
+
+std::vector<uint64_t> gpuZerofier(StarkInfo &si) {
+    Goldilocks::Element *d_zi = nullptr;
+    CHECKCUDAERR(cudaMalloc(&d_zi, si.ziSize * sizeof(uint64_t)));
+    computeZerofier(d_zi, si, 0);
+    CHECKCUDAERR(cudaDeviceSynchronize());
+    std::vector<uint64_t> h(si.ziSize);
+    CHECKCUDAERR(cudaMemcpy(h.data(), d_zi, h.size() * sizeof(uint64_t), cudaMemcpyDeviceToHost));
+    cudaFree(d_zi);
+    return h;
+}
+
+// Loads exps_fixtures/<name>.exps.so (built next to this binary from exps_fixture.c) through the prover's loader.
+ExpsKernel openFixture(StarkInfo &si, const std::string &name) {
+    char exe[4096] = {};
+    ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    std::string dir = std::string(exe, n > 0 ? n : 0);
+    dir = dir.substr(0, dir.rfind('/'));
+    ExpressionsBin bin;
+    bin.binFile = dir + "/exps_fixtures/" + name + ".bin";
+    SetupCtx sc(si, bin);
+    return expsOpenForAir(sc);
+}
+
+}  // namespace
+
+TEST(DomainZerofierGpu, GpuZerofierMatchesCpu) {
+    for (auto [nBits, nBitsExt] : {std::pair<uint64_t, uint64_t>{6, 7}, {10, 11}, {10, 12}}) {
+        StarkInfo si = zerofierStarkInfo(nBits, nBitsExt);
+        ProverHelpers cpu;
+        cpu.computeZerofier(si);
+        std::vector<uint64_t> gpu = gpuZerofier(si);
+        for (uint64_t i = 0; i < si.ziSize; i++) {
+            // the CPU table may hold a non-canonical representative (x + p); the GPU stores canonical
+            ASSERT_EQ(gpu[i], Goldilocks::toU64(cpu.zi[i])) << "nBits " << nBits << " nBitsExt " << nBitsExt << " entry " << i;
+        }
+    }
+}
+
+// The hash baked into exps_fixtures/match.exps.so (Makefile); the known answers are in test_domain_zerofier.cpp.
+TEST(DomainZerofierGpu, FixtureLayoutHash) {
+    StarkInfo si = zerofierStarkInfo(6, 7);
+    EXPECT_EQ(boundaryLayoutHash(si.boundaries, 6, 7), 0xfb1d2cc6ab8792b6ull);
+}
+
+TEST(DomainZerofierGpu, StaleExpsSoRejected) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    StarkInfo si = zerofierStarkInfo(6, 7);
+    ExpsKernel ok = openFixture(si, "match");
+    EXPECT_NE(ok.lib, nullptr);
+    EXPECT_NE(ok.qLaunch, nullptr);
+    expsClose(ok.lib);
+    EXPECT_EXIT(openFixture(si, "stale"), ::testing::ExitedWithCode(255), "stale .exps.so: boundary layout changed, rerun gen-exps");
+    // a library from before the guard has no hash at all
+    EXPECT_EXIT(openFixture(si, "nohash"), ::testing::ExitedWithCode(255), "nohash.exps.so: stale .exps.so");
 }

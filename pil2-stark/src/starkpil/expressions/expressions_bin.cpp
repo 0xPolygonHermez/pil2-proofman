@@ -3,7 +3,12 @@
 
 ExpressionsBin::ExpressionsBin(string file, bool globalBin) {
     binFile = file;
-    std::unique_ptr<BinFileUtils::BinFile> bin = BinFileUtils::openExisting(file, "chps", 1);
+    bool exprsBin = !globalBin;
+    std::unique_ptr<BinFileUtils::BinFile> bin = BinFileUtils::openExisting(file, "chps", exprsBin ? EXPRESSIONS_BIN_VERSION : 1);
+    if(exprsBin && bin->getVersion() != EXPRESSIONS_BIN_VERSION) {
+        zklog.error(file + ": expressions bin version " + std::to_string(bin->getVersion()) + ", this prover reads version " + std::to_string(EXPRESSIONS_BIN_VERSION) + "; regenerate the setup");
+        exitProcess();
+    }
 
     if(globalBin) {
         loadGlobalBin(bin.get());
@@ -91,8 +96,7 @@ void ExpressionsBin::loadExpressionsBin(BinFileUtils::BinFile *expressionsBin) {
         parserParamsConstraint.destDim = expressionsBin->readU32LE();
         parserParamsConstraint.destId = expressionsBin->readU32LE();
 
-        parserParamsConstraint.firstRow = expressionsBin->readU32LE();
-        parserParamsConstraint.lastRow = expressionsBin->readU32LE();
+        parserParamsConstraint.boundaryId = expressionsBin->readU32LE();
 
         parserParamsConstraint.nTemp1 = expressionsBin->readU32LE();
         parserParamsConstraint.nTemp3 = expressionsBin->readU32LE();

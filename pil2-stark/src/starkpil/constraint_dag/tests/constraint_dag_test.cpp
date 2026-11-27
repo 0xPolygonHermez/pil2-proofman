@@ -52,6 +52,12 @@ StarkInfo makeInfo()
     si.airValuesMap = {valueMap(1), valueMap(2)};
     si.proofValuesMap = {valueMap(1)};
     si.airgroupValuesMap = {valueMap(1)};
+    Boundary everyRow, first;
+    everyRow.name = "everyRow";
+    first.name = "domain";
+    first.cycleBits = 3;
+    first.offsets = {0};
+    si.boundaries = {everyRow, first};
     return si;
 }
 
@@ -61,7 +67,7 @@ const char *NODES =
     "[2,0,1],[0,2,12],[2,3,5],[1,14,6],[2,7,8],[0,15,16],[2,9,10],[2,11,18],[3,19],[1,20,4]]";
 const char *ROOTS = "[[13,0,\"c0\"],[17,0,\"c1\"],[21,0,\"c2\"]]";
 
-json makeJson(const std::string &nodes = NODES, const std::string &roots = ROOTS, int version = 1)
+json makeJson(const std::string &nodes = NODES, const std::string &roots = ROOTS, int version = 2)
 {
     return json::parse("{\"version\":" + std::to_string(version) + ",\"field\":\"gl\",\"extDim\":3,\"nodes\":" + nodes +
                        ",\"roots\":" + roots + "}");
@@ -70,7 +76,7 @@ json makeJson(const std::string &nodes = NODES, const std::string &roots = ROOTS
 struct Values
 {
     std::vector<GE> evals, challenges, publics, proofValues, airValues, airgroupValues;
-    GE zi[3];
+    GE zi[6]; // everyRow's, then the domain's
     Values()
     {
         std::mt19937_64 rng(7);
@@ -89,7 +95,7 @@ struct Values
     DagInputs inputs() const
     {
         return DagInputs{evals.data(), challenges.data(), publics.data(), proofValues.data(), airValues.data(),
-                         airgroupValues.data(), {zi[0], zi[1], zi[2]}};
+                         airgroupValues.data(), zi};
     }
 };
 
@@ -107,7 +113,7 @@ V3 mul(const V3 &a, const V3 &b) { V3 o; F3::mul(o.r(), a.r(), b.r()); return o;
 V3 add(const V3 &a, const V3 &b) { V3 o; F3::add(o.r(), a.r(), b.r()); return o; }
 V3 sub(const V3 &a, const V3 &b) { V3 o; F3::sub(o.r(), a.r(), b.r()); return o; }
 
-V3 direct(const Values &v)
+V3 direct(const Values &v, bool c1OnDomain = false)
 {
     V3 E0 = e3(&v.evals[0]), E1 = e3(&v.evals[3]), E2 = e3(&v.evals[6]), E3 = e3(&v.evals[9]);
     V3 alpha = e3(&v.challenges[0]), vc = e3(&v.challenges[3]);
@@ -117,6 +123,7 @@ V3 direct(const Values &v)
     V3 c0 = add(E2, mul(E0, E1));
     V3 c1 = add(sub(mul(E3, alpha), p), mul(a0, a1));
     V3 c2 = sub(sub(zero, mul(base(Goldilocks::fromU64(7)), mul(pv, g))), vc);
+    if (c1OnDomain) c1 = mul(c1, e3(&v.zi[3]));
     V3 acc = add(mul(vc, c0), c1);
     acc = add(mul(vc, acc), c2);
     return mul(acc, e3(v.zi));
@@ -154,6 +161,18 @@ TEST(ConstraintDag, MatchesDirectFormula)
     EXPECT_TRUE(same(evalTo(dag, v), direct(v)));
 }
 
+// A root of boundary 1 is multiplied by its zi before the fold; the fold then by everyRow's.
+TEST(ConstraintDag, ADomainRootIsScaledByItsZi)
+{
+    const StarkInfo si = makeInfo();
+    ConstraintDag dag;
+    std::string err;
+    ASSERT_TRUE(readAndCheck(makeJson(NODES, "[[13,0,\"c0\"],[17,1,\"c1\"],[21,0,\"c2\"]]"), si, dag, err)) << err;
+    Values v;
+    EXPECT_TRUE(same(evalTo(dag, v), direct(v, true)));
+    EXPECT_FALSE(same(evalTo(dag, v), direct(v)));
+}
+
 // NODES reads a public and a proof value, so null for either is refused; a DAG reading neither accepts null.
 TEST(ConstraintDag, VerifierRefusesNullInputsItReads)
 {
@@ -187,22 +206,22 @@ struct RejectCase
 void keep(StarkInfo &) {}
 
 const RejectCase REJECTS[] = {
-    {"ForwardReference", "[[2,0,1],[5,0,0,0],[5,0,0,-1]]", "[[0,0,\"x\"]]", 1, keep, false, "forward"},
-    {"UnknownOpcode", "[[11,0]]", "[[0,0,\"x\"]]", 1, keep, false, "opcode"},
-    {"WrongArity", "[[5,0,0,0],[0,0]]", "[[1,0,\"x\"]]", 1, keep, false, "fields"},
-    {"NonCanonicalConst", "[[4,\"18446744069414584321\"]]", "[[0,0,\"x\"]]", 1, keep, false, "malformed"},
-    {"UnsortedChildren", "[[5,0,0,0],[5,0,0,-1],[2,1,0]]", "[[2,0,\"x\"]]", 1, keep, false, "sorted"},
-    {"WrongVersion", NODES, ROOTS, 2, keep, false, "version"},
-    {"UnknownColumn", "[[5,0,9,0]]", "[[0,0,\"x\"]]", 1, keep, true, "evMap"}, // no evMap entry for cm id 9
-    {"UnknownChallenge", "[[6,2,5]]", "[[0,0,\"x\"]]", 1, keep, true, "challenge"},
-    {"MissingStdVc", NODES, ROOTS, 1, [](StarkInfo &si) { si.challengesMap[1].name = "std_other"; }, true, "std_vc"},
-    {"NonEveryRowRoot", NODES, "[[13,0,\"c0\"],[17,1,\"c1\"],[21,0,\"c2\"]]", 1, keep, true, "everyRow"},
-    {"DuplicateEvEntry", NODES, ROOTS, 1, [](StarkInfo &si) { si.evMap.push_back(si.evMap[0]); }, true, "duplicate"},
-    {"DuplicateChallenge", NODES, ROOTS, 1, [](StarkInfo &si) { si.challengesMap.push_back(si.challengesMap[0]); }, true,
+    {"ForwardReference", "[[2,0,1],[5,0,0,0],[5,0,0,-1]]", "[[0,0,\"x\"]]", 2, keep, false, "forward"},
+    {"UnknownOpcode", "[[11,0]]", "[[0,0,\"x\"]]", 2, keep, false, "opcode"},
+    {"WrongArity", "[[5,0,0,0],[0,0]]", "[[1,0,\"x\"]]", 2, keep, false, "fields"},
+    {"NonCanonicalConst", "[[4,\"18446744069414584321\"]]", "[[0,0,\"x\"]]", 2, keep, false, "malformed"},
+    {"UnsortedChildren", "[[5,0,0,0],[5,0,0,-1],[2,1,0]]", "[[2,0,\"x\"]]", 2, keep, false, "sorted"},
+    {"WrongVersion", NODES, ROOTS, 1, keep, false, "version"},
+    {"UnknownColumn", "[[5,0,9,0]]", "[[0,0,\"x\"]]", 2, keep, true, "evMap"}, // no evMap entry for cm id 9
+    {"UnknownChallenge", "[[6,2,5]]", "[[0,0,\"x\"]]", 2, keep, true, "challenge"},
+    {"MissingStdVc", NODES, ROOTS, 2, [](StarkInfo &si) { si.challengesMap[1].name = "std_other"; }, true, "std_vc"},
+    {"UnknownBoundary", NODES, "[[13,0,\"c0\"],[17,2,\"c1\"],[21,0,\"c2\"]]", 2, keep, true, "no boundary 2"},
+    {"DuplicateEvEntry", NODES, ROOTS, 2, [](StarkInfo &si) { si.evMap.push_back(si.evMap[0]); }, true, "duplicate"},
+    {"DuplicateChallenge", NODES, ROOTS, 2, [](StarkInfo &si) { si.challengesMap.push_back(si.challengesMap[0]); }, true,
      "duplicate"},
-    {"PublicOutOfRange", "[[7,1]]", "[[0,0,\"x\"]]", 1, keep, true, "public"}, // nPublics = 1
+    {"PublicOutOfRange", "[[7,1]]", "[[0,0,\"x\"]]", 2, keep, true, "public"}, // nPublics = 1
     // A col node is ext whatever its column's dim (evals at xi are ext), so the ext slot to corrupt is a challenge.
-    {"WrongDimensionChallenge", NODES, ROOTS, 1, [](StarkInfo &si) { si.challengesMap[0].dim = 1; }, true, "dimension"},
+    {"WrongDimensionChallenge", NODES, ROOTS, 2, [](StarkInfo &si) { si.challengesMap[0].dim = 1; }, true, "dimension"},
 };
 
 class ConstraintDagRejects : public testing::TestWithParam<RejectCase>
@@ -236,7 +255,7 @@ TEST(ConstraintDag, GlobalRootsMatchDirectFormula)
     const std::string nodes = "[[10,0,0],[10,0,1],[6,2,1],[2,1,2],[0,0,3],[7,1],[8,0],[1,5,6]]";
     ConstraintDag dag;
     std::string err;
-    ASSERT_TRUE(readConstraintDag(makeJson(nodes, "[[4,1,\"c0\"],[7,1,\"c1\"]]"), dag, err)) << err;
+    ASSERT_TRUE(readConstraintDag(makeJson(nodes, "[[4,4294967295,\"c0\"],[7,4294967295,\"c1\"]]"), dag, err)) << err;
     ASSERT_TRUE(checkGlobalConstraintDag(dag, gi, err)) << err;
 
     std::mt19937_64 rng(11);
@@ -263,11 +282,11 @@ TEST(ConstraintDag, GlobalRootsMatchDirectFormula)
     // the air checker refuses it, and the global checker refuses what it cannot place
     StarkInfo si = makeInfo();
     ConstraintDag air;
-    EXPECT_FALSE(readConstraintDag(makeJson(nodes, "[[4,1,\"c0\"],[7,1,\"c1\"]]"), air, err) && checkConstraintDag(air, si, err));
+    EXPECT_FALSE(readConstraintDag(makeJson(nodes, "[[4,4294967295,\"c0\"],[7,4294967295,\"c1\"]]"), air, err) && checkConstraintDag(air, si, err));
     for (const char *bad : {"[[6,1,1]]", "[[6,3,0]]", "[[10,1,1]]", "[[10,2,0]]", "[[10,0]]", "[[7,2]]", "[[5,0,0,0]]", "[[9,0]]"})
     {
         ConstraintDag d;
-        ASSERT_TRUE(readConstraintDag(makeJson(bad, "[[0,1,\"r\"]]"), d, err)) << bad << ": " << err;
+        ASSERT_TRUE(readConstraintDag(makeJson(bad, "[[0,4294967295,\"r\"]]"), d, err)) << bad << ": " << err;
         EXPECT_FALSE(checkGlobalConstraintDag(d, gi, err)) << bad;
     }
     ConstraintDag everyRow;
