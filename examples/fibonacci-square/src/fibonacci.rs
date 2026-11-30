@@ -49,7 +49,8 @@ impl<F: PrimeField64> WitnessComponent<F> for FibonacciSquare {
 
             tracing::debug!("··· Starting witness computation stage {}", 1);
 
-            let mut publics = BuildPublicValues::from_vec_guard(pctx.get_publics());
+            // `out` is set in register_witness, on every rank: publics must agree across MPI ranks.
+            let publics = BuildPublicValues::from_vec_guard(pctx.get_publics());
 
             let module = F::as_canonical_u64(&publics.module);
             let mut a = F::as_canonical_u64(&publics.in1);
@@ -69,7 +70,7 @@ impl<F: PrimeField64> WitnessComponent<F> for FibonacciSquare {
                 trace[i].b = F::from_u64(b);
             }
 
-            publics.out = trace[trace.num_rows() - 1].b;
+            debug_assert_eq!(publics.out, trace[trace.num_rows() - 1].b);
 
             let mut air_values = FibonacciSquareAirValues::<F>::new();
             air_values.fibo1[0] = F::from_u64(1);
