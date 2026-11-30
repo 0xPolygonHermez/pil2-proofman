@@ -8,7 +8,7 @@ mod eval {
 
     use pil_info::core::dag::format::{ConstraintDag, DagNode};
     use pil_info::core::dag::lower_code::{stark_roots, CodeOp, LowerCtx, LowerTables, Operand, VerifierCode};
-    use pil_info::core::fold::fold_roots;
+    use pil_info::core::dag::fold_roots;
 
     use crate::types::{goldilocks_u64, GOLDILOCKS_MODULUS};
 

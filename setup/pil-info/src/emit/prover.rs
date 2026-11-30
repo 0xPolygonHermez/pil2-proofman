@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 
 use crate::cfg::{FieldCfg, Opening};
-use crate::core::fold::fold_roots;
+use crate::core::dag::fold_roots;
 use crate::core::im::{im_column_id, ImChoice};
 use crate::core::ir::{value_dim, Boundary, ConstraintSystem, Expr, NamedValue};
 use crate::core::layout::{Layout, PolMap};

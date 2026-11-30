@@ -1075,13 +1075,11 @@ name = "pil-info"
 version = "1.5.0-alpha"
 dependencies = [
  "constraint-dag",
- "indexmap",
  "num-bigint",
  "pil2-pilout",
  "serde",
  "serde_json",
  "thiserror",
- "tracing",
 ]
 
 [[package]]
@@ -1219,7 +1217,6 @@ dependencies = [
  "proofman-pilfflonk",
  "proofman-starks-lib-c",
  "prost",
- "serde",
  "serde_json",
  "thiserror",
  "tracing",

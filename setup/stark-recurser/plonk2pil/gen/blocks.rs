@@ -51,8 +51,6 @@ pub mod compress_signal {
     pub const COUNT: usize = 34;
     /// The input row is exactly the band's width: in[16] then blockLen then counterLo.
     pub const IN_CELLS: usize = 18;
-    /// The output row: out[0..16] as u32, leaving a[16..18] free.
-    pub const OUT_CELLS: usize = 16;
 }
 
 /// Committed stage-1 columns of the aggregator air at `lanes` lanes.
