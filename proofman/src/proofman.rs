@@ -1806,6 +1806,29 @@ where
         self._verify_proof_constraints(debug_info)
     }
 
+    /// Each rank keeps its own publics and proof values, and nothing merges them: a witness that sets
+    /// them in one instance's `calculate_witness` leaves the other ranks without them.
+    fn check_publics_agree(&self) -> ProofmanResult<()> {
+        // A BLAKE3 digest: fixed-size traffic, and no crafted collision lets ranks disagree unnoticed.
+        let mut hasher = blake3::Hasher::new();
+        let publics = self.pctx.get_publics().iter().map(|v| v.as_canonical_u64()).collect::<Vec<_>>();
+        let proof_values = self.pctx.get_proof_values_by_stage(1);
+        hasher.update(&(publics.len() as u64).to_le_bytes());
+        for v in publics.into_iter().chain(proof_values.iter().map(|v| v.as_canonical_u64())) {
+            hasher.update(&v.to_le_bytes());
+        }
+        let digest = hasher.finalize();
+        let words: Vec<u64> = digest.as_bytes().chunks(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect();
+        if self.mpi_ctx.all_equal(&words) {
+            return Ok(());
+        }
+        Err(ProofmanError::ProofmanError(
+            "publics or stage-1 proof values differ between MPI ranks: set them on every rank (execute, \
+             register_witness or the planning), not in the calculate_witness of one instance"
+                .into(),
+        ))
+    }
+
     pub fn verify_proof_constraints_from_lib(&self, debug_info: &DebugInfo) -> ProofmanResult<()> {
         self._verify_proof_constraints(debug_info)
     }
@@ -1970,7 +1993,13 @@ where
 
         self.check_cancel(true)?;
 
-        self.wcm.end(debug_info)?;
+        // Every rank must reach the collective below, even one whose end failed.
+        let ended = self.wcm.end(debug_info);
+        if !self.mpi_ctx.all_finished_ok(ended.is_ok()) {
+            ended?;
+            return Err(ProofmanError::ProofmanError("another MPI rank failed to end the witness".into()));
+        }
+        self.check_publics_agree()?;
 
         let check_global_constraints = !debug_info.skip_prover_instances
             && debug_info.std_mode.debug_values.is_empty()
@@ -3675,6 +3704,7 @@ where
 
             // Per-airgroup contributions: gather all workers, then aggregate per airgroup.
             let n_airgroups_c = self.pctx.global_info.air_groups.len();
+            self.check_publics_agree()?;
             let flat: Vec<u64> = internal_contribution.iter().flatten().copied().collect();
             let all_internal_partial_contributions = self.mpi_ctx.distribute_roots(flat);
             let n_workers_gathered = all_internal_partial_contributions.len() / (n_airgroups_c * contributions_size);
