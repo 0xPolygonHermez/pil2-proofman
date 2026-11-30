@@ -55,8 +55,13 @@ pub fn aggregate_airgroupvals<F: PrimeField64>(
 
     let my_instances = pctx.dctx_get_process_instances();
 
-    for (my_instance_idx, instance_id) in my_instances.iter().enumerate() {
+    // `airgroup_values` is indexed by local index, as every caller fills it: the skipped instances
+    // filtered out of `my_instances` keep their slots, so an enumerate position would drift.
+    for instance_id in my_instances.iter() {
         let (airgroup_id, _) = pctx.dctx_get_instance_info(*instance_id)?;
+        let Some(instance_values) = airgroup_values.get(pctx.dctx_get_instance_local_idx(*instance_id)?) else {
+            continue;
+        };
         for (idx, agg_type) in pctx.global_info.agg_types[airgroup_id].iter().enumerate() {
             let mut acc = CubicExtensionField {
                 value: [
@@ -66,12 +71,12 @@ pub fn aggregate_airgroupvals<F: PrimeField64>(
                 ],
             };
 
-            if !airgroup_values[my_instance_idx].is_empty() {
+            if !instance_values.is_empty() {
                 let instance_airgroup_val = CubicExtensionField {
                     value: [
-                        airgroup_values[my_instance_idx][idx * FIELD_EXTENSION],
-                        airgroup_values[my_instance_idx][idx * FIELD_EXTENSION + 1],
-                        airgroup_values[my_instance_idx][idx * FIELD_EXTENSION + 2],
+                        instance_values[idx * FIELD_EXTENSION],
+                        instance_values[idx * FIELD_EXTENSION + 1],
+                        instance_values[idx * FIELD_EXTENSION + 2],
                     ],
                 };
                 if agg_type.agg_type == 0 {
@@ -140,17 +145,18 @@ fn get_global_hint_f<F: PrimeField64>(
     let proof_values = if let Some(pctx) = pctx { pctx.get_proof_values_ptr() } else { std::ptr::null_mut() };
     let airgroup_values = if let Some(pctx) = pctx {
         let my_instances = pctx.dctx_get_process_instances();
-        let mut airgroup_values_air_instances = vec![Vec::new(); my_instances.len()];
-        for (my_instance_idx, instance_id) in my_instances.iter().enumerate() {
+        let mut airgroup_values_air_instances = vec![Vec::new(); pctx.dctx_n_process_instances()];
+        for instance_id in my_instances.iter() {
             if !skip_prover_instance(pctx, *instance_id)?.0 {
                 let (airgroup_id, air_id) = pctx.dctx_get_instance_info(*instance_id)?;
                 let air_instance_id = pctx.dctx_find_air_instance_id(*instance_id)?;
-                airgroup_values_air_instances[my_instance_idx] = expand_airgroup_values(
-                    sctx,
-                    airgroup_id,
-                    air_id,
-                    &pctx.get_air_instance_airgroup_values(airgroup_id, air_id, air_instance_id)?,
-                )?;
+                airgroup_values_air_instances[pctx.dctx_get_instance_local_idx(*instance_id)?] =
+                    expand_airgroup_values(
+                        sctx,
+                        airgroup_id,
+                        air_id,
+                        &pctx.get_air_instance_airgroup_values(airgroup_id, air_id, air_instance_id)?,
+                    )?;
             }
         }
         let mut airgroupvals = aggregate_airgroupvals(pctx, &airgroup_values_air_instances)?;

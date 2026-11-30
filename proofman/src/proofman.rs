@@ -1840,7 +1840,9 @@ where
         let minimal_memory = true;
 
         let my_instances = self.pctx.dctx_get_process_instances();
-        let airgroup_values_air_instances = Arc::new(Mutex::new(vec![Vec::new(); my_instances.len()]));
+        // Indexed by local index: instances skipped during the run keep their (empty) slot.
+        let airgroup_values_air_instances =
+            Arc::new(Mutex::new(vec![Vec::new(); self.pctx.dctx_n_process_instances()]));
         let valid_constraints = Arc::new(AtomicBool::new(true));
 
         let _contributions_guard = WorkerPoolGuard {
@@ -5431,7 +5433,7 @@ where
 
         let my_instances = self.pctx.dctx_get_process_instances();
 
-        let mut airgroup_values_air_instances = vec![Vec::new(); my_instances.len()];
+        let mut airgroup_values_air_instances = vec![Vec::new(); self.pctx.dctx_n_process_instances()];
         for instance_id in my_instances.iter() {
             let proof = {
                 let mut lock = self.proofs[*instance_id].write().unwrap();
