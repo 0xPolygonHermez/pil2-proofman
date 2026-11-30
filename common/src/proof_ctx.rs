@@ -16,9 +16,9 @@ use std::io::Read;
 use proofman_fields::{new_transcript, PrimeField64};
 use crate::{
     initialize_logger, format_bytes, AirInstance, DistributionCtx, GlobalInfo, InstanceInfo, PolMap, SetupCtx,
-    DebugInfo, DebugReport, CustomCommits, PackedInfo, RowInfo, Setup, StepsParams, SetupsVadcop, VerboseMode,
-    ProofmanResult, custom_commit_words_per_row, CustomCommitEntry, CustomCommitValidation, WitnessState, WitnessStats,
-    WitnessPriority,
+    DebugInfo, DebugReport, GpuBusSketch, GpuBusTraceRecord, CustomCommits, PackedInfo, RowInfo, Setup, StepsParams,
+    SetupsVadcop, VerboseMode, ProofmanResult, custom_commit_words_per_row, CustomCommitEntry, CustomCommitValidation,
+    WitnessState, WitnessStats, WitnessPriority,
 };
 
 use std::ffi::c_void;
@@ -307,6 +307,12 @@ pub struct ProofCtx<F: PrimeField64> {
     pub dctx: RwLock<DistributionCtx>,
     pub debug_info: RwLock<DebugInfo>,
     pub debug_report: RwLock<DebugReport>,
+    /// The bus debug of this run evaluates the instances on the device, not the std on the host.
+    pub bus_debug_on_device: AtomicBool,
+    /// Set by the GPU verify path before `end`, taken by the std bus debug.
+    pub gpu_bus_sketch: Mutex<Vec<GpuBusSketch>>,
+    /// The same for the detail pass.
+    pub gpu_bus_trace: Mutex<Vec<GpuBusTraceRecord>>,
     pub aggregation: bool,
     pub proof_tx: RwLock<Option<crossbeam_channel::Sender<usize>>>,
     pub witness_tx: RwLock<Option<crossbeam_channel::Sender<usize>>>,
@@ -439,6 +445,9 @@ impl<F: PrimeField64> ProofCtx<F> {
             dctx: RwLock::new(dctx),
             debug_info: RwLock::new(DebugInfo::default()),
             debug_report: RwLock::new(DebugReport::default()),
+            bus_debug_on_device: AtomicBool::new(false),
+            gpu_bus_sketch: Mutex::new(Vec::new()),
+            gpu_bus_trace: Mutex::new(Vec::new()),
             custom_commits_values: Mutex::new(HashMap::new()),
             weights,
             compressor_weights,
@@ -477,6 +486,9 @@ impl<F: PrimeField64> ProofCtx<F> {
     pub fn set_debug_info(&self, debug_info: &DebugInfo) {
         let mut debug_info_guard = self.debug_info.write().unwrap();
         *debug_info_guard = debug_info.clone();
+        // The bus checks look the traced hashes up by binary search.
+        debug_info_guard.bus.trace_hashes.sort_unstable();
+        debug_info_guard.bus.trace_hashes.dedup();
         *self.debug_report.write().unwrap() = DebugReport::default();
     }
 

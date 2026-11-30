@@ -24,14 +24,11 @@ use crate::{
 
 #[derive(Clone)]
 pub struct HintMetadata<F: PrimeField64> {
-    pub hint: u64,
     pub hint_id: usize,
     pub busid: HintFieldValue<F>,
     pub type_piop: u64,
     pub num_reps: HintFieldValue<F>,
     pub expressions: HintFieldValuesVec<F>,
-    pub name_piop: String,
-    pub name_exprs: Vec<String>,
     pub deg_expr: F,
     pub deg_mul: F,
 }
@@ -98,6 +95,89 @@ struct LocalBusData {
 
 type LocalBusMap = FxHashMap<LocalKey, LocalBusData>;
 
+/// Gathers every rank's detail-pass values into rank 0's maps; the others end up empty. Run
+/// before the global hints are added, which rank 0 then adds once.
+pub fn reduce_debug_data<F: PrimeField64>(
+    pctx: &ProofCtx<F>,
+    debug_data: &mut DebugData,
+    debug_data_info: &mut DebugDataInfo,
+) {
+    if pctx.mpi_ctx.n_processes <= 1 {
+        return;
+    }
+    // Per value: opid, hash, proves, assumes, byte length and words of `vals`, then its sites as
+    // (key, n proves rows, rows..., n assumes rows, rows...).
+    let mut blob = Vec::new();
+    for (opid, values) in debug_data.iter() {
+        for (hash, value) in values {
+            let shared = &value.shared_data;
+            let bytes = shared.vals.as_bytes();
+            blob.extend([*opid, *hash, shared.num_proves, shared.num_assumes, bytes.len() as u64]);
+            blob.extend(bytes.chunks(8).map(|c| {
+                let mut w = [0u8; 8];
+                w[..c.len()].copy_from_slice(c);
+                u64::from_le_bytes(w)
+            }));
+            let sites = debug_data_info.get(opid).and_then(|m| m.get(hash)).map(|i| &i.local_data);
+            blob.push(sites.map_or(0, |s| s.len()) as u64);
+            for (key, rows) in sites.into_iter().flatten() {
+                blob.push(key.0);
+                for side in [&rows.row_proves, &rows.row_assumes] {
+                    blob.push(side.len() as u64);
+                    blob.extend(side.iter().map(|&r| r as u64));
+                }
+            }
+        }
+    }
+    let parts = pctx.mpi_ctx.gather_parts_to_root(blob);
+    debug_data.clear();
+    debug_data_info.clear();
+    if pctx.mpi_ctx.rank != 0 {
+        return;
+    }
+    for part in parts {
+        let mut i = 0;
+        while i < part.len() {
+            let (opid, hash, proves, assumes) = (part[i], part[i + 1], part[i + 2], part[i + 3]);
+            let n_bytes = part[i + 4] as usize;
+            i += 5;
+            let n_words = n_bytes.div_ceil(8);
+            let bytes: Vec<u8> = part[i..i + n_words].iter().flat_map(|w| w.to_le_bytes()).take(n_bytes).collect();
+            i += n_words;
+            let value = debug_data.entry(opid).or_default().entry(hash).or_insert_with(|| BusValue {
+                shared_data: SharedData {
+                    vals: String::from_utf8_lossy(&bytes).into_owned(),
+                    num_proves: 0,
+                    num_assumes: 0,
+                },
+            });
+            value.shared_data.num_proves += proves;
+            value.shared_data.num_assumes += assumes;
+            let info = debug_data_info
+                .entry(opid)
+                .or_default()
+                .entry(hash)
+                .or_insert_with(|| BusValueInfo { local_data: FxHashMap::default(), global_data: None });
+            let n_sites = part[i] as usize;
+            i += 1;
+            for _ in 0..n_sites {
+                let site = info.local_data.entry(LocalKey(part[i])).or_default();
+                i += 1;
+                for side in 0..2 {
+                    let n = part[i] as usize;
+                    let rows = part[i + 1..i + 1 + n].iter().map(|&r| r as usize);
+                    if side == 0 {
+                        site.row_proves.extend(rows)
+                    } else {
+                        site.row_assumes.extend(rows)
+                    }
+                    i += 1 + n;
+                }
+            }
+        }
+    }
+}
+
 /// Handle global debug data updates (shared across all instances)
 #[allow(clippy::too_many_arguments)]
 pub fn update_global_debug_data<F: PrimeField64>(
@@ -154,7 +234,6 @@ pub fn update_local_debug_data<F: PrimeField64>(
     is_proves: bool,
     times: u64,
     is_prod: bool,
-    store_row_info: bool,
 ) -> ProofmanResult<()> {
     let bus_val = debug_data.entry(opid).or_default().entry(hash).or_insert_with(|| BusValue {
         shared_data: SharedData {
@@ -170,24 +249,19 @@ pub fn update_local_debug_data<F: PrimeField64>(
         bus_val.shared_data.num_assumes += times;
     }
 
-    if store_row_info {
-        let key = LocalKey::new(airgroup_id as u8, air_id as u8, instance_id as u16, hint_id as u16, is_prod);
-
-        let bus_info_opid = debug_data_info.entry(opid).or_default();
-        let bus_info_val = bus_info_opid
-            .entry(hash)
-            .or_insert_with(|| BusValueInfo { local_data: FxHashMap::default(), global_data: Vec::new() });
-
-        let local = bus_info_val
-            .local_data
-            .entry(key)
-            .or_insert_with(|| LocalBusData { row_proves: vec![], row_assumes: vec![] });
-
-        if is_proves {
-            local.row_proves.push(row);
-        } else {
-            local.row_assumes.push(row);
-        }
+    let key = LocalKey::new(airgroup_id as u8, air_id as u8, instance_id as u16, hint_id as u16, is_prod);
+    let local = debug_data_info
+        .entry(opid)
+        .or_default()
+        .entry(hash)
+        .or_insert_with(|| BusValueInfo { local_data: FxHashMap::default(), global_data: None })
+        .local_data
+        .entry(key)
+        .or_default();
+    if is_proves {
+        local.row_proves.push(row);
+    } else {
+        local.row_assumes.push(row);
     }
 
     Ok(())
@@ -209,14 +283,12 @@ pub fn update_debug_data<F: PrimeField64>(
     times: u64,
     is_global: bool,
     is_prod: bool,
-    store_row_info_: bool,
     debug_hashes: &[u64],
 ) -> ProofmanResult<()> {
-    if !debug_hashes.is_empty() && !debug_hashes.contains(&hash) {
+    // Sorted when the config is read.
+    if debug_hashes.binary_search(&hash).is_err() {
         return Ok(());
     }
-
-    let store_row_info = store_row_info_ || !debug_hashes.is_empty();
 
     if is_global {
         update_global_debug_data(
@@ -246,13 +318,25 @@ pub fn update_debug_data<F: PrimeField64>(
             is_proves,
             times,
             is_prod,
-            store_row_info,
         )
     }
 }
 
-/// Detail pass: every traced value with where it was assumed and proven.
+/// Detail pass: every traced value with where it was assumed and proven. Never fails: rank 0 runs
+/// it between the collectives of the sum and product buses, so an early return would hang the rest.
 pub fn print_debug_info<F: PrimeField64>(
+    pctx: &ProofCtx<F>,
+    sctx: &SetupCtx<F>,
+    debug_info: &DebugInfo,
+    debug_data: &mut DebugData,
+    debug_data_info: &mut DebugDataInfo,
+) {
+    if let Err(e) = write_debug_info(pctx, sctx, debug_info, debug_data, debug_data_info) {
+        tracing::error!("bus debug: cannot report the detail pass: {e}");
+    }
+}
+
+fn write_debug_info<F: PrimeField64>(
     pctx: &ProofCtx<F>,
     sctx: &SetupCtx<F>,
     debug_info: &DebugInfo,
@@ -293,15 +377,20 @@ pub fn print_debug_info<F: PrimeField64>(
 
         if !there_are_errors {
             // Print to a file if requested
+            let mut to_file = false;
             if print_to_file {
-                if let Some(dir) = file_path.parent().filter(|d| !d.as_os_str().is_empty()) {
-                    fs::create_dir_all(dir)?;
+                let dir = file_path.parent().filter(|d| !d.as_os_str().is_empty());
+                match dir.map_or(Ok(()), fs::create_dir_all).and_then(|_| File::create(&file_path)) {
+                    Ok(file) => {
+                        output = Box::new(file);
+                        to_file = true;
+                    }
+                    Err(e) => tracing::error!("bus debug: cannot write {}: {e}; printing here", file_path.display()),
                 }
-                output = Box::new(File::create(&file_path)?);
             }
 
             let file_msg =
-                if print_to_file { format!(" Check the {file_path:?} file for more details.") } else { "".to_string() };
+                if to_file { format!(" Check the {file_path:?} file for more details.") } else { "".to_string() };
             tracing::error!("Some bus values do not match.{}", file_msg);
 
             // Set the flag to avoid printing the error message multiple times

@@ -211,6 +211,92 @@ pub fn wait_trace_h2d_done_c(d_buffers: *mut c_void, stream_id: u64, instance_id
     }
 }
 
+/// Allocate the device bus sketch: one slot per opid, `widths[i]` words per cell. With sorted
+/// `trace_hashes` it runs the detail pass instead, keeping up to `rec_cap` occurrences per GPU.
+/// Ok(false) on a backend without one.
+pub fn bus_sketch_init_c(
+    d_buffers: *mut c_void,
+    opids: &[u64],
+    widths: &[u64],
+    capacity: u64,
+    trace_hashes: &[u64],
+    rec_cap: u64,
+) -> Result<bool, String> {
+    let mut opids = opids.to_vec();
+    let mut widths = widths.to_vec();
+    let mut hashes = trace_hashes.to_vec();
+    match unsafe {
+        bus_sketch_init(
+            d_buffers,
+            opids.as_mut_ptr(),
+            widths.as_mut_ptr(),
+            opids.len() as u64,
+            capacity,
+            hashes.as_mut_ptr(),
+            hashes.len() as u64,
+            rec_cap,
+        )
+    } {
+        0 => Ok(true),
+        2 => Ok(false),
+        _ => Err("bus debug: cannot allocate the GPU bus sketch; lower bus.capacity".to_string()),
+    }
+}
+
+/// Add an instance, after calculate_trace_instance on `stream_id`, to the device bus sketch.
+pub fn bus_sketch_instance_c(
+    p_setup_ctx: *mut c_void,
+    airgroup_id: u64,
+    air_id: u64,
+    instance_id: u64,
+    d_buffers: *mut c_void,
+    stream_id: u64,
+) -> Result<(), String> {
+    let mut err = vec![0u8; 1024];
+    let rc = unsafe {
+        bus_sketch_instance(
+            p_setup_ctx,
+            airgroup_id,
+            air_id,
+            instance_id,
+            d_buffers,
+            stream_id,
+            err.as_mut_ptr() as *mut std::os::raw::c_char,
+            err.len() as u64,
+        )
+    };
+    match rc {
+        0 => return Ok(()),
+        2 => return Err("bus debug: this build has no GPU sketch".to_string()),
+        _ => {}
+    }
+    let end = err.iter().position(|&b| b == 0).unwrap_or(err.len());
+    Err(String::from_utf8_lossy(&err[..end]).into_owned())
+}
+
+/// The summed device sketch (`out.len()` field elements) and how many rows it could not place.
+pub fn bus_sketch_collect_c(d_buffers: *mut c_void, out: &mut [u64]) -> u64 {
+    unsafe { bus_sketch_collect(d_buffers, out.as_mut_ptr(), out.len() as u64) }
+}
+
+/// Detail pass: the occurrences (4 words each) and per traced hash (len, `tuple` values). Returns
+/// (found, kept): the device found `found` occurrences and wrote the first `kept` into `recs`.
+pub fn bus_trace_collect_c(d_buffers: *mut c_void, recs: &mut [u64], vals: &mut [u64], tuple: u64) -> (u64, u64) {
+    let mut kept = 0u64;
+    let found = unsafe {
+        bus_trace_collect(
+            d_buffers,
+            recs.as_mut_ptr(),
+            recs.len() as u64,
+            vals.as_mut_ptr(),
+            vals.len() as u64,
+            tuple,
+            &mut kept,
+        )
+    };
+    (found, kept)
+}
+
 pub fn set_memory_expressions_c(p_stark_info: *mut c_void, n_tmp1: u64, n_tmp3: u64) {
     unsafe {
         set_memory_expressions(p_stark_info, n_tmp1, n_tmp3);

@@ -186,6 +186,55 @@ impl<F: PrimeField64> OpidSketch<F> {
         }
     }
 
+    pub fn is_zero(&self) -> bool {
+        self.cells.iter().all(|c| c.is_zero())
+    }
+
+    /// Adds a device sketch of the same capacity: per cell `width` elements, (count, hash, len,
+    /// tuple...), all base field (bus_sketch.cu evaluates dim1 fields only).
+    pub fn merge_device(&mut self, cells: &[u64], width: usize) {
+        self.merge_flat(cells, width, false);
+    }
+
+    /// The cells flattened as (count, hash, len, ext_mask, tuple...) per cell, with that width; None
+    /// when nothing was added. `merge_raw` reads it back, on another rank for instance.
+    pub fn to_raw(&self) -> Option<(usize, Vec<u64>)> {
+        if self.cells.is_empty() {
+            return None;
+        }
+        let width = 4 + self.cells.iter().map(|c| c.vals.len()).max().unwrap_or(0);
+        let mut out = Vec::with_capacity(self.cells.len() * width);
+        for c in &self.cells {
+            out.extend([c.count, c.hash, c.len, c.ext_mask].map(|x| x.as_canonical_u64()));
+            out.extend(c.vals.iter().map(|x| x.as_canonical_u64()));
+            out.resize(out.len() + width - 4 - c.vals.len(), 0);
+        }
+        Some((width, out))
+    }
+
+    pub fn merge_raw(&mut self, cells: &[u64], width: usize) {
+        self.merge_flat(cells, width, true);
+    }
+
+    fn merge_flat(&mut self, cells: &[u64], width: usize, has_mask: bool) {
+        assert_eq!(cells.len(), N_PARTITIONS * self.m * width, "bus sketch of another capacity");
+        self.ensure_cells();
+        let header = if has_mask { 4 } else { 3 };
+        for (dst, src) in self.cells.iter_mut().zip(cells.chunks_exact(width)) {
+            dst.count += F::from_u64(src[0]);
+            dst.hash += F::from_u64(src[1]);
+            dst.len += F::from_u64(src[2]);
+            if has_mask {
+                dst.ext_mask += F::from_u64(src[3]);
+            }
+            for (i, &v) in src[header..].iter().enumerate() {
+                if v != 0 {
+                    dst.add_val(i, F::from_u64(v));
+                }
+            }
+        }
+    }
+
     /// Peels the sketch; the flag is false when some unmatched values could not be separated.
     pub fn decode(mut self) -> (Vec<RecoveredValue<F>>, bool) {
         let mut recovered = Vec::new();
@@ -286,6 +335,21 @@ mod tests {
         }
         let (_, complete) = s.decode();
         assert!(!complete);
+    }
+
+    #[test]
+    fn raw_round_trip_merges() {
+        let (mut a, mut b) = (OpidSketch::<F>::new(M), OpidSketch::<F>::new(M));
+        put(&mut a, &[1, 2, 3], 1);
+        put(&mut b, &[1, 2, 3], -1);
+        put(&mut b, &[9], -1);
+        let (width, raw) = a.to_raw().unwrap();
+        b.merge_raw(&raw, width);
+        let (rec, complete) = b.decode();
+        assert!(complete);
+        assert_eq!(rec.len(), 1);
+        assert_eq!(rec[0].vals, val(&[9]));
+        assert!(OpidSketch::<F>::new(M).to_raw().is_none());
     }
 
     #[test]

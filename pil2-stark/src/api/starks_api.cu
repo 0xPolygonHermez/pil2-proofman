@@ -1499,6 +1499,11 @@ static gl64_t *auxTraceFor(DeviceCommitBuffers *d_buffers, uint32_t streamId) {
                         : (gl64_t *)d_buffers->d_aux_trace[gpuLocalId][sd.localStreamId];
 }
 
+// For the C entry points outside this file (bus_sketch.cu).
+gl64_t *aux_trace_for_stream_gpu(DeviceCommitBuffers *d_buffers, uint32_t streamId) {
+    return auxTraceFor(d_buffers, streamId);
+}
+
 // The largest trace the zone can take: PREFETCH_UNIT_SPAN consecutive units.
 static inline uint64_t prefetchSpanBytes(const DeviceCommitBuffers *d) {
     return d->prefetchSlotStride * sizeof(gl64_t) * DeviceCommitBuffers::PREFETCH_UNIT_SPAN;
