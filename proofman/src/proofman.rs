@@ -1885,6 +1885,18 @@ where
         }
     }
 
+    /// The std components append the bus values to `output.file_path`: start this run's file empty.
+    fn reset_debug_output(&self, debug_info: &DebugInfo) {
+        let out = &debug_info.output;
+        if !debug_info.bus.enabled || !out.to_file || self.mpi_ctx.rank != 0 {
+            return;
+        }
+        let dir = out.file_path.parent().filter(|d| !d.as_os_str().is_empty());
+        if let Err(e) = dir.map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&out.file_path, "")) {
+            tracing::error!("bus debug: cannot write {}: {e}", out.file_path.display());
+        }
+    }
+
     /// The detail pass's hashes in the order the device searches them.
     fn sorted_trace_hashes(debug_info: &DebugInfo) -> Vec<u64> {
         let mut hashes = debug_info.bus.trace_hashes.clone();
@@ -1998,7 +2010,7 @@ where
             let opids: Vec<u64> = report.buses.iter().map(|b| b.opid).collect();
             let hashes: Vec<&str> =
                 report.buses.iter().flat_map(|b| b.values.iter().map(|v| v.hash.as_str())).collect();
-            let path = debug_info.output.trace_config_path();
+            let path = debug_info.output.trace_path.clone();
             write(&path, serde_json::to_string_pretty(&trace_config_json(&opids, &hashes, &debug_info.output)))?;
             tracing::info!("To see where the unmatched values come from, rerun with -d {}", path.display());
         }
@@ -2021,6 +2033,7 @@ where
         self.reset_unguarded()?;
         self.pctx.dctx_reset();
         let gpu_bus_slots = self.init_gpu_bus_sketch(debug_info)?;
+        self.reset_debug_output(debug_info);
 
         let _ = self.exec()?;
 

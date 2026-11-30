@@ -1,6 +1,6 @@
 use colored::Colorize;
 use proofman_fields::PrimeField64;
-use proofman_common::{BusReport, BusValueReport, ProofCtx, DEFAULT_SKETCH_CAPACITY};
+use proofman_common::{BusReport, BusValueReport, DebugInfo, ProofCtx, DEFAULT_SKETCH_CAPACITY};
 use proofman_hints::{format_hint_field_output_vec, HintFieldOutput};
 
 use crate::OpidSketch;
@@ -111,11 +111,14 @@ fn flatten<F: PrimeField64>(vals: &[HintFieldOutput<F>]) -> Vec<String> {
 }
 
 /// Reports every opid whose bus does not balance, with the unmatched values its sketch recovers.
+/// The summary goes to the log; the values too, or with `output.to_file` to `output.file_path`.
 pub fn check_invalid_opids<F: PrimeField64>(
     pctx: &ProofCtx<F>,
     debug_data_fast: DebugDataFast<F>,
-    max_values_to_print: usize,
+    debug_info: &DebugInfo,
 ) {
+    let max_values_to_print = debug_info.bus.max_print;
+    let output = &debug_info.output;
     let mut invalid = Vec::new();
     for (opid, sketch) in debug_data_fast.into_iter() {
         if !sketch.is_zero() {
@@ -134,33 +137,33 @@ pub fn check_invalid_opids<F: PrimeField64>(
         "··· {}",
         format!("\u{2717} The following opids do not match {invalid_opids:?}").bright_red().bold()
     );
+    let mut details = String::new();
     for (opid, sketch) in invalid {
         let (mut values, complete) = sketch.decode();
         values.sort_by_key(|v| (v.net_signed(), v.hash));
         let (assumed, proven): (Vec<_>, Vec<_>) = values.iter().partition(|v| v.net_signed() < 0);
         let total = if complete { values.len().to_string() } else { format!("at least {}", values.len()) };
-        tracing::error!("    ► opid {opid}: {total} unmatched values");
+        details.push_str(&format!("► opid {opid}: {total} unmatched values\n"));
         for (label, group) in [("assumed but not proven", &assumed), ("proven but not assumed", &proven)] {
             if group.is_empty() {
                 continue;
             }
-            tracing::error!("      ⁃ {} {label}:", group.len());
+            details.push_str(&format!("  ⁃ {} {label}:\n", group.len()));
             for v in group.iter().take(max_values_to_print) {
-                tracing::error!(
-                    "        [{}]  x{}  (hash 0x{:016x})",
+                details.push_str(&format!(
+                    "    [{}]  x{}  (hash 0x{:016x})\n",
                     format_hint_field_output_vec(&v.vals),
                     v.net_signed().unsigned_abs(),
                     v.hash
-                );
+                ));
             }
             if group.len() > max_values_to_print {
-                tracing::error!("        ...");
+                details.push_str("    ...\n");
             }
         }
         if !complete {
-            tracing::error!(
-                "      ⁃ more than the sketch can recover: raise bus.capacity or narrow down with bus.opids"
-            );
+            details
+                .push_str("  ⁃ more than the sketch can recover: raise bus.capacity or narrow down with bus.opids\n");
         }
 
         let values = values
@@ -175,5 +178,21 @@ pub fn check_invalid_opids<F: PrimeField64>(
             })
             .collect();
         pctx.debug_report.write().unwrap().buses.push(BusReport { opid, complete, values });
+    }
+
+    // The file was emptied when the run started; the sum and product buses both append.
+    let to_file = output.to_file
+        && std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(&output.file_path)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, details.as_bytes()))
+            .inspect_err(|e| tracing::error!("bus debug: cannot write {}: {e}", output.file_path.display()))
+            .is_ok();
+    if to_file {
+        details.lines().filter(|l| l.starts_with('►')).for_each(|l| tracing::error!("    {l}"));
+        tracing::error!("    The unmatched values are in {}", output.file_path.display());
+    } else {
+        details.lines().for_each(|l| tracing::error!("    {l}"));
     }
 }

@@ -4,7 +4,7 @@
 // value adds c = +-multiplicity times (1, hash, len, tuple) to one cell of each of 3 partitions.
 // Each field word is accumulated as three integer limbs and reduced mod p on collect, so a word
 // takes ~2^42 additions before a limb could wrap. The host folds the result into the std sketch. Layout and hash must match
-// pil2-components/lib/std/rs/src/{debug_sketch.rs,common.rs}.
+// pil2-components/lib/std/rs/src/debug_sketch.rs and bus_hash in common/src/debug_config.rs.
 // The detail pass (bus.trace_hashes) instead records every row whose value is one of those hashes.
 #include <cstdint>
 #include <cstring>
