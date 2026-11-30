@@ -245,7 +245,7 @@ impl MpiCtx {
         }
     }
 
-    /// Whether every rank passed the same `values` (of one length on all). Every rank must call this.
+    /// Whether every rank passed the same `values` (one length on all, e.g. a digest). Every rank must call this.
     pub fn all_equal(&self, values: &[u64]) -> bool {
         #[cfg(feature = "mpi")]
         {
