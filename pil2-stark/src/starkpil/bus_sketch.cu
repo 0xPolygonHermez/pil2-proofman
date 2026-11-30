@@ -63,7 +63,9 @@ struct BusSketchView {
     const uint64_t *sortedOpids;   // for computed buses
     const uint32_t *sortedSlot;
     uint32_t nSlots;
-    uint64_t m;
+    uint64_t m;                    // cells per partition of level 0
+    uint64_t ms;                   // of each sampled level
+    uint32_t levels;               // sampled levels after level 0
     unsigned long long *unknown;   // computed buses that are not tracked, or wider than their slot
     // Detail pass: nTrace sorted hashes; each occurrence becomes a record, each value its tuple.
     const uint64_t *traceHashes;
@@ -82,6 +84,9 @@ __host__ __device__ __forceinline__ uint64_t busRotl(uint64_t x, uint32_t r) { r
 __device__ __forceinline__ uint64_t busSeed(uint32_t k) {
     return k == 0 ? 0x9e3779b97f4a7c15ULL : k == 1 ? 0xc2b2ae3d27d4eb4fULL : 0x165667b19e3779f9ULL;
 }
+
+// Must match LEVEL_SEED in debug_sketch.rs.
+constexpr uint64_t BUS_LEVEL_SEED = 0x5851f42d4c957f2dULL;
 
 __host__ __device__ __forceinline__ uint64_t busMix(uint64_t x) {
     x ^= x >> 30;
@@ -166,13 +171,18 @@ __global__ void busSketchKernel(const BusHintDev *__restrict__ hints, const MulI
         }
         const uint64_t cHash = mulMulFE(c, mulCanonHD(hash));
         const uint64_t cLen = mulMulFE(c, len);
-        for (uint32_t k = 0; k < BUS_PARTITIONS; ++k) {
-            const uint64_t cell = k * sk.m + busMix(hash ^ busSeed(k)) % sk.m;
-            const uint64_t base = sk.slotBase[slot] + cell * width;
-            busAccAdd(sk.acc, base, c);
-            busAccAdd(sk.acc, base + 1, cHash);
-            busAccAdd(sk.acc, base + 2, cLen);
-            for (uint32_t i = 0; i < len; ++i) busAccAdd(sk.acc, base + BUS_CELL_HEADER + i, mulMulFE(c, v[i]));
+        const uint32_t level = min((uint32_t)__clzll((long long)busMix(hash ^ BUS_LEVEL_SEED)), sk.levels);
+        for (uint32_t t = 0; t <= level; ++t) {
+            const uint64_t m = t == 0 ? sk.m : sk.ms;
+            const uint64_t first = t == 0 ? 0 : BUS_PARTITIONS * (sk.m + (t - 1) * sk.ms);
+            for (uint32_t k = 0; k < BUS_PARTITIONS; ++k) {
+                const uint64_t cell = first + k * m + busMix(hash ^ busSeed(k)) % m;
+                const uint64_t base = sk.slotBase[slot] + cell * width;
+                busAccAdd(sk.acc, base, c);
+                busAccAdd(sk.acc, base + 1, cHash);
+                busAccAdd(sk.acc, base + 2, cLen);
+                for (uint32_t i = 0; i < len; ++i) busAccAdd(sk.acc, base + BUS_CELL_HEADER + i, mulMulFE(c, v[i]));
+            }
         }
     }
 }
@@ -200,7 +210,7 @@ struct BusSketchDev {
 
 struct BusSketchState {
     bool active = false;
-    uint64_t m = 0, totalWords = 0, recCap = 0;
+    uint64_t m = 0, ms = 0, levels = 0, totalWords = 0, recCap = 0;
     std::vector<uint64_t> opids, widths, slotBase, traceHashes;
     std::map<uint64_t, uint32_t> slotOf;
     std::map<int, BusSketchDev> dev;                                   // by gpu id
@@ -334,16 +344,18 @@ void busSetError(char *err, uint64_t errLen, const std::string &msg) {
 
 } // namespace
 
-// One slot per tracked opid, `widths[i]` words per cell (3 + its longest tuple), `capacity` cells per
-// partition. With `nTrace` sorted hashes it runs the detail pass instead, keeping up to `recCap`
+// One slot per tracked opid, `widths[i]` words per cell (3 + its longest tuple): a level of `capacity`
+// cells per partition, then `levels` sampled levels of `sampledCapacity`. With `nTrace` sorted hashes it runs the detail pass instead, keeping up to `recCap`
 // occurrences per GPU. Returns 0, or 1 when the device memory cannot be allocated.
 uint64_t bus_sketch_init_gpu(void *d_buffers_, uint64_t *opids, uint64_t *widths, uint64_t nSlots, uint64_t capacity,
-                             uint64_t *traceHashes, uint64_t nTrace, uint64_t recCap) {
+                             uint64_t levels, uint64_t sampledCapacity, uint64_t *traceHashes, uint64_t nTrace, uint64_t recCap) {
     DeviceCommitBuffers *d_buffers = (DeviceCommitBuffers *)d_buffers_;
     std::lock_guard<std::mutex> lk(busMutex());
     BusSketchState &st = busState();
     busFreeAll(st);
     st.m = capacity;
+    st.ms = sampledCapacity;
+    st.levels = levels;
     st.recCap = nTrace != 0 ? recCap : 0;
     st.traceHashes.assign(traceHashes, traceHashes + nTrace);
     st.opids.assign(opids, opids + nSlots);
@@ -352,7 +364,7 @@ uint64_t bus_sketch_init_gpu(void *d_buffers_, uint64_t *opids, uint64_t *widths
     for (uint64_t s = 0; s < nSlots; ++s) {
         st.slotOf[opids[s]] = (uint32_t)s;
         st.slotBase.push_back(st.totalWords);
-        st.totalWords += BUS_PARTITIONS * capacity * widths[s];
+        st.totalWords += BUS_PARTITIONS * (capacity + levels * sampledCapacity) * widths[s];
         width32[s] = (uint32_t)widths[s];
     }
     std::vector<uint64_t> sortedOpids;
@@ -453,7 +465,7 @@ uint64_t bus_sketch_instance_gpu(void *pSetupCtx, uint64_t airgroupId, uint64_t 
     bases.customFixed = at("custom_fixed");
 
     BusSketchView view{d.acc, d.slotBase, d.slotWidth, d.sortedOpids, d.sortedSlot, (uint32_t)st.opids.size(), st.m,
-                       d.unknown, d.traceHashes, (uint32_t)st.traceHashes.size(), (uint32_t)instanceId, d.traceLen,
+                       st.ms, (uint32_t)st.levels, d.unknown, d.traceHashes, (uint32_t)st.traceHashes.size(), (uint32_t)instanceId, d.traceLen,
                        d.traceVals, d.recs, d.nRecs, st.recCap};
     const uint64_t nRows = 1ULL << setupCtx.starkInfo.starkStruct.nBits;
     const uint32_t threads = 256;

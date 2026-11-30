@@ -214,11 +214,14 @@ pub fn wait_trace_h2d_done_c(d_buffers: *mut c_void, stream_id: u64, instance_id
 /// Allocate the device bus sketch: one slot per opid, `widths[i]` words per cell. With sorted
 /// `trace_hashes` it runs the detail pass instead, keeping up to `rec_cap` occurrences per GPU.
 /// Ok(false) on a backend without one.
+#[allow(clippy::too_many_arguments)]
 pub fn bus_sketch_init_c(
     d_buffers: *mut c_void,
     opids: &[u64],
     widths: &[u64],
     capacity: u64,
+    levels: u64,
+    sampled_capacity: u64,
     trace_hashes: &[u64],
     rec_cap: u64,
 ) -> Result<bool, String> {
@@ -232,6 +235,8 @@ pub fn bus_sketch_init_c(
             widths.as_mut_ptr(),
             opids.len() as u64,
             capacity,
+            levels,
+            sampled_capacity,
             hashes.as_mut_ptr(),
             hashes.len() as u64,
             rec_cap,

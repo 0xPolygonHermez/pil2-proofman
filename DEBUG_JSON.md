@@ -28,9 +28,16 @@ opid that does not balance it prints the unmatched values and by how much each o
 To see where the unmatched values come from, rerun with -d tmp/debug_trace.json
 ```
 
-The sketch recovers up to about `2.4 × bus.capacity` unmatched values per opid. Past that it
-prints the ones it could recover and says so; raise `bus.capacity` or narrow down with
-`bus.opids`.
+The sketch recovers up to about `2.4 × bus.capacity` unmatched values per opid. Past that it falls
+back to sampled levels: level k keeps only the values whose hash puts them in a 1/2^k share, in a
+smaller sketch, and the first level that decodes gives a random sample of exact unmatched values
+plus an estimate of their total:
+
+```
+  ► opid 1: ~2272 unmatched values (estimated; a random sample of 71 below)
+```
+
+To get them all, raise `bus.capacity` or narrow down with `bus.opids`.
 
 ### Detail pass
 
@@ -95,10 +102,11 @@ Unknown keys are an error, so a typo or an old-format file does not silently do 
 - `enabled` (default `true`): `false` skips the bus check.
 - `opids`: only these buses. Empty means all.
 - `max_print` (default 10): values printed per group.
-- `capacity` (default 4096): cells per sketch partition, see above. Host memory is about
-  `3 × capacity × (7 + tuple length) × 8` bytes per opid (1.8 MB at the default with 11-element
-  tuples). With `--gpu` the device holds `3 × capacity × (3 + tuple length) × 24` bytes per opid,
-  allocated up front for every tracked opid.
+- `capacity` (default 4096): cells per sketch partition, see above. The 12 sampled levels add
+  `capacity / 8` cells per partition each, so an opid has `7.5 × capacity` cells. Host memory is
+  about `7.5 × capacity × (7 + tuple length) × 8` bytes per opid (4.4 MB at the default with
+  11-element tuples). With `--gpu` the device holds `7.5 × capacity × (3 + tuple length) × 24`
+  bytes per opid, allocated up front for every tracked opid.
 - `trace_hashes`: run the detail pass over these values (hex or decimal) instead of the sketch.
   Normally taken from the generated `debug_trace.json`.
 - `trace_values`: the same, naming the values themselves: each one a tuple of strings, decimal or
@@ -125,6 +133,7 @@ as JSON. Field elements and hashes are strings, since JSON numbers lose precisio
     {
       "opid": 1,
       "complete": true,
+      "estimated_total": null,
       "values": [
         {
           "vals": ["1000001", "8080385116613232919"],
@@ -148,7 +157,10 @@ as JSON. Field elements and hashes are strings, since JSON numbers lose precisio
 ```
 
 - `buses` lists only the opids that do not balance; empty means every bus matched.
-- `complete`: false when the sketch could not recover every unmatched value.
+- `complete`: false when the sketch could not recover every unmatched value; `values` is then a
+  random sample.
+- `estimated_total`: when not complete, the estimated number of unmatched values (`null` when
+  even the sampled levels could not decode).
 - `vals`: the tuple, extension elements flattened.
 - `net`: proves minus assumes.
 - `num_assumes`, `num_proves`, `origins`: detail pass only (`null` and `[]` after a sketch run).

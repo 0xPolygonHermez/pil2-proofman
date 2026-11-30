@@ -72,6 +72,8 @@ extern "C" {
         widths: *mut u64,
         n_slots: u64,
         capacity: u64,
+        levels: u64,
+        sampled_capacity: u64,
         trace_hashes: *mut u64,
         n_trace: u64,
         rec_cap: u64,
