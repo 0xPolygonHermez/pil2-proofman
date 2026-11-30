@@ -66,7 +66,7 @@ struct BusSketchView {
     uint64_t m;                    // cells per partition of level 0
     uint64_t ms;                   // of each sampled level
     uint32_t levels;               // sampled levels after level 0
-    unsigned long long *unknown;   // computed buses that are not tracked, or wider than their slot
+    unsigned long long *unknown;   // [0] computed buses not tracked, [1] tuples wider than their slot
     // Detail pass: nTrace sorted hashes; each occurrence becomes a record, each value its tuple.
     const uint64_t *traceHashes;
     uint32_t nTrace;
@@ -155,7 +155,7 @@ __global__ void busSketchKernel(const BusHintDev *__restrict__ hints, const MulI
         }
         if (len == 0) len = 1;   // the host keeps one element of an all-zero tuple
         const uint32_t width = sk.slotWidth[slot];
-        if (len + BUS_CELL_HEADER > width) { atomicAdd(sk.unknown, 1ULL); continue; }
+        if (len + BUS_CELL_HEADER > width) { atomicAdd(sk.unknown + 1, 1ULL); continue; }
 
         const uint64_t hash = busHash(v, len);
         if (sk.nTrace != 0) {
@@ -401,8 +401,8 @@ uint64_t bus_sketch_init_gpu(void *d_buffers_, uint64_t *opids, uint64_t *widths
             CHECKCUDAERR(cudaMalloc(&d.nRecs, sizeof(unsigned long long)));
             CHECKCUDAERR(cudaMemset(d.nRecs, 0, sizeof(unsigned long long)));
         }
-        CHECKCUDAERR(cudaMalloc(&d.unknown, sizeof(unsigned long long)));
-        CHECKCUDAERR(cudaMemset(d.unknown, 0, sizeof(unsigned long long)));
+        CHECKCUDAERR(cudaMalloc(&d.unknown, 2 * sizeof(unsigned long long)));
+        CHECKCUDAERR(cudaMemset(d.unknown, 0, 2 * sizeof(unsigned long long)));
         d.slotBase = busUpload(st.slotBase);
         d.slotWidth = busUpload(width32);
         d.sortedOpids = busUpload(sortedOpids);
@@ -477,10 +477,13 @@ uint64_t bus_sketch_instance_gpu(void *pSetupCtx, uint64_t airgroupId, uint64_t 
 
 // Sums every GPU's sketch into `out` (`outLen` canonical field elements, slot after slot) and frees
 // it. Returns how many rows named an untracked computed bus or overflowed their slot.
-uint64_t bus_sketch_collect_gpu(void *d_buffers_, uint64_t *out, uint64_t outLen) {
+// Returns the rows of computed buses no slot tracks; `tooWide` gets those with a tuple wider than
+// their slot.
+uint64_t bus_sketch_collect_gpu(void *d_buffers_, uint64_t *out, uint64_t outLen, uint64_t *tooWide) {
     (void)d_buffers_;
     std::lock_guard<std::mutex> lk(busMutex());
     BusSketchState &st = busState();
+    *tooWide = 0;
     if (!st.active) return 0;
     std::fill(out, out + outLen, 0);
     uint64_t unknown = 0;
@@ -491,9 +494,10 @@ uint64_t bus_sketch_collect_gpu(void *d_buffers_, uint64_t *out, uint64_t outLen
         CHECKCUDAERR(cudaSetDevice(gpu));
         CHECKCUDAERR(cudaDeviceSynchronize());
         CHECKCUDAERR(cudaMemcpy(host.data(), d.acc, host.size() * sizeof(unsigned long long), cudaMemcpyDeviceToHost));
-        unsigned long long u = 0;
-        CHECKCUDAERR(cudaMemcpy(&u, d.unknown, sizeof(u), cudaMemcpyDeviceToHost));
-        unknown += u;
+        unsigned long long u[2] = {0, 0};
+        CHECKCUDAERR(cudaMemcpy(u, d.unknown, sizeof(u), cudaMemcpyDeviceToHost));
+        unknown += u[0];
+        *tooWide += u[1];
         for (uint64_t w = 0; w < std::min<uint64_t>(st.totalWords, outLen); ++w) {
             const unsigned long long *l = &host[BUS_LIMBS * w];
             const unsigned __int128 v = (unsigned __int128)l[0] + ((unsigned __int128)l[1] << 22) + ((unsigned __int128)l[2] << 43);
@@ -552,4 +556,10 @@ uint64_t bus_trace_collect_gpu(void *d_buffers_, uint64_t *recs, uint64_t recWor
     busFreeAll(st);
     *kept_ = kept;
     return found;
+}
+
+// Releases the device sketch of a run that ended without collecting it.
+void bus_sketch_free_gpu(void *) {
+    std::lock_guard<std::mutex> lk(busMutex());
+    busFreeAll(busState());
 }

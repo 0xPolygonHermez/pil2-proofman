@@ -272,9 +272,17 @@ pub fn bus_sketch_instance_c(
     Err(String::from_utf8_lossy(&err[..end]).into_owned())
 }
 
-/// The summed device sketch (`out.len()` field elements) and how many rows it could not place.
-pub fn bus_sketch_collect_c(d_buffers: *mut c_void, out: &mut [u64]) -> u64 {
-    unsafe { bus_sketch_collect(d_buffers, out.as_mut_ptr(), out.len() as u64) }
+/// The summed device sketch (`out.len()` field elements) and the rows it could not place:
+/// (computed buses no slot tracks, tuples wider than their slot).
+pub fn bus_sketch_collect_c(d_buffers: *mut c_void, out: &mut [u64]) -> (u64, u64) {
+    let mut too_wide = 0u64;
+    let untracked = unsafe { bus_sketch_collect(d_buffers, out.as_mut_ptr(), out.len() as u64, &mut too_wide) };
+    (untracked, too_wide)
+}
+
+/// Release the device sketch of a run that ended without collecting it; a no-op otherwise.
+pub fn bus_sketch_free_c(d_buffers: *mut c_void) {
+    unsafe { bus_sketch_free(d_buffers) }
 }
 
 /// Detail pass: the occurrences (4 words each) and per traced hash (len, `tuple` values). Returns

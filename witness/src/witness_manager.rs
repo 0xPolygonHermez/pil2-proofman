@@ -127,7 +127,8 @@ impl<F: PrimeField64> WitnessManager<F> {
     }
 
     pub fn debug(&self, instance_ids: &[usize], debug_info: &DebugInfo) -> ProofmanResult<()> {
-        if debug_info.bus.enabled {
+        // User hooks run on every debug run; only the std bus check follows `bus.enabled`.
+        {
             let unique = dedup_preserving_order(instance_ids);
             for (idx, component) in self.components.read().unwrap().iter().enumerate() {
                 let instance_ids_filtered: Vec<usize> = unique
