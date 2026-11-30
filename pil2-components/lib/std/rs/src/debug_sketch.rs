@@ -339,7 +339,8 @@ impl<F: PrimeField64> OpidSketch<F> {
         }
         for (k, table) in levels.enumerate().map(|(i, t)| (i + 1, t)) {
             let (sample, ok) = table.decode();
-            if ok {
+            // Level 0 failed, so there are unmatched values: an empty sample estimates nothing.
+            if ok && !sample.is_empty() {
                 let estimated_total = Some((sample.len() as u64) << k);
                 let seen: HashSet<u64> = values.iter().map(|v| v.hash).collect();
                 values.extend(sample.into_iter().filter(|v| !seen.contains(&v.hash)));
