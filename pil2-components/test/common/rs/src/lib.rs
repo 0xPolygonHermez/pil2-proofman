@@ -5,7 +5,7 @@ use proofman_fields::Goldilocks;
 use pil2_stark_setup::commands::compile_pil::{run_compile_pil, CompilePilOptions};
 use pil2_stark_setup::commands::setup::{run_setup, SetupOptions};
 use proofman::ProofMan;
-use proofman_common::{DebugInfo, ProofmanOptions};
+use proofman_common::{DebugInfo, DebugReport, ProofmanOptions};
 
 const TESTS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../.."); // .../pil2-components/test
 const STD: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../lib/std/pil");
@@ -77,10 +77,8 @@ pub fn setup(pilout: &Path, build: &Path) -> Result<(), String> {
     .map_err(|e| format!("setup: {e}"))
 }
 
-/// `compile` -> `setup` -> `verify_proof_constraints` for one witness-computation test.
-/// Call from that test crate's own `tests/*.rs` so it runs in its own process (see the
-/// module docs on the MPI single-init constraint).
-pub fn run_pipeline(dir: &str, pil_file: &str, lib: &str) -> Result<(), String> {
+/// Compile and set up `dir`, and open a verify-constraints `ProofMan` on it with its witness library.
+fn prepare(dir: &str, pil_file: &str, lib: &str) -> Result<(ProofMan<Goldilocks>, PathBuf, PathBuf), String> {
     // Generate the build folder alongside the test's `rs` crate (i.e. `test/<dir>/build`)
     let build = PathBuf::from(format!("{TESTS_DIR}/{dir}/build"));
 
@@ -100,9 +98,39 @@ pub fn run_pipeline(dir: &str, pil_file: &str, lib: &str) -> Result<(), String> 
     proofman
         .register_custom_commits(HashMap::<String, PathBuf>::new())
         .map_err(|e| format!("register_custom_commits: {e}"))?;
+    Ok((proofman, witness, build))
+}
+
+/// `compile` -> `setup` -> `verify_proof_constraints` for one witness-computation test.
+/// Call from that test crate's own `tests/*.rs` so it runs in its own process (see the
+/// module docs on the MPI single-init constraint).
+pub fn run_pipeline(dir: &str, pil_file: &str, lib: &str) -> Result<(), String> {
+    let (proofman, witness, _) = prepare(dir, pil_file, lib)?;
     proofman
         .verify_proof_constraints(witness, None, None, &DebugInfo::default(), 0u8.into())
         .map_err(|e| format!("verify_proof_constraints: {e}"))?;
 
     Ok(())
+}
+
+/// Bus debug (`-d`) and then its detail pass over the values it found, on the same witness.
+/// Returns both reports; verification is expected to fail on a faulty witness and is not checked.
+pub fn run_bus_debug(dir: &str, pil_file: &str, lib: &str) -> Result<(DebugReport, DebugReport), String> {
+    let (proofman, witness, build) = prepare(dir, pil_file, lib)?;
+
+    let mut debug = DebugInfo::new_debug();
+    debug.output.file_path = build.join("debug.log");
+    let _ = proofman.verify_proof_constraints(witness, None, None, &debug, 0u8.into());
+    let sketch = proofman.get_debug_report();
+
+    debug.bus.opids = sketch.buses.iter().map(|b| b.opid).collect();
+    debug.bus.trace_hashes = sketch
+        .buses
+        .iter()
+        .flat_map(|b| &b.values)
+        .map(|v| u64::from_str_radix(v.hash.trim_start_matches("0x"), 16).map_err(|e| e.to_string()))
+        .collect::<Result<_, _>>()?;
+    let _ = proofman.verify_proof_constraints_from_lib(&debug);
+
+    Ok((sketch, proofman.get_debug_report()))
 }

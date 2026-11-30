@@ -5,7 +5,7 @@ use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use proofman_fields::PrimeField64;
 
-use proofman_common::{DebugInfo, ProofCtx, ProofmanError, ProofmanResult, SetupCtx, store_rows_info_air};
+use proofman_common::{DebugInfo, ProofCtx, ProofmanError, ProofmanResult, SetupCtx};
 use proofman_hints::{
     get_hint_field, get_hint_field_a, get_hint_field_gc, get_hint_field_gc_a, get_hint_ids_by_name, HintFieldOptions,
     HintFieldValue, HintFieldValuesVec,
@@ -25,11 +25,12 @@ pub fn extract_global_hint_fields<F: PrimeField64>(
     sctx: &SetupCtx<F>,
     debug_data: &mut DebugData,
     debug_data_info: &mut DebugDataInfo,
-    debug_data_fast: &mut DebugDataFast,
-    fast_mode: bool,
+    debug_data_fast: &mut DebugDataFast<F>,
+    debug_data_fast_global: &mut DebugDataFastGlobal,
     is_prod: bool,
     debug_hashes: &[u64],
 ) -> ProofmanResult<()> {
+    let sketch_mode = debug_hashes.is_empty();
     let debug_data_name = if is_prod { "gprod_debug_data_global" } else { "gsum_debug_data_global" };
     let debug_data_hints = get_hint_ids_by_name(sctx.get_global_bin(), debug_data_name);
     if !debug_data_hints.is_empty() {
@@ -46,10 +47,7 @@ pub fn extract_global_hint_fields<F: PrimeField64>(
             let opid = get_global_hint_field(sctx, debug_data_hints[1 + i], "busid")?;
             let opid = opid.as_canonical_u64();
 
-            // If opids are specified, then only update the bus if the opid is in the list
-            if !pctx.debug_info.read().unwrap().std_mode.opids.is_empty()
-                && !pctx.debug_info.read().unwrap().std_mode.opids.contains(&opid)
-            {
+            if !pctx.debug_info.read().unwrap().bus.tracks(opid) {
                 continue;
             }
 
@@ -80,9 +78,17 @@ pub fn extract_global_hint_fields<F: PrimeField64>(
             let expr = expressions.get(0);
             let norm_vals = normalize_vals(&expr);
             let hash = hash_vals(norm_vals);
-            if fast_mode {
-                // Every global hint is its own bus term, even with a value another one has.
-                update_debug_data_fast(debug_data_fast, opid, hash, is_proves, num_reps.as_canonical_u64())?;
+            if sketch_mode {
+                update_debug_data_fast(
+                    debug_data_fast,
+                    debug_data_fast_global,
+                    opid,
+                    norm_vals,
+                    hash,
+                    is_proves,
+                    num_reps.as_canonical_u64(),
+                    true,
+                )?;
             } else {
                 update_debug_data(
                     debug_data,
@@ -115,11 +121,13 @@ pub fn extract_hint_fields<F: PrimeField64>(
     instance_id: usize,
     debug_data: &mut DebugData,
     debug_data_info: &mut DebugDataInfo,
-    debug_data_fast: &RwLock<DebugDataFast>,
-    fast_mode: bool,
+    debug_data_fast: &RwLock<DebugDataFast<F>>,
+    debug_data_fast_global: &RwLock<DebugDataFastGlobal>,
     is_prod: bool,
     debug_hashes: &[u64],
 ) -> ProofmanResult<()> {
+    // Without hashes to trace, the sketch finds the unmatched values; with them, the detail pass.
+    let sketch_mode = debug_hashes.is_empty();
     let (airgroup_id, air_id) = pctx.dctx_get_instance_info(instance_id)?;
     let air_instance_id = pctx.dctx_find_air_instance_id(instance_id)?;
 
@@ -214,13 +222,17 @@ pub fn extract_hint_fields<F: PrimeField64>(
 
     let hint_metadatas = hint_metadatas?;
 
-    let opids = &pctx.debug_info.read().unwrap().std_mode.opids;
+    let (opids, capacity) = {
+        let debug_info = pctx.debug_info.read().unwrap();
+        (debug_info.bus.opids.clone(), debug_info.bus.capacity)
+    };
+    let opids = &opids;
 
-    if fast_mode {
-        // Process hints in chunks of to reuse pre-allocated HashMaps
+    if sketch_mode {
+        debug_data_fast.write().unwrap().set_capacity(capacity);
         hint_metadatas.par_iter().try_for_each(|hint_metadata| -> ProofmanResult<()> {
-            // Directly acquire write lock and work with it
-            let mut local_debug_data = DebugDataFast::new();
+            let mut local_debug_data = DebugDataFast::new(capacity);
+            let mut local_debug_data_global = DebugDataFastGlobal::new();
 
             // If both the expression and the mul are of degree zero, then simply update the bus once
             if hint_metadata.deg_expr.is_zero() && hint_metadata.deg_mul.is_zero() {
@@ -254,7 +266,8 @@ pub fn extract_hint_fields<F: PrimeField64>(
             Ok(())
         })?;
     } else {
-        let store_row_info = store_rows_info_air(pctx, airgroup_id, air_id, instance_id);
+        // The detail pass only tracks the traced values, so it can afford their rows.
+        let store_row_info = true;
         for hint_metadata in hint_metadatas.iter() {
             // If both the expresion and the mul are of degree zero, then simply update the bus once
             if hint_metadata.deg_expr.is_zero() && hint_metadata.deg_mul.is_zero() {
@@ -386,7 +399,9 @@ fn update_bus_fast<F: PrimeField64>(
     num_reps: &HintFieldValue<F>,
     expressions: &HintFieldValuesVec<F>,
     row: usize,
-    debug_data_fast: &mut DebugDataFast,
+    debug_data_fast: &mut DebugDataFast<F>,
+    debug_data_fast_global: &mut DebugDataFastGlobal,
+    is_global: bool,
 ) -> ProofmanResult<()> {
     let opid = get_row_field_value(busid, row, "busid")?;
     if !op_ids.is_empty() && !op_ids.contains(&opid.as_canonical_u64()) {
@@ -417,7 +432,16 @@ fn update_bus_fast<F: PrimeField64>(
     let norm_vals = normalize_vals(&expr);
     let hash = hash_vals(norm_vals);
 
-    update_debug_data_fast(debug_data_fast, opid.as_canonical_u64(), hash, is_proves, num_reps.as_canonical_u64())
+    update_debug_data_fast(
+        debug_data_fast,
+        debug_data_fast_global,
+        opid.as_canonical_u64(),
+        norm_vals,
+        hash,
+        is_proves,
+        num_reps.as_canonical_u64(),
+        is_global,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -426,15 +450,17 @@ pub fn print_std_debug_info<F: PrimeField64>(
     sctx: &SetupCtx<F>,
     debug_data: &RwLock<DebugData>,
     debug_data_info: &RwLock<DebugDataInfo>,
-    debug_data_fast: &RwLock<DebugDataFast>,
+    debug_data_fast: &RwLock<DebugDataFast<F>>,
+    debug_data_fast_global: &RwLock<DebugDataFastGlobal>,
     debug_info: &DebugInfo,
     is_prod: bool,
-    debug_hashes: &[u64],
 ) -> ProofmanResult<()> {
-    let fast_mode = debug_info.std_mode.fast_mode;
+    let debug_hashes = &debug_info.bus.trace_hashes;
 
-    if fast_mode {
+    if debug_hashes.is_empty() {
         let mut debug_data_fast = debug_data_fast.write().unwrap();
+        let mut debug_data_fast_global = debug_data_fast_global.write().unwrap();
+        debug_data_fast.set_capacity(debug_info.bus.capacity);
 
         // Perform the global hint update
         extract_global_hint_fields(
@@ -443,12 +469,13 @@ pub fn print_std_debug_info<F: PrimeField64>(
             &mut FxHashMap::default(),
             &mut FxHashMap::default(),
             &mut debug_data_fast,
-            fast_mode,
+            &mut debug_data_fast_global,
             is_prod,
             debug_hashes,
         )?;
 
-        check_invalid_opids(pctx, std::mem::take(&mut *debug_data_fast));
+        check_invalid_opids(pctx, std::mem::take(&mut *debug_data_fast), debug_info.bus.max_print);
+        debug_data_fast_global.clear();
     } else {
         let mut debug_data_t = debug_data.write().unwrap();
         let mut debug_data_info_t = debug_data_info.write().unwrap();
@@ -457,15 +484,15 @@ pub fn print_std_debug_info<F: PrimeField64>(
             sctx,
             &mut debug_data_t,
             &mut debug_data_info_t,
-            &mut DebugDataFast::new(),
-            fast_mode,
+            &mut DebugDataFast::default(),
+            &mut DebugDataFastGlobal::new(),
             is_prod,
             debug_hashes,
         )?;
 
-        let max_values_to_print = debug_info.std_mode.n_vals;
-        let print_to_file = debug_info.std_mode.print_to_file;
-        print_debug_info(pctx, sctx, max_values_to_print, print_to_file, &mut debug_data_t, &mut debug_data_info_t)?;
+        print_debug_info(pctx, sctx, debug_info, &mut debug_data_t, &mut debug_data_info_t)?;
+        debug_data_t.clear();
+        debug_data_info_t.clear();
     }
 
     Ok(())

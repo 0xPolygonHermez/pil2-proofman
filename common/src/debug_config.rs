@@ -1,0 +1,499 @@
+//! `debug.json`: what to verify and how to report it. Every section is optional and only changes
+//! what it names; see `DEBUG_JSON.md`.
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use proofman_fields::PrimeField64;
+use serde::{Deserialize, Serialize};
+
+use crate::{GlobalInfo, ProofCtx, ProofmanError, ProofmanResult};
+
+pub const DEFAULT_N_PRINT_CONSTRAINTS: usize = 10;
+pub const DEFAULT_PRINT_VALS: usize = 10;
+/// Cells per partition of each opid's bus sketch; it recovers up to ~0.8x3x this many unmatched values.
+pub const DEFAULT_SKETCH_CAPACITY: usize = 4096;
+pub const DEFAULT_DEBUG_LOG: &str = "tmp/debug.log";
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum InstancesMode {
+    #[default]
+    All,
+    OnlyListed,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct InstancesInfo {
+    pub constraints: Vec<usize>,
+    pub hint_ids: Vec<usize>,
+    pub rows: Vec<usize>,
+}
+
+pub type AirGroupMap = HashMap<usize, AirIdMap>;
+pub type AirIdMap = HashMap<usize, InstanceMap>;
+pub type InstanceMap = HashMap<usize, InstancesInfo>;
+
+#[derive(Debug, Clone)]
+pub struct BusDebug {
+    pub enabled: bool,
+    /// Empty means every opid.
+    pub opids: Vec<u64>,
+    pub max_print: usize,
+    pub capacity: usize,
+    /// Non-empty switches to the detail pass: only these values are tracked, with their rows.
+    pub trace_hashes: Vec<u64>,
+}
+
+impl BusDebug {
+    fn disabled() -> Self {
+        Self {
+            enabled: false,
+            opids: Vec::new(),
+            max_print: DEFAULT_PRINT_VALS,
+            capacity: DEFAULT_SKETCH_CAPACITY,
+            trace_hashes: Vec::new(),
+        }
+    }
+
+    pub fn tracks(&self, opid: u64) -> bool {
+        self.opids.is_empty() || self.opids.contains(&opid)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct OutputConfig {
+    /// Detailed bus output goes to `file_path` instead of stdout.
+    pub to_file: bool,
+    pub file_path: PathBuf,
+    pub report_path: Option<PathBuf>,
+}
+
+impl Default for OutputConfig {
+    fn default() -> Self {
+        Self { to_file: false, file_path: PathBuf::from(DEFAULT_DEBUG_LOG), report_path: None }
+    }
+}
+
+impl OutputConfig {
+    /// Where the bus debug writes the `debug.json` of its detail pass.
+    pub fn trace_config_path(&self) -> PathBuf {
+        self.file_path.parent().unwrap_or(Path::new(".")).join("debug_trace.json")
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DebugInfo {
+    pub instances_mode: InstancesMode,
+    /// Only with `OnlyListed`: tables are kept by default, since skipping one breaks every bus that uses it.
+    pub skip_tables: bool,
+    pub debug_instances: AirGroupMap,
+    pub n_print_constraints: usize,
+    pub global_constraints: bool,
+    /// Empty means every global constraint.
+    pub global_constraint_ids: Vec<usize>,
+    pub bus: BusDebug,
+    pub output: OutputConfig,
+}
+
+impl Default for DebugInfo {
+    fn default() -> Self {
+        Self {
+            instances_mode: InstancesMode::All,
+            skip_tables: false,
+            debug_instances: HashMap::new(),
+            n_print_constraints: DEFAULT_N_PRINT_CONSTRAINTS,
+            global_constraints: true,
+            global_constraint_ids: Vec::new(),
+            bus: BusDebug::disabled(),
+            output: OutputConfig::default(),
+        }
+    }
+}
+
+impl DebugInfo {
+    /// `-d` without a file: everything, bus included.
+    pub fn new_debug() -> Self {
+        let mut info = Self::default();
+        info.bus.enabled = true;
+        info
+    }
+}
+
+/// Whether instance `global_idx` is left out, and its per-instance settings when listed.
+pub fn skip_prover_instance<F: PrimeField64>(
+    pctx: &ProofCtx<F>,
+    global_idx: usize,
+) -> ProofmanResult<(bool, Option<InstancesInfo>)> {
+    let debug_info = pctx.debug_info.read().unwrap();
+    let listed = |airgroup_id, air_id, air_instance_id| {
+        debug_info
+            .debug_instances
+            .get(&airgroup_id)
+            .and_then(|airs| airs.get(&air_id))
+            .and_then(|instances| instances.get(&air_instance_id))
+            .cloned()
+    };
+
+    let (airgroup_id, air_id) = pctx.dctx_get_instance_info(global_idx)?;
+    let air_instance_id = pctx.dctx_find_air_instance_id(global_idx)?;
+
+    if debug_info.instances_mode == InstancesMode::All {
+        return Ok((false, listed(airgroup_id, air_id, air_instance_id)));
+    }
+    if pctx.dctx_is_table(global_idx) && !debug_info.skip_tables {
+        return Ok((false, None));
+    }
+
+    // An airgroup or air listed without children selects all of them.
+    let Some(airs) = debug_info.debug_instances.get(&airgroup_id) else { return Ok((true, None)) };
+    if airs.is_empty() {
+        return Ok((false, None));
+    }
+    let Some(instances) = airs.get(&air_id) else { return Ok((true, None)) };
+    if instances.is_empty() {
+        return Ok((false, None));
+    }
+    match instances.get(&air_instance_id) {
+        Some(info) => Ok((false, Some(info.clone()))),
+        None => Ok((true, None)),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Report
+// ---------------------------------------------------------------------------------------------
+
+/// What the bus debug found, for callers that render it themselves. See `DEBUG_JSON.md`.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct DebugReport {
+    pub buses: Vec<BusReport>,
+}
+
+impl DebugReport {
+    pub fn bus_ok(&self) -> bool {
+        self.buses.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BusReport {
+    pub opid: u64,
+    /// False when there were more unmatched values than the sketch could recover.
+    pub complete: bool,
+    pub values: Vec<BusValueReport>,
+}
+
+/// Field elements and hashes are strings: JSON numbers lose precision past 2^53.
+#[derive(Debug, Clone, Serialize)]
+pub struct BusValueReport {
+    /// Base-field components in decimal, extension elements flattened in order.
+    pub vals: Vec<String>,
+    /// `0x`-prefixed, as `bus.trace_hashes` takes it.
+    pub hash: String,
+    /// Proves minus assumes.
+    pub net: i64,
+    /// Detail pass only.
+    pub num_assumes: Option<u64>,
+    pub num_proves: Option<u64>,
+    pub origins: Vec<BusValueOrigin>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BusValueOrigin {
+    pub airgroup_id: usize,
+    pub airgroup_name: String,
+    /// None for a global (airgroup-level) bus term.
+    pub air_id: Option<usize>,
+    pub air_name: Option<String>,
+    pub instance_id: Option<usize>,
+    pub hint_id: usize,
+    pub piop_name: String,
+    pub expression_names: Vec<String>,
+    pub is_prod: bool,
+    pub rows: Vec<usize>,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Parsing
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DebugJson {
+    #[serde(default)]
+    instances: Option<InstancesJson>,
+    #[serde(default)]
+    constraints: Option<ConstraintsJson>,
+    #[serde(default)]
+    global_constraints: Option<GlobalConstraintsJson>,
+    #[serde(default)]
+    bus: Option<BusJson>,
+    #[serde(default)]
+    output: Option<OutputJson>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum InstancesModeJson {
+    #[default]
+    All,
+    OnlyListed,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InstancesJson {
+    #[serde(default)]
+    mode: InstancesModeJson,
+    #[serde(default)]
+    skip_tables: bool,
+    #[serde(default)]
+    list: Vec<AirGroupJson>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AirGroupJson {
+    airgroup_id: Option<usize>,
+    airgroup: Option<String>,
+    #[serde(default)]
+    airs: Vec<AirJson>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AirJson {
+    air_id: Option<usize>,
+    air: Option<String>,
+    #[serde(default)]
+    instances: Vec<InstanceJson>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InstanceJson {
+    #[serde(default)]
+    instance_id: usize,
+    #[serde(default)]
+    constraints: Vec<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConstraintsJson {
+    max_print: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GlobalConstraintsJson {
+    enabled: Option<bool>,
+    #[serde(default)]
+    ids: Vec<usize>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BusJson {
+    #[serde(default)]
+    opids: Vec<u64>,
+    max_print: Option<usize>,
+    capacity: Option<usize>,
+    #[serde(default)]
+    trace_hashes: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OutputJson {
+    #[serde(default)]
+    to_file: bool,
+    file_path: Option<PathBuf>,
+    report_path: Option<PathBuf>,
+}
+
+fn parse_u64(s: &str) -> ProofmanResult<u64> {
+    let t = s.trim();
+    let parsed = match t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+        Some(hex) => u64::from_str_radix(hex, 16),
+        None => t.parse::<u64>(),
+    };
+    parsed.map_err(|_| ProofmanError::InvalidConfiguration(format!("debug.json: {s:?} is not a u64")))
+}
+
+fn resolve_id(id: Option<usize>, name: Option<String>, what: &str, names: &[String]) -> ProofmanResult<usize> {
+    match (id, name) {
+        (Some(id), None) => Ok(id),
+        (None, Some(name)) => names.iter().position(|n| *n == name).ok_or_else(|| {
+            ProofmanError::InvalidConfiguration(format!("debug.json: {what} {name:?} not found in the proving key"))
+        }),
+        _ => {
+            Err(ProofmanError::InvalidConfiguration(format!("debug.json: give exactly one of `{what}` or `{what}_id`")))
+        }
+    }
+}
+
+/// `air_names[airgroup]` lists that airgroup's airs; names resolve `airgroup`/`air` entries.
+fn build_debug_info(
+    json: DebugJson,
+    airgroup_names: &[String],
+    air_names: &[Vec<String>],
+) -> ProofmanResult<DebugInfo> {
+    let mut info = DebugInfo::default();
+
+    if let Some(instances) = json.instances {
+        info.instances_mode = match instances.mode {
+            InstancesModeJson::All => InstancesMode::All,
+            InstancesModeJson::OnlyListed => InstancesMode::OnlyListed,
+        };
+        info.skip_tables = instances.skip_tables;
+        for airgroup in instances.list {
+            let airgroup_id = resolve_id(airgroup.airgroup_id, airgroup.airgroup, "airgroup", airgroup_names)?;
+            let names = air_names
+                .get(airgroup_id)
+                .ok_or_else(|| ProofmanError::InvalidConfiguration(format!("debug.json: no airgroup {airgroup_id}")))?;
+            let airs = info.debug_instances.entry(airgroup_id).or_default();
+            for air in airgroup.airs {
+                let air_id = resolve_id(air.air_id, air.air, "air", names)?;
+                let entry = airs.entry(air_id).or_default();
+                for inst in air.instances {
+                    entry.insert(
+                        inst.instance_id,
+                        InstancesInfo { constraints: inst.constraints, ..Default::default() },
+                    );
+                }
+            }
+        }
+    }
+
+    if let Some(c) = json.constraints {
+        info.n_print_constraints = c.max_print.unwrap_or(DEFAULT_N_PRINT_CONSTRAINTS);
+    }
+
+    // With only some instances verified the global constraints cannot hold, unless asked for.
+    let (global_enabled, global_ids) = match json.global_constraints {
+        Some(g) => (g.enabled, g.ids),
+        None => (None, Vec::new()),
+    };
+    info.global_constraints = global_enabled.unwrap_or(info.instances_mode == InstancesMode::All);
+    info.global_constraint_ids = global_ids;
+
+    if let Some(b) = json.bus {
+        let capacity = b.capacity.unwrap_or(DEFAULT_SKETCH_CAPACITY);
+        if capacity == 0 {
+            return Err(ProofmanError::InvalidConfiguration("debug.json: bus.capacity must be > 0".into()));
+        }
+        info.bus = BusDebug {
+            enabled: true,
+            opids: b.opids,
+            max_print: b.max_print.unwrap_or(DEFAULT_PRINT_VALS),
+            capacity,
+            trace_hashes: b.trace_hashes.iter().map(|h| parse_u64(h)).collect::<ProofmanResult<_>>()?,
+        };
+    }
+
+    if let Some(o) = json.output {
+        info.output = OutputConfig {
+            to_file: o.to_file,
+            file_path: o.file_path.unwrap_or_else(|| PathBuf::from(DEFAULT_DEBUG_LOG)),
+            report_path: o.report_path,
+        };
+    }
+
+    Ok(info)
+}
+
+pub fn json_to_debug_instances_map(proving_key_path: PathBuf, json_path: String) -> ProofmanResult<DebugInfo> {
+    if !proving_key_path.exists() {
+        return Err(ProofmanError::InvalidConfiguration(format!(
+            "Proving key folder not found at path: {proving_key_path:?}"
+        )));
+    }
+    let global_info = GlobalInfo::new(&proving_key_path)?;
+    let json: DebugJson = serde_json::from_str(&fs::read_to_string(&json_path)?)
+        .map_err(|e| ProofmanError::InvalidConfiguration(format!("{json_path}: {e} (format: DEBUG_JSON.md)")))?;
+    let air_names: Vec<Vec<String>> =
+        global_info.airs.iter().map(|airs| airs.iter().map(|a| a.name.clone()).collect()).collect();
+    build_debug_info(json, &global_info.air_groups, &air_names)
+}
+
+/// The `debug.json` of a detail pass over `opids`, restricted to the values in `hashes`.
+pub fn trace_config_json(opids: &[u64], hashes: &[&str], output: &OutputConfig) -> serde_json::Value {
+    serde_json::json!({
+        "bus": { "opids": opids, "trace_hashes": hashes },
+        "output": { "to_file": output.to_file, "file_path": output.file_path, "report_path": output.report_path },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(json: &str) -> ProofmanResult<DebugInfo> {
+        let json: DebugJson =
+            serde_json::from_str(json).map_err(|e| ProofmanError::InvalidConfiguration(e.to_string()))?;
+        build_debug_info(json, &["G".to_string()], &[vec!["A".to_string(), "B".to_string()]])
+    }
+
+    #[test]
+    fn empty_file_verifies_everything_without_bus() {
+        let d = parse("{}").unwrap();
+        assert!(d.global_constraints && !d.bus.enabled);
+    }
+
+    #[test]
+    fn bus_section_enables_bus_only() {
+        let d = parse(r#"{"bus": {"opids": [3], "trace_hashes": ["0x10", "17"]}}"#).unwrap();
+        assert!(d.bus.enabled && d.global_constraints);
+        assert_eq!(d.bus.opids, vec![3]);
+        assert_eq!(d.bus.trace_hashes, vec![16, 17]);
+        assert_eq!(d.bus.capacity, DEFAULT_SKETCH_CAPACITY);
+    }
+
+    #[test]
+    fn only_listed_drops_globals_unless_asked() {
+        let d = parse(r#"{"instances": {"mode": "only_listed"}}"#).unwrap();
+        assert!(!d.global_constraints);
+        let d = parse(r#"{"instances": {"mode": "only_listed"}, "global_constraints": {"enabled": true}}"#).unwrap();
+        assert!(d.global_constraints);
+    }
+
+    #[test]
+    fn instances_resolve_names() {
+        let d = parse(
+            r#"{"instances": {"mode": "only_listed", "list": [{"airgroup": "G", "airs": [{"air": "B", "instances": [{"instance_id": 2, "constraints": [1]}]}]}]}}"#,
+        )
+        .unwrap();
+        assert_eq!(d.debug_instances[&0][&1][&2].constraints, vec![1]);
+        assert!(parse(r#"{"instances": {"list": [{"airgroup": "X"}]}}"#).is_err());
+        assert!(parse(r#"{"instances": {"list": [{"airgroup": "G", "airgroup_id": 0}]}}"#).is_err());
+    }
+
+    #[test]
+    fn fibonacci_example_parses() {
+        let json: DebugJson =
+            serde_json::from_str(include_str!("../../examples/fibonacci-square/src/debug.json")).unwrap();
+        let names = [vec!["FibonacciSquare".to_string(), "Module".to_string()]];
+        let d = build_debug_info(json, &["FiboCPU".to_string()], &names).unwrap();
+        assert_eq!(d.debug_instances[&0][&0][&0].constraints, vec![0, 2, 4]);
+        assert!(d.debug_instances[&0][&1].is_empty());
+        assert_eq!(d.n_print_constraints, 50);
+    }
+
+    #[test]
+    fn unknown_fields_are_rejected() {
+        assert!(parse(r#"{"std_mode": {}}"#).is_err());
+        assert!(parse(r#"{"bus": {"fast_mode": true}}"#).is_err());
+    }
+
+    #[test]
+    fn trace_config_round_trips() {
+        let out = OutputConfig::default();
+        let json = trace_config_json(&[7], &["0xabc"], &out).to_string();
+        let d = parse(&json).unwrap();
+        assert!(d.bus.enabled);
+        assert_eq!(d.bus.trace_hashes, vec![0xabc]);
+        assert_eq!(d.bus.opids, vec![7]);
+    }
+}

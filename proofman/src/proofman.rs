@@ -3,10 +3,10 @@ use libloading::{Library, Symbol};
 use proofman_fields::{new_transcript, ExtensionField, GoldilocksQuinticExtension, PrimeField64};
 use proofman_common::{
     calculate_fixed_tree, configured_num_threads, initialize_logger, load_const_pols, skip_prover_instance,
-    CustomCommitValidation, CurveType, GlobalInfoAir, PolMap, RowInfo, DebugInfo, MemoryHandler,
-    MemoryHandlerRecursive, MpiCtx, ProofmanOptions, Proof, ProofCtx, ProofOptions, ProofType, RankInfo, SetupCtx,
-    SetupsVadcop, VerboseMode, WitnessPriority, MAX_INSTANCES, PackedInfo, WITNESS_NOT_STAGED, WITNESS_STAGED,
-    WITNESS_STAGED_RELEASED, WITNESS_STAGED_KIND, witness_staged_on, witness_staged_gpu,
+    CustomCommitValidation, CurveType, GlobalInfoAir, PolMap, RowInfo, DebugInfo, DebugReport, trace_config_json,
+    MemoryHandler, MemoryHandlerRecursive, MpiCtx, ProofmanOptions, Proof, ProofCtx, ProofOptions, ProofType, RankInfo,
+    SetupCtx, SetupsVadcop, VerboseMode, WitnessPriority, MAX_INSTANCES, PackedInfo, WITNESS_NOT_STAGED,
+    WITNESS_STAGED, WITNESS_STAGED_RELEASED, WITNESS_STAGED_KIND, witness_staged_on, witness_staged_gpu,
 };
 use colored::Colorize;
 use proofman_hints::{aggregate_airgroupvals, expand_airgroup_values};
@@ -1763,6 +1763,7 @@ where
         }
 
         self.wcm.end(debug_info)?;
+        self.write_debug_report(debug_info)?;
 
         Ok(())
     }
@@ -1814,27 +1815,38 @@ where
         self._verify_proof_constraints(debug_info)
     }
 
-    /// Each rank keeps its own publics and proof values, and nothing merges them: a witness that sets
-    /// them in one instance's `calculate_witness` leaves the other ranks without them.
-    fn check_publics_agree(&self) -> ProofmanResult<()> {
-        // A BLAKE3 digest: fixed-size traffic, and no crafted collision lets ranks disagree unnoticed.
-        let mut hasher = blake3::Hasher::new();
-        let publics = self.pctx.get_publics().iter().map(|v| v.as_canonical_u64()).collect::<Vec<_>>();
-        let proof_values = self.pctx.get_proof_values_by_stage(1);
-        hasher.update(&(publics.len() as u64).to_le_bytes());
-        for v in publics.into_iter().chain(proof_values.iter().map(|v| v.as_canonical_u64())) {
-            hasher.update(&v.to_le_bytes());
-        }
-        let digest = hasher.finalize();
-        let words: Vec<u64> = digest.as_bytes().chunks(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect();
-        if self.mpi_ctx.all_equal(&words) {
+    /// What the last bus debug found (empty when every bus matched or bus debug was off).
+    pub fn get_debug_report(&self) -> DebugReport {
+        self.pctx.debug_report.read().unwrap().clone()
+    }
+
+    /// Writes the report if asked, and after a sketch run the `debug.json` of its detail pass.
+    fn write_debug_report(&self, debug_info: &DebugInfo) -> ProofmanResult<()> {
+        if !debug_info.bus.enabled || self.mpi_ctx.rank != 0 {
             return Ok(());
         }
-        Err(ProofmanError::ProofmanError(
-            "publics or stage-1 proof values differ between MPI ranks: set them on every rank (execute, \
-             register_witness or the planning), not in the calculate_witness of one instance"
-                .into(),
-        ))
+        let write = |path: &std::path::Path, json: Result<String, serde_json::Error>| -> ProofmanResult<()> {
+            if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+                std::fs::create_dir_all(dir)?;
+            }
+            let json = json.map_err(|e| ProofmanError::ProofmanError(format!("{}: {e}", path.display())))?;
+            std::fs::write(path, json)?;
+            Ok(())
+        };
+        let report = self.pctx.debug_report.read().unwrap();
+        if let Some(path) = &debug_info.output.report_path {
+            write(path, serde_json::to_string_pretty(&*report))?;
+            tracing::info!("Debug report written to {}", path.display());
+        }
+        if debug_info.bus.trace_hashes.is_empty() && !report.bus_ok() {
+            let opids: Vec<u64> = report.buses.iter().map(|b| b.opid).collect();
+            let hashes: Vec<&str> =
+                report.buses.iter().flat_map(|b| b.values.iter().map(|v| v.hash.as_str())).collect();
+            let path = debug_info.output.trace_config_path();
+            write(&path, serde_json::to_string_pretty(&trace_config_json(&opids, &hashes, &debug_info.output)))?;
+            tracing::info!("To see where the unmatched values come from, rerun with -d {}", path.display());
+        }
+        Ok(())
     }
 
     pub fn verify_proof_constraints_from_lib(&self, debug_info: &DebugInfo) -> ProofmanResult<()> {
@@ -2001,19 +2013,10 @@ where
 
         self.check_cancel(true)?;
 
-        // Every rank must reach the collective below, even one whose end failed.
-        let ended = self.wcm.end(debug_info);
-        if !self.mpi_ctx.all_finished_ok(ended.is_ok()) {
-            ended?;
-            return Err(ProofmanError::ProofmanError("another MPI rank failed to end the witness".into()));
-        }
-        self.check_publics_agree()?;
+        self.wcm.end(debug_info)?;
+        self.write_debug_report(debug_info)?;
 
-        let check_global_constraints = !debug_info.skip_prover_instances
-            && debug_info.std_mode.debug_values.is_empty()
-            && (debug_info.debug_instances.is_empty() || !debug_info.debug_global_instances.is_empty());
-
-        if check_global_constraints {
+        if debug_info.global_constraints {
             let airgroup_values_air_instances = airgroup_values_air_instances.lock().unwrap();
             let airgroupvalues_u64 = aggregate_airgroupvals(&self.pctx, &airgroup_values_air_instances)?;
             let airgroupvalues = self.mpi_ctx.distribute_airgroupvalues(airgroupvalues_u64, &self.pctx.global_info);

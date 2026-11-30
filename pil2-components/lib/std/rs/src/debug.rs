@@ -1,7 +1,6 @@
 use std::{
     fs::{self, File},
     io::{self, Write},
-    path::{Path, PathBuf},
 };
 
 use rayon::prelude::*;
@@ -11,7 +10,7 @@ use proofman_common::SetupCtx;
 
 use colored::Colorize;
 use proofman_fields::PrimeField64;
-use proofman_common::{ProofCtx, ProofmanResult};
+use proofman_common::{BusReport, BusValueOrigin, BusValueReport, DebugInfo, ProofCtx, ProofmanResult};
 use proofman_hints::{
     get_hint_ids_by_name, format_hint_field_output_vec, HintFieldOutput, HintFieldValue, HintFieldValuesVec,
     HintFieldOptions,
@@ -252,16 +251,18 @@ pub fn update_debug_data<F: PrimeField64>(
     }
 }
 
+/// Detail pass: every traced value with where it was assumed and proven.
 pub fn print_debug_info<F: PrimeField64>(
     pctx: &ProofCtx<F>,
     sctx: &SetupCtx<F>,
-    max_values_to_print: usize,
-    print_to_file: bool,
+    debug_info: &DebugInfo,
     debug_data: &mut DebugData,
     debug_data_info: &mut DebugDataInfo,
 ) -> ProofmanResult<()> {
     timer_start_info!(PRINT_DEBUG_INFO);
-    let mut file_path = PathBuf::new();
+    let max_values_to_print = debug_info.bus.max_print;
+    let print_to_file = debug_info.output.to_file;
+    let file_path = debug_info.output.file_path.clone();
     let mut output: Box<dyn Write> = Box::new(io::stdout());
     let mut there_are_errors = false;
 
@@ -293,28 +294,10 @@ pub fn print_debug_info<F: PrimeField64>(
         if !there_are_errors {
             // Print to a file if requested
             if print_to_file {
-                let tmp_dir = Path::new("tmp");
-                if !tmp_dir.exists() {
-                    match fs::create_dir_all(tmp_dir) {
-                        Ok(_) => tracing::info!("Debug   : Created directory: {:?}", tmp_dir),
-                        Err(e) => {
-                            eprintln!("Failed to create directory {tmp_dir:?}: {e}");
-                            std::process::exit(1);
-                        }
-                    }
+                if let Some(dir) = file_path.parent().filter(|d| !d.as_os_str().is_empty()) {
+                    fs::create_dir_all(dir)?;
                 }
-
-                file_path = tmp_dir.join("debug.log");
-
-                match File::create(&file_path) {
-                    Ok(file) => {
-                        output = Box::new(file);
-                    }
-                    Err(e) => {
-                        eprintln!("Failed to create log file at {file_path:?}: {e}");
-                        std::process::exit(1);
-                    }
-                }
+                output = Box::new(File::create(&file_path)?);
             }
 
             let file_msg =
@@ -339,14 +322,15 @@ pub fn print_debug_info<F: PrimeField64>(
                 .expect("Write error");
         }
 
+        let mut report_values = Vec::with_capacity(len_overassumed + len_overproven);
         for (i, (val, data)) in overassumed_values.iter().enumerate() {
             if i == max_values_to_print {
                 writeln!(output, "\t      ...").expect("Write error");
-                break;
             }
+            let out: &mut dyn Write = if i < max_values_to_print { &mut output } else { &mut io::sink() };
             let shared_data = &data.shared_data;
             let bus_data = bus_info.as_ref().and_then(|info| info.get(val));
-            print_diffs(pctx, sctx, max_values_to_print, shared_data, bus_data, false, *val, &mut output)?;
+            report_values.push(print_diffs(pctx, sctx, max_values_to_print, shared_data, bus_data, false, *val, out)?);
         }
 
         if len_overassumed > 0 {
@@ -361,17 +345,17 @@ pub fn print_debug_info<F: PrimeField64>(
         for (i, (val, data)) in overproven_values.iter().enumerate() {
             if i == max_values_to_print {
                 writeln!(output, "\t      ...").expect("Write error");
-                break;
             }
-
+            let out: &mut dyn Write = if i < max_values_to_print { &mut output } else { &mut io::sink() };
             let shared_data = &data.shared_data;
             let bus_data = bus_info.as_ref().and_then(|info| info.get(val));
-            print_diffs(pctx, sctx, max_values_to_print, shared_data, bus_data, true, *val, &mut output)?;
+            report_values.push(print_diffs(pctx, sctx, max_values_to_print, shared_data, bus_data, true, *val, out)?);
         }
 
         if len_overproven > 0 {
             writeln!(output).expect("Write error");
         }
+        pctx.debug_report.write().unwrap().buses.push(BusReport { opid, complete: true, values: report_values });
     }
 
     /// Parses decimal value string and formats as hexadecimal and binary
@@ -427,8 +411,9 @@ pub fn print_debug_info<F: PrimeField64>(
         proves: bool,
         hash: u64,
         output: &mut dyn Write,
-    ) -> ProofmanResult<()> {
+    ) -> ProofmanResult<BusValueReport> {
         let val = &shared_data.vals;
+        let mut origins = Vec::new();
         let num_assumes = shared_data.num_assumes;
         let num_proves = shared_data.num_proves;
 
@@ -482,7 +467,19 @@ pub fn print_debug_info<F: PrimeField64>(
 
                 writeln!(output, "\t          PIOP: {}", name_piop).expect("Write error");
                 writeln!(output, "\t          Expression: {:?}", name_exprs).expect("Write error");
-                writeln!(output, "\t          Num: {times}").expect("Write error");
+                writeln!(output, "\t          Num: 1").expect("Write error");
+                origins.push(BusValueOrigin {
+                    airgroup_id: airgroup_id as usize,
+                    airgroup_name: airgroup_name.to_string(),
+                    air_id: None,
+                    air_name: None,
+                    instance_id: None,
+                    hint_id: hint_id as usize,
+                    piop_name: name_piop,
+                    expression_names: name_exprs,
+                    is_prod,
+                    rows: Vec::new(),
+                });
             }
 
             // Print local data
@@ -570,6 +567,18 @@ pub fn print_debug_info<F: PrimeField64>(
                         if truncated { ",..." } else { "" }
                     )
                     .expect("Write error");
+                    origins.push(BusValueOrigin {
+                        airgroup_id,
+                        airgroup_name: airgroup_name.to_string(),
+                        air_id: Some(air_id),
+                        air_name: Some(air_name.to_string()),
+                        instance_id: Some(instance_id),
+                        hint_id,
+                        piop_name,
+                        expression_names: expr_name,
+                        is_prod,
+                        rows,
+                    });
                 }
             }
         }
@@ -583,7 +592,16 @@ pub fn print_debug_info<F: PrimeField64>(
         .expect("Write error");
         writeln!(output, "\t    ==================================================\n").expect("Write error");
 
-        Ok(())
+        // `vals` is the decimal rendering; extension elements are bracketed.
+        let vals = val.split([',', '[', ']']).map(str::trim).filter(|p| !p.is_empty()).map(String::from).collect();
+        Ok(BusValueReport {
+            vals,
+            hash: format!("0x{hash:016x}"),
+            net: num_proves as i64 - num_assumes as i64,
+            num_assumes: Some(num_assumes),
+            num_proves: Some(num_proves),
+            origins,
+        })
     }
 
     timer_stop_and_log_info!(PRINT_DEBUG_INFO);
