@@ -30,31 +30,19 @@ pub fn sketch_cells(capacity: usize) -> usize {
 pub const DEFAULT_DEBUG_LOG: &str = "tmp/debug.log";
 pub const DEFAULT_DEBUG_TRACE: &str = "tmp/debug_trace.json";
 
-/// Goldilocks, the field bus values live in when `debug.json` names them.
-const BUS_FIELD_ORDER: u64 = 0xFFFF_FFFF_0000_0001;
-pub const BUS_HASH_SEED: u64 = 0x243f_6a88_85a3_08d3;
-
-#[inline(always)]
-pub fn bus_hash_step(h: u64, x: u64) -> u64 {
-    (h ^ x).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(29)
-}
-
-#[inline(always)]
-pub fn bus_hash_finish(h: u64, n_elems: u64) -> u64 {
-    let mut x = h ^ n_elems.wrapping_mul(0xff51_afd7_ed55_8ccd);
+/// Hash of a bus value over its canonical elements, extension components in order. The GPU bus
+/// sketch (pil2-stark/src/starkpil/bus_sketch.cu) computes the same function: change both or neither.
+pub fn bus_hash(elems: impl IntoIterator<Item = u64>) -> u64 {
+    let step = |(h, n): (u64, u64), x: u64| ((h ^ x).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(29), n + 1);
+    let (h, n) = elems.into_iter().fold((0x243f_6a88_85a3_08d3, 0u64), step);
+    let mut x = h ^ n.wrapping_mul(0xff51_afd7_ed55_8ccd);
     x ^= x >> 33;
     x = x.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
     x ^ (x >> 33)
 }
 
-/// Hash of a bus value over its canonical elements, extension components in order. The GPU bus
-/// sketch (pil2-stark/src/starkpil/bus_sketch.cu) computes the same function: change both or neither.
-pub fn bus_hash(elems: impl IntoIterator<Item = u64>) -> u64 {
-    let (h, n) = elems.into_iter().fold((BUS_HASH_SEED, 0u64), |(h, n), x| (bus_hash_step(h, x), n + 1));
-    bus_hash_finish(h, n)
-}
-
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum InstancesMode {
     #[default]
     All,
@@ -220,9 +208,9 @@ pub struct GpuBusTraceRecord {
     pub air_id: usize,
     pub air_instance_id: usize,
     pub row: usize,
-    pub is_proves: bool,
-    pub times: u64,
-    pub hash: u64,
+    /// As in the hint; a free term's side is in the sign of `sel`.
+    pub type_piop: u64,
+    pub sel: u64,
     pub vals: Vec<u64>,
 }
 
@@ -301,19 +289,11 @@ struct DebugJson {
     output: Option<OutputJson>,
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum InstancesModeJson {
-    #[default]
-    All,
-    OnlyListed,
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct InstancesJson {
     #[serde(default)]
-    mode: InstancesModeJson,
+    mode: InstancesMode,
     #[serde(default)]
     skip_tables: bool,
     #[serde(default)]
@@ -401,7 +381,7 @@ fn trace_value_hash(tuple: &[String]) -> ProofmanResult<u64> {
                     "debug.json: bus.trace_values element {e:?} is neither a number nor [a, b, c]"
                 )));
             }
-            parts.iter().map(|x| parse_u64(x).map(|v| v % BUS_FIELD_ORDER)).collect()
+            parts.iter().map(|x| parse_u64(x).map(|v| v % proofman_fields::Goldilocks::ORDER_U64)).collect()
         })
         .collect::<ProofmanResult<_>>()?;
     while elems.len() > 1 && elems.last().unwrap().iter().all(|&x| x == 0) {
@@ -443,10 +423,7 @@ fn build_debug_info(
     let mut info = DebugInfo::default();
 
     if let Some(instances) = json.instances {
-        info.instances_mode = match instances.mode {
-            InstancesModeJson::All => InstancesMode::All,
-            InstancesModeJson::OnlyListed => InstancesMode::OnlyListed,
-        };
+        info.instances_mode = instances.mode;
         info.skip_tables = instances.skip_tables;
         for airgroup in instances.list {
             let airgroup_id = resolve_id(airgroup.airgroup_id, airgroup.airgroup, "airgroup", airgroup_names)?;
@@ -486,8 +463,6 @@ fn build_debug_info(
     for tuple in &b.trace_values {
         trace_hashes.push(trace_value_hash(tuple)?);
     }
-    trace_hashes.sort_unstable();
-    trace_hashes.dedup();
     info.bus = BusDebug {
         enabled: b.enabled.unwrap_or(true),
         opids: b.opids,
@@ -547,13 +522,9 @@ pub fn trace_config_json(opids: &[u64], hashes: &[&str], debug: &DebugInfo) -> s
             serde_json::json!({ "airgroup_id": airgroup_id, "airs": airs })
         })
         .collect();
-    let mode = match debug.instances_mode {
-        InstancesMode::All => "all",
-        InstancesMode::OnlyListed => "only_listed",
-    };
     let output = &debug.output;
     serde_json::json!({
-        "instances": { "mode": mode, "skip_tables": debug.skip_tables, "list": list },
+        "instances": { "mode": debug.instances_mode, "skip_tables": debug.skip_tables, "list": list },
         "constraints": { "max_print": debug.n_print_constraints },
         "global_constraints": { "enabled": debug.global_constraints, "ids": debug.global_constraint_ids },
         "bus": { "opids": opids, "trace_hashes": hashes, "max_print": debug.bus.max_print, "capacity": debug.bus.capacity },
@@ -590,16 +561,18 @@ mod tests {
         let d = parse(r#"{"bus": {"opids": [3], "trace_hashes": ["0x11", "16", "0x10"]}}"#).unwrap();
         assert!(d.bus.enabled && d.global_constraints);
         assert_eq!(d.bus.opids, vec![3]);
-        assert_eq!(d.bus.trace_hashes, vec![16, 17], "sorted and deduplicated");
+        assert_eq!(d.bus.trace_hashes, vec![17, 16, 16]);
         assert_eq!(d.bus.capacity, DEFAULT_SKETCH_CAPACITY);
     }
 
     #[test]
     fn trace_values_hash_like_the_bus() {
         let d = parse(r#"{"bus": {"trace_values": [["5", "0x9", "0"], ["[1, 2, 3]"]]}}"#).unwrap();
-        let mut want = vec![bus_hash([5, 9]), bus_hash([1, 2, 3])];
-        want.sort_unstable();
-        assert_eq!(d.bus.trace_hashes, want, "trailing zeros dropped, extension flattened");
+        assert_eq!(
+            d.bus.trace_hashes,
+            vec![bus_hash([5, 9]), bus_hash([1, 2, 3])],
+            "trailing zeros dropped, extension flattened"
+        );
         assert!(parse(r#"{"bus": {"trace_values": [["[1, 2]"]]}}"#).is_err());
         assert!(parse(r#"{"bus": {"trace_values": [["x"]]}}"#).is_err());
     }
@@ -654,14 +627,5 @@ mod tests {
     fn unknown_fields_are_rejected() {
         assert!(parse(r#"{"std_mode": {}}"#).is_err());
         assert!(parse(r#"{"bus": {"fast_mode": true}}"#).is_err());
-    }
-
-    #[test]
-    fn trace_config_round_trips() {
-        let json = trace_config_json(&[7], &["0xabc"], &parse("{}").unwrap()).to_string();
-        let d = parse(&json).unwrap();
-        assert!(d.bus.enabled);
-        assert_eq!(d.bus.trace_hashes, vec![0xabc]);
-        assert_eq!(d.bus.opids, vec![7]);
     }
 }

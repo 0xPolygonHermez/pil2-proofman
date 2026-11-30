@@ -12,13 +12,12 @@ use colored::Colorize;
 use proofman_fields::PrimeField64;
 use proofman_common::{BusReport, BusValueOrigin, BusValueReport, DebugInfo, ProofCtx, ProofmanResult};
 use proofman_hints::{
-    get_hint_ids_by_name, format_hint_field_output_vec, HintFieldOutput, HintFieldValue, HintFieldValuesVec,
-    HintFieldOptions,
+    get_hint_ids_by_name, format_hint_field_output_vec, HintFieldValue, HintFieldValuesVec, HintFieldOptions,
 };
 use proofman_util::{timer_start_info, timer_stop_and_log_info};
 
 use crate::{
-    get_global_hint_field_constant_a_as_string, get_global_hint_field_constant_as_string,
+    BusTerm, get_global_hint_field_constant_a_as_string, get_global_hint_field_constant_as_string,
     get_hint_field_constant_a_as_string, get_hint_field_constant_as_string,
 };
 
@@ -41,7 +40,7 @@ pub struct BusValue {
     shared_data: SharedData, // Data shared across all airgroups, airs, and instances
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct BusValueInfo {
     local_data: LocalBusMap, // Data grouped by: airgroup_id -> air_id -> AirData -> instance_id -> InstanceData
     global_data: Vec<GlobalOrigin>, // one per global hint, each counted
@@ -153,11 +152,7 @@ pub fn reduce_debug_data<F: PrimeField64>(
             });
             value.shared_data.num_proves += proves;
             value.shared_data.num_assumes += assumes;
-            let info = debug_data_info
-                .entry(opid)
-                .or_default()
-                .entry(hash)
-                .or_insert_with(|| BusValueInfo { local_data: FxHashMap::default(), global_data: Vec::new() });
+            let info = debug_data_info.entry(opid).or_default().entry(hash).or_default();
             let n_sites = part[i] as usize;
             i += 1;
             for _ in 0..n_sites {
@@ -178,147 +173,51 @@ pub fn reduce_debug_data<F: PrimeField64>(
     }
 }
 
-/// Handle global debug data updates (shared across all instances)
-#[allow(clippy::too_many_arguments)]
-pub fn update_global_debug_data<F: PrimeField64>(
+/// Where a detail-pass term comes from: a global hint, or a row of an instance.
+pub enum TermOrigin {
+    Global { airgroup_id: usize, hint_id: usize },
+    Row { airgroup_id: usize, air_id: usize, instance_id: usize, hint_id: usize, row: usize },
+}
+
+/// Records one traced term: its counts, and where it was assumed or proven.
+pub fn add_detail_term<F: PrimeField64>(
     debug_data: &mut DebugData,
     debug_data_info: &mut DebugDataInfo,
-    hint_id: usize,
-    opid: u64,
-    norm_vals: &[HintFieldOutput<F>],
-    hash: u64,
-    airgroup_id: usize,
-    is_proves: bool,
-    times: u64,
+    t: &BusTerm<F>,
+    origin: TermOrigin,
     is_prod: bool,
-) -> ProofmanResult<()> {
-    let bus_opid = debug_data.entry(opid).or_default();
-    let bus_val = bus_opid.entry(hash).or_insert_with(|| BusValue {
+) {
+    let value = debug_data.entry(t.opid).or_default().entry(t.hash).or_insert_with(|| BusValue {
         shared_data: SharedData {
-            vals: format_hint_field_output_vec(norm_vals).to_string(),
+            vals: format_hint_field_output_vec(&t.vals).to_string(),
             num_proves: 0,
             num_assumes: 0,
         },
     });
-
-    let bus_info_opid = debug_data_info.entry(opid).or_default();
-    let bus_info_val = bus_info_opid
-        .entry(hash)
-        .or_insert_with(|| BusValueInfo { local_data: FxHashMap::default(), global_data: Vec::new() });
-
-    // Every global hint is a separate bus term, even with the same value.
-    bus_info_val.global_data.push(GlobalOrigin { airgroup_id, hint_id, is_prod, is_proves, times });
-
-    if is_proves {
-        bus_val.shared_data.num_proves += times;
+    if t.is_proves {
+        value.shared_data.num_proves += t.times;
     } else {
-        bus_val.shared_data.num_assumes += times;
+        value.shared_data.num_assumes += t.times;
     }
-
-    Ok(())
-}
-
-/// Handle local debug data updates (specific to airgroup/air/instance)
-#[allow(clippy::too_many_arguments)]
-pub fn update_local_debug_data<F: PrimeField64>(
-    debug_data: &mut DebugData,
-    debug_data_info: &mut DebugDataInfo,
-    hint_id: usize,
-    opid: u64,
-    norm_vals: &[HintFieldOutput<F>],
-    hash: u64,
-    airgroup_id: usize,
-    air_id: usize,
-    instance_id: usize,
-    row: usize,
-    is_proves: bool,
-    times: u64,
-    is_prod: bool,
-) -> ProofmanResult<()> {
-    let bus_val = debug_data.entry(opid).or_default().entry(hash).or_insert_with(|| BusValue {
-        shared_data: SharedData {
-            vals: format_hint_field_output_vec(norm_vals).to_string(),
-            num_proves: 0,
-            num_assumes: 0,
-        },
-    });
-
-    if is_proves {
-        bus_val.shared_data.num_proves += times;
-    } else {
-        bus_val.shared_data.num_assumes += times;
-    }
-
-    let key = LocalKey::new(airgroup_id as u8, air_id as u8, instance_id as u16, hint_id as u16, is_prod);
-    let local = debug_data_info
-        .entry(opid)
-        .or_default()
-        .entry(hash)
-        .or_insert_with(|| BusValueInfo { local_data: FxHashMap::default(), global_data: Vec::new() })
-        .local_data
-        .entry(key)
-        .or_default();
-    if is_proves {
-        local.row_proves.push(row);
-    } else {
-        local.row_assumes.push(row);
-    }
-
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn update_debug_data<F: PrimeField64>(
-    debug_data: &mut DebugData,
-    debug_data_info: &mut DebugDataInfo,
-    hint_id: usize,
-    opid: u64,
-    norm_vals: &[HintFieldOutput<F>],
-    hash: u64,
-    airgroup_id: usize,
-    air_id: Option<usize>,
-    instance_id: Option<usize>,
-    row: usize,
-    is_proves: bool,
-    times: u64,
-    is_global: bool,
-    is_prod: bool,
-    debug_hashes: &[u64],
-) -> ProofmanResult<()> {
-    // Sorted when the config is read.
-    if debug_hashes.binary_search(&hash).is_err() {
-        return Ok(());
-    }
-
-    if is_global {
-        update_global_debug_data(
-            debug_data,
-            debug_data_info,
-            hint_id,
-            opid,
-            norm_vals,
-            hash,
+    let info = debug_data_info.entry(t.opid).or_default().entry(t.hash).or_default();
+    match origin {
+        // Every global hint is a separate bus term, even with the same value.
+        TermOrigin::Global { airgroup_id, hint_id } => info.global_data.push(GlobalOrigin {
             airgroup_id,
-            is_proves,
-            times,
-            is_prod,
-        )
-    } else {
-        update_local_debug_data(
-            debug_data,
-            debug_data_info,
             hint_id,
-            opid,
-            norm_vals,
-            hash,
-            airgroup_id,
-            air_id.unwrap(),
-            instance_id.unwrap(),
-            row,
-            is_proves,
-            times,
             is_prod,
-        )
+            is_proves: t.is_proves,
+            times: t.times,
+        }),
+        TermOrigin::Row { airgroup_id, air_id, instance_id, hint_id, row } => {
+            let key = LocalKey::new(airgroup_id as u8, air_id as u8, instance_id as u16, hint_id as u16, is_prod);
+            let site = info.local_data.entry(key).or_default();
+            if t.is_proves {
+                site.row_proves.push(row)
+            } else {
+                site.row_assumes.push(row)
+            }
+        }
     }
 }
 
@@ -404,45 +303,22 @@ fn write_debug_info<F: PrimeField64>(
             .filter(|(_, v)| v.shared_data.num_proves != v.shared_data.num_assumes)
             .partition(|(_, v)| v.shared_data.num_proves < v.shared_data.num_assumes);
 
-        let len_overassumed = overassumed_values.len();
-        let len_overproven = overproven_values.len();
-
-        if len_overassumed > 0 {
-            writeln!(output, "\t  ⁃ There are {len_overassumed} unmatching values thrown as 'assume':")
-                .expect("Write error");
-        }
-
-        let mut report_values = Vec::with_capacity(len_overassumed + len_overproven);
-        for (i, (val, data)) in overassumed_values.iter().enumerate() {
-            if i == max_values_to_print {
-                writeln!(output, "\t      ...").expect("Write error");
+        let mut report_values = Vec::with_capacity(overassumed_values.len() + overproven_values.len());
+        for (label, group, proves) in [("assume", &overassumed_values, false), ("prove", &overproven_values, true)] {
+            if group.is_empty() {
+                continue;
             }
-            let out: &mut dyn Write = if i < max_values_to_print { &mut output } else { &mut io::sink() };
-            let shared_data = &data.shared_data;
-            let bus_data = bus_info.as_ref().and_then(|info| info.get(val));
-            report_values.push(print_diffs(pctx, sctx, max_values_to_print, shared_data, bus_data, false, *val, out)?);
-        }
-
-        if len_overassumed > 0 {
-            writeln!(output).expect("Write error");
-        }
-
-        if len_overproven > 0 {
-            writeln!(output, "\t  ⁃ There are {len_overproven} unmatching values thrown as 'prove':")
+            writeln!(output, "\t  ⁃ There are {} unmatching values thrown as '{label}':", group.len())
                 .expect("Write error");
-        }
-
-        for (i, (val, data)) in overproven_values.iter().enumerate() {
-            if i == max_values_to_print {
-                writeln!(output, "\t      ...").expect("Write error");
+            for (i, (val, data)) in group.iter().enumerate() {
+                if i == max_values_to_print {
+                    writeln!(output, "\t      ...").expect("Write error");
+                }
+                let out: &mut dyn Write = if i < max_values_to_print { &mut output } else { &mut io::sink() };
+                let bus_data = bus_info.as_ref().and_then(|info| info.get(val));
+                let shared = &data.shared_data;
+                report_values.push(print_diffs(pctx, sctx, max_values_to_print, shared, bus_data, proves, *val, out)?);
             }
-            let out: &mut dyn Write = if i < max_values_to_print { &mut output } else { &mut io::sink() };
-            let shared_data = &data.shared_data;
-            let bus_data = bus_info.as_ref().and_then(|info| info.get(val));
-            report_values.push(print_diffs(pctx, sctx, max_values_to_print, shared_data, bus_data, true, *val, out)?);
-        }
-
-        if len_overproven > 0 {
             writeln!(output).expect("Write error");
         }
         pctx.debug_report.write().unwrap().buses.push(BusReport {
