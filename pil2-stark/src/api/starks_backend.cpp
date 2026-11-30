@@ -37,7 +37,8 @@ void unregister_host_memory_gpu(void *ptr);
 void wait_trace_h2d_done_gpu(void *d_buffers, uint64_t stream_id, uint64_t instance_id);
 uint64_t bus_sketch_init_gpu(void *d_buffers, uint64_t *opids, uint64_t *widths, uint64_t nSlots, uint64_t capacity, uint64_t levels, uint64_t sampledCapacity, uint64_t *traceHashes, uint64_t nTrace, uint64_t recCap);
 uint64_t bus_sketch_instance_gpu(void *pSetupCtx, uint64_t airgroupId, uint64_t airId, uint64_t instanceId, void *d_buffers, uint64_t streamId, char *err, uint64_t errLen);
-uint64_t bus_sketch_collect_gpu(void *d_buffers, uint64_t *out, uint64_t outLen);
+uint64_t bus_sketch_collect_gpu(void *d_buffers, uint64_t *out, uint64_t outLen, uint64_t *tooWide);
+void bus_sketch_free_gpu(void *d_buffers);
 uint64_t bus_trace_collect_gpu(void *d_buffers, uint64_t *recs, uint64_t recWords, uint64_t *vals, uint64_t valWords, uint64_t tuple, uint64_t *kept);
 void init_gpu_setup_gpu(uint64_t arity);
 void tile_const_pols_gpu(void *pStarkInfo, void *pConstPols, char *constFile, void *pConstTree, char *constTreeFile, void *unified_buffer_gpu);
@@ -145,6 +146,7 @@ StarksBackend cpu_backend = []() {
     backend.bus_sketch_init = nullptr;                // CPU: the std evaluates the bus on the host
     backend.bus_sketch_instance = nullptr;
     backend.bus_sketch_collect = nullptr;
+    backend.bus_sketch_free = nullptr;
     backend.bus_trace_collect = nullptr;
     backend.gen_device_buffers = gen_device_buffers_cpu;
     backend.use_packed_trace = use_packed_trace_cpu;
@@ -231,6 +233,7 @@ StarksBackend gpu_backend = []() {
     backend.bus_sketch_init = bus_sketch_init_gpu;
     backend.bus_sketch_instance = bus_sketch_instance_gpu;
     backend.bus_sketch_collect = bus_sketch_collect_gpu;
+    backend.bus_sketch_free = bus_sketch_free_gpu;
     backend.bus_trace_collect = bus_trace_collect_gpu;
     backend.gen_device_buffers = gen_device_buffers_gpu;
     backend.use_packed_trace = use_packed_trace_gpu;
@@ -483,9 +486,14 @@ uint64_t bus_trace_collect(void *d_buffers, uint64_t *recs, uint64_t recWords, u
     return backend->bus_trace_collect ? backend->bus_trace_collect(d_buffers, recs, recWords, vals, valWords, tuple, kept) : 0;
 }
 
-uint64_t bus_sketch_collect(void *d_buffers, uint64_t *out, uint64_t outLen) {
+uint64_t bus_sketch_collect(void *d_buffers, uint64_t *out, uint64_t outLen, uint64_t *tooWide) {
     auto backend = active_backend.load(std::memory_order_acquire);
-    return backend->bus_sketch_collect ? backend->bus_sketch_collect(d_buffers, out, outLen) : 0;
+    return backend->bus_sketch_collect ? backend->bus_sketch_collect(d_buffers, out, outLen, tooWide) : 0;
+}
+
+void bus_sketch_free(void *d_buffers) {
+    auto backend = active_backend.load(std::memory_order_acquire);
+    if (backend->bus_sketch_free) backend->bus_sketch_free(d_buffers);
 }
 
 void free_device_buffers(void *d_buffers) {

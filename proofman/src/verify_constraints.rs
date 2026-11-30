@@ -13,6 +13,32 @@ use colored::*;
 
 use crate::StreamReservation;
 
+/// The constraint ids a debug.json names, checked before the run rather than indexed at its end.
+pub fn check_debug_constraint_ids<F: PrimeField64>(sctx: &SetupCtx<F>, debug_info: &DebugInfo) -> ProofmanResult<()> {
+    if debug_info.global_constraints {
+        let n = get_n_global_constraints_c(sctx.get_global_bin()) as usize;
+        if let Some(id) = debug_info.global_constraint_ids.iter().find(|&&id| id >= n) {
+            return Err(ProofmanError::InvalidConfiguration(format!(
+                "debug.json: global constraint {id} does not exist ({n} global constraints)"
+            )));
+        }
+    }
+    for (&airgroup_id, airs) in &debug_info.debug_instances {
+        for (&air_id, instances) in airs {
+            let setup = sctx.get_setup(airgroup_id, air_id)?;
+            let n = get_n_constraints_c((&setup.p_setup).into()) as usize;
+            for (instance_id, info) in instances {
+                if let Some(id) = info.constraints.iter().find(|&&id| id >= n) {
+                    return Err(ProofmanError::InvalidConfiguration(format!(
+                        "debug.json: constraint {id} does not exist in airgroup {airgroup_id} air {air_id} instance {instance_id} ({n} constraints)"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn verify_constraints<F: PrimeField64>(
     pctx: &ProofCtx<F>,
     sctx: &SetupCtx<F>,

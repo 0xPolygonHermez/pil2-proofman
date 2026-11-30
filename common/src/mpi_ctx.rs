@@ -355,23 +355,35 @@ impl MpiCtx {
                 return vec![data];
             }
             let root = self.world.process_at_rank(0);
-            let len = data.len() as u64;
+            let n_ranks = self.n_processes as usize;
+            let mut lens = vec![0u64; n_ranks];
+            self.world.all_gather_into(&(data.len() as u64), &mut lens[..]);
+            // MPI counts are i32: send in rounds whose total stays below i32::MAX.
+            let chunk = (i32::MAX as usize / n_ranks).max(1);
+            let rounds = lens.iter().map(|&n| (n as usize).div_ceil(chunk)).max().unwrap_or(0);
+            let mut parts: Vec<Vec<u64>> = lens.iter().map(|&n| Vec::with_capacity(n as usize)).collect();
+            for r in 0..rounds {
+                let slice = |n: usize| (r * chunk).min(n)..((r + 1) * chunk).min(n);
+                let mine = &data[slice(data.len())];
+                if self.rank != 0 {
+                    root.gather_varcount_into(mine);
+                    continue;
+                }
+                let counts: Vec<i32> = lens.iter().map(|&n| slice(n as usize).len() as i32).collect();
+                let mut displs = vec![0i32; n_ranks];
+                for i in 1..n_ranks {
+                    displs[i] = displs[i - 1] + counts[i - 1];
+                }
+                let mut all = vec![0u64; counts.iter().map(|&c| c as usize).sum()];
+                root.gather_varcount_into_root(mine, &mut PartitionMut::new(&mut all[..], &counts[..], &displs[..]));
+                for ((p, &n), &d) in parts.iter_mut().zip(&counts).zip(&displs) {
+                    p.extend_from_slice(&all[d as usize..(d + n) as usize]);
+                }
+            }
             if self.rank != 0 {
-                root.gather_into(&len);
-                root.gather_varcount_into(&data[..]);
                 return Vec::new();
             }
-            let mut lens = vec![0u64; self.n_processes as usize];
-            root.gather_into_root(&len, &mut lens[..]);
-            let counts: Vec<i32> = lens.iter().map(|&n| n as i32).collect();
-            let mut displs = vec![0i32; counts.len()];
-            for i in 1..displs.len() {
-                displs[i] = displs[i - 1] + counts[i - 1];
-            }
-            let mut all = vec![0u64; lens.iter().sum::<u64>() as usize];
-            let mut part = PartitionMut::new(&mut all[..], &counts[..], &displs[..]);
-            root.gather_varcount_into_root(&data[..], &mut part);
-            counts.iter().zip(&displs).map(|(&n, &d)| all[d as usize..(d + n) as usize].to_vec()).collect()
+            parts
         }
         #[cfg(not(feature = "mpi"))]
         {

@@ -12,8 +12,9 @@ use proofman_common::{
 use colored::Colorize;
 use proofman_hints::{aggregate_airgroupvals, expand_airgroup_values, get_hint_ids_by_name, HintFieldOptions};
 use proofman_starks_lib_c::{
-    bus_sketch_collect_c, bus_sketch_init_c, bus_sketch_instance_c, bus_trace_collect_c, mul_alloc_c, mul_fold_c,
-    mul_migrated_tables_c, mul_register_range_tables_c, mul_register_table_map_c, mul_reset_c, register_mul_vt_c,
+    bus_sketch_collect_c, bus_sketch_free_c, bus_sketch_init_c, bus_sketch_instance_c, bus_trace_collect_c,
+    mul_alloc_c, mul_fold_c, mul_migrated_tables_c, mul_register_range_tables_c, mul_register_table_map_c, mul_reset_c,
+    register_mul_vt_c,
 };
 use pil2_std_lib::{
     collect_prover_owned_ranges, collect_virtual_table_layouts, fit_virtual_table_maps, get_hint_field_constant_a_as,
@@ -183,6 +184,7 @@ use crate::{
 };
 use crate::{total_recursive_proofs, InstanceRoots};
 use crate::check_const_pols_gpu;
+use crate::check_debug_constraint_ids;
 use crate::check_const_tree;
 use crate::check_tree_paths;
 use crate::Counter;
@@ -668,6 +670,16 @@ fn plan_late_region(options: &ProofmanOptions, n_gpus: u64, n_processes: usize) 
 
 /// Occurrences the GPU detail pass keeps per GPU (32 bytes each).
 const GPU_BUS_TRACE_RECORDS: u64 = 1 << 20;
+
+/// Ends a verify run's device bus debug on every exit, including an early `?`.
+struct BusDebugGuard<'a, F: PrimeField64>(&'a ProofCtx<F>);
+
+impl<F: PrimeField64> Drop for BusDebugGuard<'_, F> {
+    fn drop(&mut self) {
+        self.0.bus_debug_on_device.store(false, Ordering::Relaxed);
+        bus_sketch_free_c(self.0.get_device_buffers_ptr());
+    }
+}
 
 pub struct ProofMan<F: PrimeField64> {
     pctx: Arc<ProofCtx<F>>,
@@ -1919,9 +1931,15 @@ where
         }
         let capacity = debug_info.bus.capacity;
         let mut cells = vec![0u64; slots.iter().map(|s| sketch_cells(capacity) * s.2).sum()];
-        let skipped = bus_sketch_collect_c(self.pctx.get_device_buffers_ptr(), &mut cells);
-        if skipped > 0 && debug_info.bus.opids.is_empty() {
-            tracing::error!("bus debug: {skipped} rows named a bus no debug hint declares, or a longer tuple");
+        let (untracked, too_wide) = bus_sketch_collect_c(self.pctx.get_device_buffers_ptr(), &mut cells);
+        // With `bus.opids` set, rows of other buses are expected to be untracked.
+        if untracked > 0 && debug_info.bus.opids.is_empty() {
+            tracing::error!("bus debug: {untracked} rows named a bus no debug hint declares; they are not checked");
+        }
+        if too_wide > 0 {
+            tracing::error!(
+                "bus debug: {too_wide} rows have a longer tuple than their bus declares; they are not checked"
+            );
         }
         let mut rest = cells.as_slice();
         let mut out = Vec::with_capacity(slots.len());
@@ -2038,11 +2056,13 @@ where
 
         self.set_partition(1, vec![0], 0)?;
 
+        check_debug_constraint_ids(&self.sctx, debug_info)?;
         self.pctx.set_debug_info(debug_info);
         self.cancellation_info.write_recover().reset();
         self.reset_unguarded()?;
         self.pctx.dctx_reset();
         let gpu_bus_slots = self.init_gpu_bus_sketch(debug_info)?;
+        let _bus_guard = BusDebugGuard(&self.pctx);
         self.reset_debug_output(debug_info);
 
         let _ = self.exec()?;

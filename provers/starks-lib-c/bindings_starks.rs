@@ -88,7 +88,9 @@ extern "C" {
         err: *mut ::std::os::raw::c_char,
         err_len: u64,
     ) -> u64;
-    pub fn bus_sketch_collect(d_buffers: *mut ::std::os::raw::c_void, out: *mut u64, out_len: u64) -> u64;
+    pub fn bus_sketch_collect(d_buffers: *mut ::std::os::raw::c_void, out: *mut u64, out_len: u64, too_wide: *mut u64)
+        -> u64;
+    pub fn bus_sketch_free(d_buffers: *mut ::std::os::raw::c_void);
     pub fn bus_trace_collect(
         d_buffers: *mut ::std::os::raw::c_void,
         recs: *mut u64,
