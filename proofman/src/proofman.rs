@@ -1658,6 +1658,15 @@ where
         self._get_debug_info(debug_info)
     }
 
+    /// Returns a debugged instance's witness buffer to the pool, which can hold a single one (CPU).
+    fn release_instance_witness(&self, instance_id: usize) -> ProofmanResult<()> {
+        let (is_shared, buf) = self.pctx.free_instance(instance_id);
+        if is_shared {
+            self.memory_handler.release_buffer(buf)?;
+        }
+        Ok(())
+    }
+
     fn _get_debug_info(&self, debug_info: &DebugInfo) -> ProofmanResult<()> {
         let _computing = self.acquire_computing("_get_debug_info");
 
@@ -1718,6 +1727,7 @@ where
             )?;
             self.calculate_instance_witness(instance_id)?;
             self.wcm.debug(&[instance_id], debug_info)?;
+            self.release_instance_witness(instance_id)?;
         }
 
         let my_instances_tables = self.pctx.dctx_get_my_tables();
@@ -1752,6 +1762,7 @@ where
             )?;
             self.calculate_instance_witness(*instance_id)?;
             self.wcm.debug(&[*instance_id], debug_info)?;
+            self.release_instance_witness(*instance_id)?;
         }
 
         self.wcm.end(debug_info)?;
