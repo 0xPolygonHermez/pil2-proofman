@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::sync::RwLock;
 
 use rayon::prelude::*;
@@ -80,7 +79,6 @@ pub fn extract_global_hint_fields<F: PrimeField64>(
     if debug_data_hints.is_empty() {
         return Ok(());
     }
-    let mut seen: HashSet<(u64, u64)> = HashSet::new();
     let num_global_hints =
         get_global_hint_field_constant_as::<usize, F>(sctx, debug_data_hints[0], "num_global_hints")?;
     for i in 0..num_global_hints {
@@ -105,10 +103,9 @@ pub fn extract_global_hint_fields<F: PrimeField64>(
         let expr = expressions.get(0);
         let norm_vals = normalize_vals(&expr);
         let hash = hash_vals(norm_vals);
+        // Every hint is its own bus term: two with the same value both count.
         if sketch_mode {
-            if seen.insert((opid, hash)) {
-                update_debug_data_fast(debug_data_fast, opid, norm_vals, hash, is_proves, times);
-            }
+            update_debug_data_fast(debug_data_fast, opid, norm_vals, hash, is_proves, times);
         } else {
             update_debug_data(
                 debug_data,

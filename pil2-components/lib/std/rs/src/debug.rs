@@ -157,7 +157,7 @@ pub fn reduce_debug_data<F: PrimeField64>(
                 .entry(opid)
                 .or_default()
                 .entry(hash)
-                .or_insert_with(|| BusValueInfo { local_data: FxHashMap::default(), global_data: None });
+                .or_insert_with(|| BusValueInfo { local_data: FxHashMap::default(), global_data: Vec::new() });
             let n_sites = part[i] as usize;
             i += 1;
             for _ in 0..n_sites {
@@ -254,7 +254,7 @@ pub fn update_local_debug_data<F: PrimeField64>(
         .entry(opid)
         .or_default()
         .entry(hash)
-        .or_insert_with(|| BusValueInfo { local_data: FxHashMap::default(), global_data: None })
+        .or_insert_with(|| BusValueInfo { local_data: FxHashMap::default(), global_data: Vec::new() })
         .local_data
         .entry(key)
         .or_default();
@@ -562,14 +562,14 @@ fn write_debug_info<F: PrimeField64>(
 
                 writeln!(output, "\t          PIOP: {}", name_piop).expect("Write error");
                 writeln!(output, "\t          Expression: {:?}", name_exprs).expect("Write error");
-                writeln!(output, "\t          Num: 1").expect("Write error");
+                writeln!(output, "\t          Num: {times}").expect("Write error");
                 origins.push(BusValueOrigin {
-                    airgroup_id: airgroup_id as usize,
+                    airgroup_id,
                     airgroup_name: airgroup_name.to_string(),
                     air_id: None,
                     air_name: None,
                     instance_id: None,
-                    hint_id: hint_id as usize,
+                    hint_id,
                     piop_name: name_piop,
                     expression_names: name_exprs,
                     is_prod,
