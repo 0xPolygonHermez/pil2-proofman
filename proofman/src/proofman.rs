@@ -3,19 +3,21 @@ use libloading::{Library, Symbol};
 use proofman_fields::{new_transcript, ExtensionField, GoldilocksQuinticExtension, PrimeField64};
 use proofman_common::{
     calculate_fixed_tree, configured_num_threads, initialize_logger, load_const_pols, skip_prover_instance,
-    CustomCommitValidation, CurveType, GlobalInfoAir, PolMap, RowInfo, DebugInfo, DebugReport, trace_config_json,
-    MemoryHandler, MemoryHandlerRecursive, MpiCtx, ProofmanOptions, Proof, ProofCtx, ProofOptions, ProofType, RankInfo,
-    SetupCtx, SetupsVadcop, VerboseMode, WitnessPriority, MAX_INSTANCES, PackedInfo, WITNESS_NOT_STAGED,
-    WITNESS_STAGED, WITNESS_STAGED_RELEASED, WITNESS_STAGED_KIND, witness_staged_on, witness_staged_gpu,
+    CustomCommitValidation, CurveType, GlobalInfoAir, PolMap, RowInfo, DebugInfo, DebugReport, GpuBusSketch,
+    GpuBusTraceRecord, trace_config_json, MemoryHandler, MemoryHandlerRecursive, MpiCtx, ProofmanOptions, Proof,
+    ProofCtx, ProofOptions, ProofType, RankInfo, SetupCtx, SetupsVadcop, VerboseMode, WitnessPriority, MAX_INSTANCES,
+    PackedInfo, WITNESS_NOT_STAGED, WITNESS_STAGED, WITNESS_STAGED_RELEASED, WITNESS_STAGED_KIND, witness_staged_on,
+    witness_staged_gpu,
 };
 use colored::Colorize;
-use proofman_hints::{aggregate_airgroupvals, expand_airgroup_values};
+use proofman_hints::{aggregate_airgroupvals, expand_airgroup_values, get_hint_ids_by_name, HintFieldOptions};
 use proofman_starks_lib_c::{
-    mul_alloc_c, mul_fold_c, mul_migrated_tables_c, mul_register_range_tables_c, mul_register_table_map_c, mul_reset_c,
-    register_mul_vt_c,
+    bus_sketch_collect_c, bus_sketch_init_c, bus_sketch_instance_c, bus_trace_collect_c, mul_alloc_c, mul_fold_c,
+    mul_migrated_tables_c, mul_register_range_tables_c, mul_register_table_map_c, mul_reset_c, register_mul_vt_c,
 };
 use pil2_std_lib::{
-    collect_prover_owned_ranges, collect_virtual_table_layouts, fit_virtual_table_maps, global_sum_assumed_tables,
+    collect_prover_owned_ranges, collect_virtual_table_layouts, fit_virtual_table_maps, get_hint_field_constant_a_as,
+    get_hint_field_constant_as, global_sum_assumed_tables,
 };
 use proofman_starks_lib_c::{
     configure_prefetch_zone_c, stage_witness_c, release_staged_witness_c, gpu_witness_count_c, harvest_pipeline_c,
@@ -27,7 +29,7 @@ use proofman_starks_lib_c::{
     free_device_buffers_c, use_packed_trace_c, register_instruction_table_c,
 };
 use crossbeam_channel::{bounded, unbounded, Sender, Receiver};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as FmtWrite;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
 use std::sync::atomic::Ordering;
@@ -664,6 +666,9 @@ fn plan_late_region(options: &ProofmanOptions, n_gpus: u64, n_processes: usize) 
     }
     late_region_bytes_c(n_gpus > 1 && n_processes == 1)
 }
+
+/// Occurrences the GPU detail pass keeps per GPU (32 bytes each).
+const GPU_BUS_TRACE_RECORDS: u64 = 1 << 20;
 
 pub struct ProofMan<F: PrimeField64> {
     pctx: Arc<ProofCtx<F>>,
@@ -1764,7 +1769,7 @@ where
         }
 
         self.wcm.end(debug_info)?;
-        self.write_debug_report(debug_info)?;
+        self.write_debug_report(debug_info);
 
         Ok(())
     }
@@ -1816,13 +1821,164 @@ where
         self._verify_proof_constraints(debug_info)
     }
 
+    /// Every tracked opid of the bus debug hints, with whether it is a product bus and its cell
+    /// width (3 + its longest tuple), as the device sketch lays them out.
+    fn gpu_bus_slots(&self, debug_info: &DebugInfo) -> ProofmanResult<Vec<(u64, bool, usize)>> {
+        let mut slots: BTreeMap<u64, (bool, usize)> = BTreeMap::new();
+        for (airgroup_id, airs) in self.pctx.global_info.airs.iter().enumerate() {
+            for air_id in 0..airs.len() {
+                let setup = self.sctx.get_setup(airgroup_id, air_id)?;
+                for (name, is_prod) in [("gsum_debug_data", false), ("gprod_debug_data", true)] {
+                    for hint in get_hint_ids_by_name(setup.p_setup.p_expressions_bin, name) {
+                        let (pctx, hint, opts) = (&self.pctx, hint as usize, HintFieldOptions::default());
+                        let len: usize = get_hint_field_constant_as(
+                            pctx,
+                            setup,
+                            airgroup_id,
+                            air_id,
+                            hint,
+                            "len_expressions",
+                            opts.clone(),
+                        )?;
+                        let opids: Vec<u64> =
+                            get_hint_field_constant_a_as(pctx, setup, airgroup_id, air_id, hint, "opids", opts)?;
+                        for opid in opids {
+                            if debug_info.bus.tracks(opid) {
+                                let slot = slots.entry(opid).or_insert((is_prod, 0));
+                                slot.1 = slot.1.max(3 + len);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(slots.into_iter().map(|(opid, (is_prod, width))| (opid, is_prod, width)).collect())
+    }
+
+    /// With the GPU the bus debug runs on the device (bus_sketch.cu): allocate its sketch, or for the
+    /// detail pass its occurrence buffers.
+    fn init_gpu_bus_sketch(&self, debug_info: &DebugInfo) -> ProofmanResult<Vec<(u64, bool, usize)>> {
+        self.pctx.gpu_bus_sketch.lock().unwrap().clear();
+        self.pctx.gpu_bus_trace.lock().unwrap().clear();
+        let on_device = self.pctx.gpu && debug_info.bus.enabled;
+        // Set even with nothing to track: the host has no trace to evaluate in GPU mode.
+        self.pctx.bus_debug_on_device.store(on_device, Ordering::Relaxed);
+        if !on_device {
+            return Ok(Vec::new());
+        }
+        let slots = self.gpu_bus_slots(debug_info)?;
+        if slots.is_empty() {
+            return Ok(slots);
+        }
+        let opids: Vec<u64> = slots.iter().map(|s| s.0).collect();
+        let widths: Vec<u64> = slots.iter().map(|s| s.2 as u64).collect();
+        match bus_sketch_init_c(
+            self.pctx.get_device_buffers_ptr(),
+            &opids,
+            &widths,
+            debug_info.bus.capacity as u64,
+            &Self::sorted_trace_hashes(debug_info),
+            GPU_BUS_TRACE_RECORDS,
+        ) {
+            Ok(true) => Ok(slots),
+            Ok(false) => Err(ProofmanError::InvalidConfiguration("bus debug: this build has no GPU sketch".into())),
+            Err(e) => Err(ProofmanError::InvalidConfiguration(e)),
+        }
+    }
+
+    /// The detail pass's hashes in the order the device searches them.
+    fn sorted_trace_hashes(debug_info: &DebugInfo) -> Vec<u64> {
+        let mut hashes = debug_info.bus.trace_hashes.clone();
+        hashes.sort_unstable();
+        hashes.dedup();
+        hashes
+    }
+
+    /// Hands the device sketch, or the detail pass's occurrences, to the std bus debug for `end`.
+    fn collect_gpu_bus_sketch(&self, slots: &[(u64, bool, usize)], debug_info: &DebugInfo) -> ProofmanResult<()> {
+        if slots.is_empty() {
+            return Ok(());
+        }
+        if !debug_info.bus.trace_hashes.is_empty() {
+            return self.collect_gpu_bus_trace(slots, debug_info);
+        }
+        let capacity = debug_info.bus.capacity;
+        let mut cells = vec![0u64; slots.iter().map(|s| 3 * capacity * s.2).sum()];
+        let skipped = bus_sketch_collect_c(self.pctx.get_device_buffers_ptr(), &mut cells);
+        if skipped > 0 && debug_info.bus.opids.is_empty() {
+            tracing::error!("bus debug: {skipped} rows named a bus no debug hint declares, or a longer tuple");
+        }
+        let mut rest = cells.as_slice();
+        let mut out = Vec::with_capacity(slots.len());
+        for &(opid, is_prod, width) in slots {
+            let (mine, tail) = rest.split_at(3 * capacity * width);
+            rest = tail;
+            out.push(GpuBusSketch { opid, is_prod, width, cells: mine.to_vec() });
+        }
+        *self.pctx.gpu_bus_sketch.lock().unwrap() = out;
+        Ok(())
+    }
+
+    fn collect_gpu_bus_trace(&self, slots: &[(u64, bool, usize)], debug_info: &DebugInfo) -> ProofmanResult<()> {
+        const TUPLE: usize = 32; // BUS_MAX_TUPLE in bus_sketch.cu
+        let hashes = Self::sorted_trace_hashes(debug_info);
+        let max_gpus = get_num_gpus_c().max(1) as usize;
+        let mut recs = vec![0u64; 4 * GPU_BUS_TRACE_RECORDS as usize * max_gpus];
+        let mut vals = vec![0u64; hashes.len() * (TUPLE + 1)];
+        let (found, kept) = bus_trace_collect_c(self.pctx.get_device_buffers_ptr(), &mut recs, &mut vals, TUPLE as u64);
+        let (found, kept) = (found as usize, kept as usize);
+        if found > kept {
+            tracing::error!(
+                "bus debug: the detail pass found {found} occurrences and kept {kept}; narrow it down with bus.opids"
+            );
+        }
+        let p = F::ORDER_U64;
+        let mut out = Vec::with_capacity(kept);
+        for r in recs[..4 * kept].as_chunks::<4>().0 {
+            let (hash_idx, instance) = ((r[0] & 0xffff_ffff) as usize, (r[0] >> 32) as usize);
+            let (hint_id, row) = ((r[1] & 0xffff_ffff) as usize, (r[1] >> 32) as usize);
+            let (sel, slot, meta) = (r[2], (r[3] & 0xffff_ffff) as usize, r[3] >> 32);
+            // As update_bus reads type_piop: a free term's sign is in its multiplicity.
+            let (is_proves, times) = match meta >> 1 {
+                0 => (false, sel),
+                1 => (true, sel),
+                _ if sel > (p - 1) / 2 => (false, p - sel),
+                _ => (true, sel),
+            };
+            let (airgroup_id, air_id) = self.pctx.dctx_get_instance_info(instance)?;
+            let v = &vals[hash_idx * (TUPLE + 1)..(hash_idx + 1) * (TUPLE + 1)];
+            out.push(GpuBusTraceRecord {
+                opid: slots[slot].0,
+                is_prod: meta & 1 == 1,
+                hint_id,
+                airgroup_id,
+                air_id,
+                air_instance_id: self.pctx.dctx_find_air_instance_id(instance)?,
+                row,
+                is_proves,
+                times,
+                hash: hashes[hash_idx],
+                vals: v[1..1 + v[0] as usize].to_vec(),
+            });
+        }
+        *self.pctx.gpu_bus_trace.lock().unwrap() = out;
+        Ok(())
+    }
+
     /// What the last bus debug found (empty when every bus matched or bus debug was off).
     pub fn get_debug_report(&self) -> DebugReport {
         self.pctx.debug_report.read().unwrap().clone()
     }
 
     /// Writes the report if asked, and after a sketch run the `debug.json` of its detail pass.
-    fn write_debug_report(&self, debug_info: &DebugInfo) -> ProofmanResult<()> {
+    /// Never fails: only rank 0 writes, and the others are about to enter a collective with it.
+    fn write_debug_report(&self, debug_info: &DebugInfo) {
+        if let Err(e) = self.try_write_debug_report(debug_info) {
+            tracing::error!("bus debug: {e}");
+        }
+    }
+
+    fn try_write_debug_report(&self, debug_info: &DebugInfo) -> ProofmanResult<()> {
         if !debug_info.bus.enabled || self.mpi_ctx.rank != 0 {
             return Ok(());
         }
@@ -1865,6 +2021,7 @@ where
         self.cancellation_info.write_recover().reset();
         self.reset_unguarded()?;
         self.pctx.dctx_reset();
+        let gpu_bus_slots = self.init_gpu_bus_sketch(debug_info)?;
 
         let _ = self.exec()?;
 
@@ -2014,8 +2171,11 @@ where
 
         self.check_cancel(true)?;
 
-        self.wcm.end(debug_info)?;
-        self.write_debug_report(debug_info)?;
+        self.collect_gpu_bus_sketch(&gpu_bus_slots, debug_info)?;
+        let ended = self.wcm.end(debug_info);
+        self.pctx.bus_debug_on_device.store(false, Ordering::Relaxed);
+        ended?;
+        self.write_debug_report(debug_info);
 
         if debug_info.global_constraints {
             let airgroup_values_air_instances = airgroup_values_air_instances.lock().unwrap();
@@ -2141,6 +2301,17 @@ where
                 pctx.get_device_buffers_ptr(),
                 stream_id,
             );
+            if debug_info.bus.enabled && !skip_prover_instance(pctx, instance_id)?.0 {
+                bus_sketch_instance_c(
+                    (&setup.p_setup).into(),
+                    airgroup_id as u64,
+                    air_id as u64,
+                    instance_id as u64,
+                    pctx.get_device_buffers_ptr(),
+                    stream_id,
+                )
+                .map_err(ProofmanError::InvalidConfiguration)?;
+            }
         }
 
         let air_instance_id = pctx.dctx_find_air_instance_id(instance_id)?;

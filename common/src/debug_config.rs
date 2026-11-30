@@ -26,8 +26,6 @@ pub enum InstancesMode {
 #[derive(Debug, Clone, Default)]
 pub struct InstancesInfo {
     pub constraints: Vec<usize>,
-    pub hint_ids: Vec<usize>,
-    pub rows: Vec<usize>,
 }
 
 pub type AirGroupMap = HashMap<usize, AirIdMap>;
@@ -158,6 +156,33 @@ pub fn skip_prover_instance<F: PrimeField64>(
         Some(info) => Ok((false, Some(info.clone()))),
         None => Ok((true, None)),
     }
+}
+
+/// One opid's bus sketch as the GPU accumulated it, for the std to fold into its own: per cell
+/// `width` field elements, (count, hash, len, tuple...), the std's cell without ext_mask.
+#[derive(Debug, Clone)]
+pub struct GpuBusSketch {
+    pub opid: u64,
+    pub is_prod: bool,
+    pub width: usize,
+    pub cells: Vec<u64>,
+}
+
+/// One occurrence of a traced value found on the GPU by the detail pass, as the CPU path would
+/// have recorded it.
+#[derive(Debug, Clone)]
+pub struct GpuBusTraceRecord {
+    pub opid: u64,
+    pub is_prod: bool,
+    pub hint_id: usize,
+    pub airgroup_id: usize,
+    pub air_id: usize,
+    pub air_instance_id: usize,
+    pub row: usize,
+    pub is_proves: bool,
+    pub times: u64,
+    pub hash: u64,
+    pub vals: Vec<u64>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -358,10 +383,7 @@ fn build_debug_info(
                 let air_id = resolve_id(air.air_id, air.air, "air", names)?;
                 let entry = airs.entry(air_id).or_default();
                 for inst in air.instances {
-                    entry.insert(
-                        inst.instance_id,
-                        InstancesInfo { constraints: inst.constraints, ..Default::default() },
-                    );
+                    entry.insert(inst.instance_id, InstancesInfo { constraints: inst.constraints });
                 }
             }
         }

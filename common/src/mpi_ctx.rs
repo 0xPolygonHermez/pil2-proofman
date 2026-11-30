@@ -347,6 +347,38 @@ impl MpiCtx {
         }
     }
 
+    /// Every rank's `data`, indexed by rank, on rank 0; empty on the others.
+    pub fn gather_parts_to_root(&self, data: Vec<u64>) -> Vec<Vec<u64>> {
+        #[cfg(feature = "mpi")]
+        {
+            if self.n_processes <= 1 {
+                return vec![data];
+            }
+            let root = self.world.process_at_rank(0);
+            let len = data.len() as u64;
+            if self.rank != 0 {
+                root.gather_into(&len);
+                root.gather_varcount_into(&data[..]);
+                return Vec::new();
+            }
+            let mut lens = vec![0u64; self.n_processes as usize];
+            root.gather_into_root(&len, &mut lens[..]);
+            let counts: Vec<i32> = lens.iter().map(|&n| n as i32).collect();
+            let mut displs = vec![0i32; counts.len()];
+            for i in 1..displs.len() {
+                displs[i] = displs[i - 1] + counts[i - 1];
+            }
+            let mut all = vec![0u64; lens.iter().sum::<u64>() as usize];
+            let mut part = PartitionMut::new(&mut all[..], &counts[..], &displs[..]);
+            root.gather_varcount_into_root(&data[..], &mut part);
+            counts.iter().zip(&displs).map(|(&n, &d)| all[d as usize..(d + n) as usize].to_vec()).collect()
+        }
+        #[cfg(not(feature = "mpi"))]
+        {
+            vec![data]
+        }
+    }
+
     pub fn distribute_publics(&self, publics: Vec<u64>) -> Vec<u64> {
         #[cfg(feature = "mpi")]
         {

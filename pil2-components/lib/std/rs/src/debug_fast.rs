@@ -1,20 +1,15 @@
 use colored::Colorize;
 use proofman_fields::PrimeField64;
-use proofman_common::{BusReport, BusValueReport, ProofCtx, ProofmanResult, DEFAULT_SKETCH_CAPACITY};
+use proofman_common::{BusReport, BusValueReport, ProofCtx, DEFAULT_SKETCH_CAPACITY};
 use proofman_hints::{format_hint_field_output_vec, HintFieldOutput};
 
 use crate::OpidSketch;
 
-pub struct FastEntry<F: PrimeField64> {
-    pub balance: i128,
-    pub sketch: OpidSketch<F>,
-}
-
-/// Per-opid balance plus the sketch that recovers the unmatched values.
+/// Per-opid sketch: zero exactly when the bus balances, and it recovers the unmatched values.
 /// Small vec-based map for ~10 opids. Linear search is faster than hashing for small N.
 pub struct DebugDataFast<F: PrimeField64> {
     capacity: usize,
-    entries: Vec<(u64, FastEntry<F>)>,
+    entries: Vec<(u64, OpidSketch<F>)>,
 }
 
 impl<F: PrimeField64> Default for DebugDataFast<F> {
@@ -35,29 +30,27 @@ impl<F: PrimeField64> DebugDataFast<F> {
     }
 
     #[inline(always)]
-    pub fn get_or_insert(&mut self, opid: u64) -> &mut FastEntry<F> {
+    pub fn get_or_insert(&mut self, opid: u64) -> &mut OpidSketch<F> {
         let pos = self.entries.iter().position(|(id, _)| *id == opid);
         if let Some(idx) = pos {
             &mut self.entries[idx].1
         } else {
-            self.entries.push((opid, FastEntry { balance: 0, sketch: OpidSketch::new(self.capacity) }));
+            self.entries.push((opid, OpidSketch::new(self.capacity)));
             &mut self.entries.last_mut().unwrap().1
         }
     }
 
     #[inline(always)]
     pub fn merge_into(&self, other: &mut DebugDataFast<F>) {
-        for (opid, entry) in &self.entries {
-            let dst = other.get_or_insert(*opid);
-            dst.balance = dst.balance.wrapping_add(entry.balance);
-            entry.sketch.merge_into(&mut dst.sketch);
+        for (opid, sketch) in &self.entries {
+            sketch.merge_into(other.get_or_insert(*opid));
         }
     }
 }
 
 impl<F: PrimeField64> IntoIterator for DebugDataFast<F> {
-    type Item = (u64, FastEntry<F>);
-    type IntoIter = std::vec::IntoIter<(u64, FastEntry<F>)>;
+    type Item = (u64, OpidSketch<F>);
+    type IntoIter = std::vec::IntoIter<(u64, OpidSketch<F>)>;
 
     #[inline]
     fn into_iter(self) -> Self::IntoIter {
@@ -65,33 +58,45 @@ impl<F: PrimeField64> IntoIterator for DebugDataFast<F> {
     }
 }
 
+/// Sums every rank's sketches into rank 0's, which alone decodes them; the others end up empty.
+/// Sketches add, so this is exact whichever rank saw each assume or prove.
+pub fn reduce_debug_data_fast<F: PrimeField64>(pctx: &ProofCtx<F>, data: &mut DebugDataFast<F>) {
+    if pctx.mpi_ctx.n_processes <= 1 {
+        return;
+    }
+    let mut blob = Vec::new();
+    for (opid, sketch) in &data.entries {
+        if let Some((width, raw)) = sketch.to_raw() {
+            blob.extend([*opid, width as u64, raw.len() as u64]);
+            blob.extend(raw);
+        }
+    }
+    let parts = pctx.mpi_ctx.gather_parts_to_root(blob);
+    let mut merged = DebugDataFast::new(data.capacity);
+    if pctx.mpi_ctx.rank == 0 {
+        for part in parts {
+            let mut rest = part.as_slice();
+            while let [opid, width, len, tail @ ..] = rest {
+                let (raw, tail) = tail.split_at(*len as usize);
+                merged.get_or_insert(*opid).merge_raw(raw, *width as usize);
+                rest = tail;
+            }
+        }
+    }
+    *data = merged;
+}
+
 #[inline(always)]
 pub fn update_debug_data_fast<F: PrimeField64>(
     debug_data_fast: &mut DebugDataFast<F>,
-    debug_data_fast_global: &mut DebugDataFastGlobal,
     opid: u64,
     vals: &[HintFieldOutput<F>],
     hash: u64,
     is_proves: bool,
     times: u64,
-) -> ProofmanResult<()> {
-    if is_global && !debug_data_fast_global.entry(opid).or_default().insert(hash) {
-        return Ok(());
-    }
-
-    let contribution = (hash as u128).wrapping_mul(times as u128) as i128;
-    let bus = debug_data_fast.get_or_insert(opid);
-
-    let times_f = F::from_u64(times);
-    if is_proves {
-        bus.balance = bus.balance.wrapping_add(contribution);
-        bus.sketch.add(vals, hash, times_f);
-    } else {
-        bus.balance = bus.balance.wrapping_sub(contribution);
-        bus.sketch.add(vals, hash, -times_f);
-    }
-
-    Ok(())
+) {
+    let times = F::from_u64(times);
+    debug_data_fast.get_or_insert(opid).add(vals, hash, if is_proves { times } else { -times });
 }
 
 fn flatten<F: PrimeField64>(vals: &[HintFieldOutput<F>]) -> Vec<String> {
@@ -110,11 +115,11 @@ pub fn check_invalid_opids<F: PrimeField64>(
     pctx: &ProofCtx<F>,
     debug_data_fast: DebugDataFast<F>,
     max_values_to_print: usize,
-) -> Vec<u64> {
+) {
     let mut invalid = Vec::new();
-    for (opid, entry) in debug_data_fast.into_iter() {
-        if entry.balance != 0 {
-            invalid.push((opid, entry.sketch));
+    for (opid, sketch) in debug_data_fast.into_iter() {
+        if !sketch.is_zero() {
+            invalid.push((opid, sketch));
         }
     }
     invalid.sort_by_key(|(opid, _)| *opid);
@@ -122,7 +127,7 @@ pub fn check_invalid_opids<F: PrimeField64>(
 
     if invalid_opids.is_empty() {
         tracing::info!("··· {}", "\u{2713} All bus values match.".bright_green().bold());
-        return invalid_opids;
+        return;
     }
 
     tracing::error!(
@@ -171,6 +176,4 @@ pub fn check_invalid_opids<F: PrimeField64>(
             .collect();
         pctx.debug_report.write().unwrap().buses.push(BusReport { opid, complete, values });
     }
-
-    invalid_opids
 }

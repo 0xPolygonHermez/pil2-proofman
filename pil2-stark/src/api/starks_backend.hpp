@@ -48,6 +48,12 @@ struct StarksBackend {
     // finish, so the shared trace buffer can be reused. GPU backend only.
     void (*wait_trace_h2d_done)(void *d_buffers, uint64_t stream_id, uint64_t instance_id);
 
+    // Bus sketch of `-d` on the device (bus_sketch.cu). GPU backend only.
+    uint64_t (*bus_sketch_init)(void *d_buffers, uint64_t *opids, uint64_t *widths, uint64_t nSlots, uint64_t capacity, uint64_t *traceHashes, uint64_t nTrace, uint64_t recCap);
+    uint64_t (*bus_sketch_instance)(void *pSetupCtx, uint64_t airgroupId, uint64_t airId, uint64_t instanceId, void *d_buffers, uint64_t streamId, char *err, uint64_t errLen);
+    uint64_t (*bus_sketch_collect)(void *d_buffers, uint64_t *out, uint64_t outLen);
+    uint64_t (*bus_trace_collect)(void *d_buffers, uint64_t *recs, uint64_t recWords, uint64_t *vals, uint64_t valWords, uint64_t tuple, uint64_t *kept);
+
     // Device management
     void *(*gen_device_buffers)(uint32_t node_rank, uint32_t node_size, const int32_t* numa_nodes, uint32_t arity, uint32_t max_n_bits_ext);
     void (*use_packed_trace)(void *d_buffers, bool packed);

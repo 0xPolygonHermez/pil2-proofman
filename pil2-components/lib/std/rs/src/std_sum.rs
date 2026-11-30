@@ -1,4 +1,4 @@
-use std::sync::{Arc, RwLock};
+use std::sync::{atomic::Ordering, Arc, RwLock};
 
 use rustc_hash::FxHashMap;
 
@@ -11,7 +11,7 @@ use proofman_hints::{acc_mul_hint_fields, get_hint_ids_by_name, mul_hint_fields,
 
 use crate::{
     get_global_hint_field_constant_a_as, get_global_hint_field_constant_as, DebugData, DebugDataInfo, DebugDataFast,
-    DebugDataFastGlobal, STD_MODE_DEFAULT, STD_MODE_ONE_INSTANCE, extract_hint_fields, print_std_debug_info,
+    STD_MODE_DEFAULT, STD_MODE_ONE_INSTANCE, extract_hint_fields, print_std_debug_info,
 };
 
 pub struct StdSum<F: PrimeField64> {
@@ -22,7 +22,6 @@ pub struct StdSum<F: PrimeField64> {
     debug_data: RwLock<DebugData>,
     debug_data_info: RwLock<DebugDataInfo>,
     debug_data_fast: RwLock<DebugDataFast<F>>,
-    debug_data_fast_global: RwLock<DebugDataFastGlobal>,
     _phantom: std::marker::PhantomData<F>,
 }
 
@@ -40,7 +39,6 @@ impl<F: PrimeField64> StdSum<F> {
                 debug_data: RwLock::new(FxHashMap::default()),
                 debug_data_info: RwLock::new(FxHashMap::default()),
                 debug_data_fast: RwLock::new(DebugDataFast::default()),
-                debug_data_fast_global: RwLock::new(DebugDataFastGlobal::new()),
                 _phantom: std::marker::PhantomData,
             }));
         };
@@ -58,7 +56,6 @@ impl<F: PrimeField64> StdSum<F> {
             debug_data: RwLock::new(FxHashMap::default()),
             debug_data_info: RwLock::new(FxHashMap::default()),
             debug_data_fast: RwLock::new(DebugDataFast::default()),
-            debug_data_fast_global: RwLock::new(DebugDataFastGlobal::new()),
             _phantom: std::marker::PhantomData,
         }))
     }
@@ -189,7 +186,8 @@ impl<F: PrimeField64> WitnessComponent<F> for StdSum<F> {
 
     fn debug(&self, pctx: Arc<ProofCtx<F>>, sctx: Arc<SetupCtx<F>>, instance_ids: &[usize]) -> ProofmanResult<()> {
         timer_start_info!(DEBUG_MODE_SUM);
-        if self.num_users > 0 {
+        // With the GPU the trace is on the device, where proofman sketches it (bus_sketch.cu).
+        if self.num_users > 0 && !pctx.bus_debug_on_device.load(Ordering::Relaxed) {
             let debug_hashes = pctx.debug_info.read().unwrap().bus.trace_hashes.clone();
             let instances = pctx.dctx_get_instances();
             let my_instances = pctx.dctx_get_process_instances();
@@ -215,10 +213,9 @@ impl<F: PrimeField64> WitnessComponent<F> for StdSum<F> {
                     &pctx,
                     &sctx,
                     *global_instance_id,
-                    &mut self.debug_data.write().unwrap(),
-                    &mut self.debug_data_info.write().unwrap(),
+                    &self.debug_data,
+                    &self.debug_data_info,
                     &self.debug_data_fast,
-                    &self.debug_data_fast_global,
                     false,
                     &debug_hashes,
                 )?;

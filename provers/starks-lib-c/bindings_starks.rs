@@ -68,6 +68,36 @@ extern "C" {
     pub fn unregister_host_memory(ptr: *mut ::std::os::raw::c_void);
 
     pub fn wait_trace_h2d_done(d_buffers: *mut ::std::os::raw::c_void, stream_id: u64, instance_id: u64);
+    pub fn bus_sketch_init(
+        d_buffers: *mut ::std::os::raw::c_void,
+        opids: *mut u64,
+        widths: *mut u64,
+        n_slots: u64,
+        capacity: u64,
+        trace_hashes: *mut u64,
+        n_trace: u64,
+        rec_cap: u64,
+    ) -> u64;
+    pub fn bus_sketch_instance(
+        p_setup_ctx: *mut ::std::os::raw::c_void,
+        airgroup_id: u64,
+        air_id: u64,
+        instance_id: u64,
+        d_buffers: *mut ::std::os::raw::c_void,
+        stream_id: u64,
+        err: *mut ::std::os::raw::c_char,
+        err_len: u64,
+    ) -> u64;
+    pub fn bus_sketch_collect(d_buffers: *mut ::std::os::raw::c_void, out: *mut u64, out_len: u64) -> u64;
+    pub fn bus_trace_collect(
+        d_buffers: *mut ::std::os::raw::c_void,
+        recs: *mut u64,
+        rec_words: u64,
+        vals: *mut u64,
+        val_words: u64,
+        tuple: u64,
+        kept: *mut u64,
+    ) -> u64;
 
     pub fn set_memory_expressions(pStarkInfo: *mut ::std::os::raw::c_void, nTmp1: u64, nTmp3: u64);
     

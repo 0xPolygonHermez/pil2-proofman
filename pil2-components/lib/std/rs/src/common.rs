@@ -46,24 +46,41 @@ pub fn normalize_vals<F: PrimeField64>(vals: &[HintFieldOutput<F>]) -> &[HintFie
     &vals[..=last_non_zero] // slice, no allocation
 }
 
+pub const BUS_HASH_SEED: u64 = 0x243f_6a88_85a3_08d3;
+
+#[inline(always)]
+pub fn bus_hash_step(h: u64, x: u64) -> u64 {
+    (h ^ x).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(29)
+}
+
+#[inline(always)]
+pub fn bus_hash_finish(h: u64, n_elems: u64) -> u64 {
+    let mut x = h ^ n_elems.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    x ^= x >> 33;
+    x = x.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    x ^ (x >> 33)
+}
+
+/// Hash of a bus value over its canonical elements, extension components in order. The GPU bus
+/// sketch (pil2-stark/src/starkpil/bus_sketch.cu) computes the same function: change both or neither.
 pub fn hash_vals<F: PrimeField64>(norm_vals: &[HintFieldOutput<F>]) -> u64 {
-    use rustc_hash::FxHasher;
-    use std::hash::Hasher;
-
-    let mut hasher = FxHasher::default();
-
+    let mut h = BUS_HASH_SEED;
+    let mut n = 0u64;
     for value in norm_vals {
         match value {
-            HintFieldOutput::Field(f) => f.hash(&mut hasher),
+            HintFieldOutput::Field(f) => {
+                h = bus_hash_step(h, f.as_canonical_u64());
+                n += 1;
+            }
             HintFieldOutput::FieldExtended(ef) => {
                 for x in &ef.value {
-                    x.hash(&mut hasher);
+                    h = bus_hash_step(h, x.as_canonical_u64());
+                    n += 1;
                 }
             }
         }
     }
-
-    hasher.finish()
+    bus_hash_finish(h, n)
 }
 
 // Helper to extract hint fields

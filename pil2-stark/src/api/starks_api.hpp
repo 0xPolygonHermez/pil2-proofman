@@ -86,6 +86,10 @@ extern "C" {
     uint32_t register_host_memory(void *ptr, uint64_t size);
     void unregister_host_memory(void *ptr);
     void wait_trace_h2d_done(void *d_buffers, uint64_t stream_id, uint64_t instance_id);
+    uint64_t bus_sketch_init(void *d_buffers, uint64_t *opids, uint64_t *widths, uint64_t nSlots, uint64_t capacity, uint64_t *traceHashes, uint64_t nTrace, uint64_t recCap);
+    uint64_t bus_sketch_instance(void *pSetupCtx, uint64_t airgroupId, uint64_t airId, uint64_t instanceId, void *d_buffers, uint64_t streamId, char *err, uint64_t errLen);
+    uint64_t bus_sketch_collect(void *d_buffers, uint64_t *out, uint64_t outLen);
+    uint64_t bus_trace_collect(void *d_buffers, uint64_t *recs, uint64_t recWords, uint64_t *vals, uint64_t valWords, uint64_t tuple, uint64_t *kept);
     void set_memory_expressions(void *pStarkInfo, uint64_t nTmp1, uint64_t nTmp3);
     uint64_t get_map_total_n(void *pStarkInfo);
     uint64_t get_map_total_n_custom_commits_fixed(void *pStarkInfo);

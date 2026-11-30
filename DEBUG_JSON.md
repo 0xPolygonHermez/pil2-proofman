@@ -4,8 +4,9 @@
 `-d`, every bus (lookups, permutations, connections: whatever goes through the std `gsum`/`gprod`).
 
 - `-d` with no file: everything, bus included.
-- `-d debug.json`: the same, adjusted by the file. Every section is optional and only changes what
-  it names; `{}` is a plain `verify-constraints` without the bus check.
+- `-d debug.json`: what the file asks for. Every section is optional and a missing one keeps the
+  plain `verify-constraints` behaviour, so the bus is checked only when the file has a `bus`
+  section (`{"bus": {}}` is the same as `-d`; `{}` is a plain run).
 
 ## How the bus check works
 
@@ -37,7 +38,11 @@ prints the ones it could recover and says so; raise `bus.capacity` or narrow dow
 Where a value was assumed or proven (air, instance, hint, rows) cannot be kept without storing
 every value of the run. Instead, the run writes `debug_trace.json` next to `output.file_path`: a
 config whose `bus.trace_hashes` lists the unmatched values. Rerunning with it tracks only those
-values, with their rows and their assume and prove counts.
+values, with their rows and their assume and prove counts. It keeps only the `bus` opids and the
+`output` section of the original file: add back `instances` or `global_constraints` if you need
+them.
+
+With `--gpu` both passes run on the device and give the same results as on the CPU.
 
 ## Format
 
@@ -89,8 +94,10 @@ Its presence turns the bus check on.
 
 - `opids`: only these buses. Empty means all.
 - `max_print` (default 10): values printed per group.
-- `capacity` (default 4096): cells per sketch partition, see above. Memory is about
-  `3 × capacity × (7 + tuple length) × 8` bytes per opid (1.8 MB at the default with 11-element tuples).
+- `capacity` (default 4096): cells per sketch partition, see above. Host memory is about
+  `3 × capacity × (7 + tuple length) × 8` bytes per opid (1.8 MB at the default with 11-element
+  tuples). With `--gpu` the device holds `3 × capacity × (3 + tuple length) × 24` bytes per opid,
+  allocated up front for every tracked opid.
 - `trace_hashes`: run the detail pass over these values (hex or decimal) instead of the sketch.
   Normally taken from the generated `debug_trace.json`.
 
