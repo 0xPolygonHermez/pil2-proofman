@@ -425,7 +425,7 @@ uint64_t bus_sketch_instance_gpu(void *pSetupCtx, uint64_t airgroupId, uint64_t 
 
     std::lock_guard<std::mutex> lk(busMutex());
     BusSketchState &st = busState();
-    if (!st.active) { busSetError(err, errLen, "bus debug: the GPU sketch is not initialised"); return 1; }
+    if (!st.active) return 0;   // no tracked opid has a slot
     if (!setupCtx.starkInfo.verify_constraints) {
         busSetError(err, errLen, "bus debug: the GPU sketch needs a verify-constraints setup");
         return 1;

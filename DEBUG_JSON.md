@@ -44,9 +44,8 @@ To get them all, raise `bus.capacity` or narrow down with `bus.opids`.
 Where a value was assumed or proven (air, instance, hint, rows) cannot be kept without storing
 every value of the run. Instead, the run writes `output.trace_path` (`tmp/debug_trace.json`): a
 config whose `bus.trace_hashes` lists the unmatched values. Rerunning with it tracks only those
-values, with their rows and their assume and prove counts. It keeps only the `bus` opids and the
-`output` section of the original file: add back `instances` or `global_constraints` if you need
-them.
+values, with their rows and their assume and prove counts. It keeps the rest of the original
+configuration, so it checks the same instances.
 
 With `--gpu` both passes run on the device and give the same results as on the CPU.
 

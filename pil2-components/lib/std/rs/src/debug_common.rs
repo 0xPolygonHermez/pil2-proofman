@@ -289,7 +289,8 @@ pub fn print_std_debug_info<F: PrimeField64>(
         if pctx.mpi_ctx.rank != 0 {
             return Ok(());
         }
-        extract_global_hint_fields(
+        // Rank 0 must reach the next bus's collective: log, never return early.
+        if let Err(e) = extract_global_hint_fields(
             pctx,
             sctx,
             &mut DebugData::default(),
@@ -297,7 +298,9 @@ pub fn print_std_debug_info<F: PrimeField64>(
             &mut debug_data_fast,
             is_prod,
             debug_hashes,
-        )?;
+        ) {
+            tracing::error!("bus debug: global hints: {e}");
+        }
         check_invalid_opids(pctx, std::mem::take(&mut *debug_data_fast), debug_info);
     } else {
         let mut debug_data_t = debug_data.write().unwrap();
@@ -307,7 +310,7 @@ pub fn print_std_debug_info<F: PrimeField64>(
         for r in records.iter().filter(|r| r.is_prod == is_prod) {
             let vals: Vec<HintFieldOutput<F>> =
                 r.vals.iter().map(|&v| HintFieldOutput::Field(F::from_u64(v))).collect();
-            update_debug_data(
+            if let Err(e) = update_debug_data(
                 &mut debug_data_t,
                 &mut debug_data_info_t,
                 r.hint_id,
@@ -323,14 +326,17 @@ pub fn print_std_debug_info<F: PrimeField64>(
                 false,
                 is_prod,
                 debug_hashes,
-            )?;
+            ) {
+                tracing::error!("bus debug: device record: {e}");
+                break;
+            }
         }
         records.retain(|r| r.is_prod != is_prod);
         drop(records);
 
         reduce_debug_data(pctx, &mut debug_data_t, &mut debug_data_info_t);
         if pctx.mpi_ctx.rank == 0 {
-            extract_global_hint_fields(
+            if let Err(e) = extract_global_hint_fields(
                 pctx,
                 sctx,
                 &mut debug_data_t,
@@ -338,7 +344,9 @@ pub fn print_std_debug_info<F: PrimeField64>(
                 &mut DebugDataFast::default(),
                 is_prod,
                 debug_hashes,
-            )?;
+            ) {
+                tracing::error!("bus debug: global hints: {e}");
+            }
             print_debug_info(pctx, sctx, debug_info, &mut debug_data_t, &mut debug_data_info_t);
         }
         debug_data_t.clear();

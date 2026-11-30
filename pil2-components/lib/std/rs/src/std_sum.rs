@@ -62,6 +62,19 @@ impl<F: PrimeField64> StdSum<F> {
 }
 
 impl<F: PrimeField64> WitnessComponent<F> for StdSum<F> {
+    // A run that aborted before `end` leaves its partial bus data behind.
+    fn execute(
+        &self,
+        _pctx: Arc<ProofCtx<F>>,
+        _sctx: Arc<SetupCtx<F>>,
+        _global_ids: &RwLock<Vec<usize>>,
+    ) -> ProofmanResult<()> {
+        self.debug_data.write().unwrap().clear();
+        self.debug_data_info.write().unwrap().clear();
+        *self.debug_data_fast.write().unwrap() = DebugDataFast::default();
+        Ok(())
+    }
+
     fn pre_calculate_witness(
         &self,
         _stage: u32,
