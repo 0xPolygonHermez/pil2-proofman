@@ -6,14 +6,12 @@ use rustc_hash::FxHashMap;
 
 use proofman_util::{timer_start_info, timer_stop_and_log_info};
 use proofman_witness::WitnessComponent;
-use proofman_common::{
-    skip_prover_instance, ProofmanError, BufferPool, DebugInfo, ModeName, ProofCtx, ProofmanResult, SetupCtx,
-};
+use proofman_common::{skip_prover_instance, ProofmanError, BufferPool, DebugInfo, ProofCtx, ProofmanResult, SetupCtx};
 use proofman_hints::{acc_mul_hint_fields, get_hint_ids_by_name, mul_hint_fields, update_airgroupvalue, HintFieldOptions};
 
 use crate::{
     get_global_hint_field_constant_a_as, get_global_hint_field_constant_as, DebugData, DebugDataInfo, DebugDataFast,
-    STD_MODE_DEFAULT, STD_MODE_ONE_INSTANCE, extract_hint_fields, print_std_debug_info, parse_debug_values_to_hashes,
+    DebugDataFastGlobal, STD_MODE_DEFAULT, STD_MODE_ONE_INSTANCE, extract_hint_fields, print_std_debug_info,
 };
 
 pub struct StdProd<F: PrimeField64> {
@@ -23,7 +21,8 @@ pub struct StdProd<F: PrimeField64> {
     air_ids: Vec<usize>,
     debug_data: RwLock<DebugData>,
     debug_data_info: RwLock<DebugDataInfo>,
-    debug_data_fast: RwLock<DebugDataFast>,
+    debug_data_fast: RwLock<DebugDataFast<F>>,
+    debug_data_fast_global: RwLock<DebugDataFastGlobal>,
     _phantom: std::marker::PhantomData<F>,
 }
 
@@ -40,7 +39,8 @@ impl<F: PrimeField64> StdProd<F> {
                 air_ids: Vec::new(),
                 debug_data: RwLock::new(FxHashMap::default()),
                 debug_data_info: RwLock::new(FxHashMap::default()),
-                debug_data_fast: RwLock::new(DebugDataFast::new()),
+                debug_data_fast: RwLock::new(DebugDataFast::default()),
+                debug_data_fast_global: RwLock::new(DebugDataFastGlobal::new()),
                 _phantom: std::marker::PhantomData,
             }));
         };
@@ -57,7 +57,8 @@ impl<F: PrimeField64> StdProd<F> {
             air_ids,
             debug_data: RwLock::new(FxHashMap::default()),
             debug_data_info: RwLock::new(FxHashMap::default()),
-            debug_data_fast: RwLock::new(DebugDataFast::new()),
+            debug_data_fast: RwLock::new(DebugDataFast::default()),
+            debug_data_fast_global: RwLock::new(DebugDataFastGlobal::new()),
             _phantom: std::marker::PhantomData,
         }))
     }
@@ -187,7 +188,7 @@ impl<F: PrimeField64> WitnessComponent<F> for StdProd<F> {
     fn debug(&self, pctx: Arc<ProofCtx<F>>, sctx: Arc<SetupCtx<F>>, instance_ids: &[usize]) -> ProofmanResult<()> {
         timer_start_info!(DEBUG_MODE_PROD);
         if self.num_users > 0 {
-            let debug_hashes = parse_debug_values_to_hashes::<F>(&pctx)?;
+            let debug_hashes = pctx.debug_info.read().unwrap().bus.trace_hashes.clone();
             // Find which instances is using the std_prod
             let instances = pctx.dctx_get_instances();
             let my_instances = pctx.dctx_get_process_instances();
@@ -208,39 +209,18 @@ impl<F: PrimeField64> WitnessComponent<F> for StdProd<F> {
                 }
             }
 
-            let fast_mode = pctx.debug_info.read().unwrap().std_mode.fast_mode;
-            if fast_mode {
-                for &global_instance_id in &global_instance_ids {
-                    if !instance_ids.contains(global_instance_id) {
-                        continue;
-                    }
-
-                    extract_hint_fields(
-                        &pctx,
-                        &sctx,
-                        *global_instance_id,
-                        &mut self.debug_data.write().unwrap(),
-                        &mut self.debug_data_info.write().unwrap(),
-                        &self.debug_data_fast,
-                        true,
-                        true,
-                        &debug_hashes,
-                    )?;
-                }
-            } else {
-                for global_instance_id in global_instance_ids {
-                    extract_hint_fields(
-                        &pctx,
-                        &sctx,
-                        *global_instance_id,
-                        &mut self.debug_data.write().unwrap(),
-                        &mut self.debug_data_info.write().unwrap(),
-                        &self.debug_data_fast,
-                        false,
-                        true,
-                        &debug_hashes,
-                    )?;
-                }
+            for global_instance_id in global_instance_ids {
+                extract_hint_fields(
+                    &pctx,
+                    &sctx,
+                    *global_instance_id,
+                    &mut self.debug_data.write().unwrap(),
+                    &mut self.debug_data_info.write().unwrap(),
+                    &self.debug_data_fast,
+                    &self.debug_data_fast_global,
+                    true,
+                    &debug_hashes,
+                )?;
             }
         }
         timer_stop_and_log_info!(DEBUG_MODE_PROD);
@@ -248,8 +228,7 @@ impl<F: PrimeField64> WitnessComponent<F> for StdProd<F> {
     }
 
     fn end(&self, pctx: Arc<ProofCtx<F>>, sctx: Arc<SetupCtx<F>>, debug_info: &DebugInfo) -> ProofmanResult<()> {
-        if debug_info.std_mode.name == ModeName::Debug {
-            let debug_hashes = parse_debug_values_to_hashes::<F>(&pctx)?;
+        if debug_info.bus.enabled {
             print_std_debug_info(
                 &pctx,
                 &sctx,
@@ -258,7 +237,6 @@ impl<F: PrimeField64> WitnessComponent<F> for StdProd<F> {
                 &self.debug_data_fast,
                 debug_info,
                 true,
-                &debug_hashes,
             )?;
         }
         Ok(())

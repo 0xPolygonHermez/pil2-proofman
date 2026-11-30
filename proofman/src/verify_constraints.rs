@@ -96,9 +96,9 @@ pub fn verify_global_constraints_proof<F: PrimeField64>(
     let global_constraints_lines = pctx.global_info.global_constraint_labels();
     let mut global_constraints = vec![GlobalConstraintInfo::default(); global_constraints_lines.len()];
 
-    if !debug_info.debug_global_instances.is_empty() {
+    if !debug_info.global_constraint_ids.is_empty() {
         global_constraints.iter_mut().for_each(|constraint| constraint.skip = true);
-        for constraint_id in &debug_info.debug_global_instances {
+        for constraint_id in &debug_info.global_constraint_ids {
             global_constraints[*constraint_id].skip = false;
         }
     }

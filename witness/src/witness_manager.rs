@@ -3,7 +3,7 @@ use std::sync::{Arc, RwLock, Mutex};
 use std::path::PathBuf;
 
 use proofman_fields::PrimeField64;
-use proofman_common::{BufferPool, DebugInfo, RankInfo, ModeName, ProofCtx, ProofmanResult, SetupCtx, WitnessState};
+use proofman_common::{BufferPool, DebugInfo, RankInfo, ProofCtx, ProofmanResult, SetupCtx, WitnessState};
 use crate::WitnessComponent;
 use libloading::Library;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -127,7 +127,7 @@ impl<F: PrimeField64> WitnessManager<F> {
     }
 
     pub fn debug(&self, instance_ids: &[usize], debug_info: &DebugInfo) -> ProofmanResult<()> {
-        if debug_info.std_mode.name == ModeName::Debug {
+        if debug_info.bus.enabled {
             let unique = dedup_preserving_order(instance_ids);
             for (idx, component) in self.components.read().unwrap().iter().enumerate() {
                 let instance_ids_filtered: Vec<usize> = unique
@@ -141,7 +141,7 @@ impl<F: PrimeField64> WitnessManager<F> {
                 }
             }
         }
-        if debug_info.std_mode.name == ModeName::Debug {
+        if debug_info.bus.enabled {
             for component in self.components_std.read().unwrap().iter() {
                 component.debug(self.pctx.clone(), self.sctx.clone(), instance_ids)?;
             }

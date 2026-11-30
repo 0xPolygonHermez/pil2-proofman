@@ -23,7 +23,9 @@ impl<F: PrimeField64> WitnessComponent<F> for Lookup0 {
         buffer_pool: &dyn BufferPool<F>,
     ) -> ProofmanResult<()> {
         if stage == 1 {
-            let seed = if cfg!(feature = "debug") { 0 } else { rng().random::<u64>() };
+            // Test hook for the bus debug: `BUS_FAULT=n` corrupts n lookups (fixed seed, so reruns match).
+            let fault: usize = std::env::var("BUS_FAULT").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+            let seed = if cfg!(feature = "debug") || fault > 0 { 0 } else { rng().random::<u64>() };
             let mut rng = StdRng::seed_from_u64(seed);
 
             let mut trace = Lookup0Trace::new_from_vec(buffer_pool.take_buffer())?;
@@ -50,6 +52,14 @@ impl<F: PrimeField64> WitnessComponent<F> for Lookup0 {
                         trace[i].mul[j] = F::ZERO;
                     }
                 }
+            }
+
+            // Row 7k+3 assumes [1_000_000 + k, f1], which nobody proves, and leaves its prove unassumed.
+            for k in 0..fault {
+                let i = (k * 7 + 3) % num_rows;
+                trace[i].sel[0] = F::ONE;
+                trace[i].mul[0] = F::ONE;
+                trace[i].f[0] = F::from_u64(1_000_000 + k as u64);
             }
 
             let air_instance = AirInstance::new_from_trace(FromTrace::new(&mut trace));
