@@ -1690,7 +1690,6 @@ where
         self.set_partition(1, vec![0], 0)?;
 
         self.pctx.set_debug_info(debug_info);
-        self.pctx.bus_debug_on_device.store(false, Ordering::Relaxed);
         self.reset_debug_output(debug_info);
         self.cancellation_info.write_recover().reset();
         self.reset_unguarded()?;
@@ -1892,7 +1891,7 @@ where
             debug_info.bus.capacity as u64,
             SKETCH_LEVELS as u64,
             sketch_sampled_capacity(debug_info.bus.capacity) as u64,
-            &Self::sorted_trace_hashes(debug_info),
+            &self.pctx.debug_info.read().unwrap().bus.trace_hashes,
             GPU_BUS_TRACE_RECORDS,
         ) {
             Ok(true) => Ok(slots),
@@ -1913,21 +1912,13 @@ where
         }
     }
 
-    /// The detail pass's hashes in the order the device searches them.
-    fn sorted_trace_hashes(debug_info: &DebugInfo) -> Vec<u64> {
-        let mut hashes = debug_info.bus.trace_hashes.clone();
-        hashes.sort_unstable();
-        hashes.dedup();
-        hashes
-    }
-
     /// Hands the device sketch, or the detail pass's occurrences, to the std bus debug for `end`.
     fn collect_gpu_bus_sketch(&self, slots: &[(u64, bool, usize)], debug_info: &DebugInfo) -> ProofmanResult<()> {
         if slots.is_empty() {
             return Ok(());
         }
         if !debug_info.bus.trace_hashes.is_empty() {
-            return self.collect_gpu_bus_trace(slots, debug_info);
+            return self.collect_gpu_bus_trace(slots);
         }
         let capacity = debug_info.bus.capacity;
         let mut cells = vec![0u64; slots.iter().map(|s| sketch_cells(capacity) * s.2).sum()];
@@ -1952,9 +1943,10 @@ where
         Ok(())
     }
 
-    fn collect_gpu_bus_trace(&self, slots: &[(u64, bool, usize)], debug_info: &DebugInfo) -> ProofmanResult<()> {
+    fn collect_gpu_bus_trace(&self, slots: &[(u64, bool, usize)]) -> ProofmanResult<()> {
         const TUPLE: usize = 32; // BUS_MAX_TUPLE in bus_sketch.cu
-        let hashes = Self::sorted_trace_hashes(debug_info);
+                                 // Sorted by set_debug_info, the order the device searches them.
+        let hashes = self.pctx.debug_info.read().unwrap().bus.trace_hashes.clone();
         let max_gpus = get_num_gpus_c().max(1) as usize;
         let mut recs = vec![0u64; 4 * GPU_BUS_TRACE_RECORDS as usize * max_gpus];
         let mut vals = vec![0u64; hashes.len() * (TUPLE + 1)];
@@ -1965,19 +1957,11 @@ where
                 "bus debug: the detail pass found {found} occurrences and kept {kept}; narrow it down with bus.opids"
             );
         }
-        let p = F::ORDER_U64;
         let mut out = Vec::with_capacity(kept);
         for r in recs[..4 * kept].as_chunks::<4>().0 {
             let (hash_idx, instance) = ((r[0] & 0xffff_ffff) as usize, (r[0] >> 32) as usize);
             let (hint_id, row) = ((r[1] & 0xffff_ffff) as usize, (r[1] >> 32) as usize);
             let (sel, slot, meta) = (r[2], (r[3] & 0xffff_ffff) as usize, r[3] >> 32);
-            // As update_bus reads type_piop: a free term's sign is in its multiplicity.
-            let (is_proves, times) = match meta >> 1 {
-                0 => (false, sel),
-                1 => (true, sel),
-                _ if sel > (p - 1) / 2 => (false, p - sel),
-                _ => (true, sel),
-            };
             let (airgroup_id, air_id) = self.pctx.dctx_get_instance_info(instance)?;
             let v = &vals[hash_idx * (TUPLE + 1)..(hash_idx + 1) * (TUPLE + 1)];
             out.push(GpuBusTraceRecord {
@@ -1988,9 +1972,8 @@ where
                 air_id,
                 air_instance_id: self.pctx.dctx_find_air_instance_id(instance)?,
                 row,
-                is_proves,
-                times,
-                hash: hashes[hash_idx],
+                type_piop: meta >> 1,
+                sel,
                 vals: v[1..1 + v[0] as usize].to_vec(),
             });
         }
@@ -2214,9 +2197,7 @@ where
         self.check_cancel(true)?;
 
         self.collect_gpu_bus_sketch(&gpu_bus_slots, debug_info)?;
-        let ended = self.wcm.end(debug_info);
-        self.pctx.bus_debug_on_device.store(false, Ordering::Relaxed);
-        ended?;
+        self.wcm.end(debug_info)?;
         self.write_debug_report(debug_info);
 
         if debug_info.global_constraints {

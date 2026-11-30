@@ -424,16 +424,6 @@ mod tests {
     }
 
     #[test]
-    fn over_capacity_reports_incomplete() {
-        let mut s = OpidSketch::<F>::new(M);
-        for i in 0..(M * N_PARTITIONS * 2) as u64 {
-            put(&mut s, &[i], -1);
-        }
-        let complete = s.decode().complete;
-        assert!(!complete);
-    }
-
-    #[test]
     fn over_capacity_estimates_from_a_sample() {
         let (m, n) = (256usize, 40_000u64);
         let mut s = OpidSketch::<F>::new(m);

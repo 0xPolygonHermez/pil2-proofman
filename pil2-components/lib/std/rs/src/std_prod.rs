@@ -1,8 +1,6 @@
-use std::sync::{atomic::Ordering, Arc, RwLock};
+use std::sync::{Arc, RwLock};
 
 use proofman_fields::PrimeField64;
-
-use rustc_hash::FxHashMap;
 
 use proofman_util::{timer_start_info, timer_stop_and_log_info};
 use proofman_witness::WitnessComponent;
@@ -10,8 +8,8 @@ use proofman_common::{skip_prover_instance, ProofmanError, BufferPool, DebugInfo
 use proofman_hints::{acc_mul_hint_fields, get_hint_ids_by_name, mul_hint_fields, update_airgroupvalue, HintFieldOptions};
 
 use crate::{
-    get_global_hint_field_constant_a_as, get_global_hint_field_constant_as, DebugData, DebugDataInfo, DebugDataFast,
-    STD_MODE_DEFAULT, STD_MODE_ONE_INSTANCE, extract_hint_fields, print_std_debug_info,
+    get_global_hint_field_constant_a_as, get_global_hint_field_constant_as, BusDebugState, STD_MODE_DEFAULT,
+    STD_MODE_ONE_INSTANCE,
 };
 
 pub struct StdProd<F: PrimeField64> {
@@ -19,10 +17,7 @@ pub struct StdProd<F: PrimeField64> {
     std_mode: Vec<usize>,
     airgroup_ids: Vec<usize>,
     air_ids: Vec<usize>,
-    debug_data: RwLock<DebugData>,
-    debug_data_info: RwLock<DebugDataInfo>,
-    debug_data_fast: RwLock<DebugDataFast<F>>,
-    _phantom: std::marker::PhantomData<F>,
+    bus: BusDebugState<F>,
 }
 
 impl<F: PrimeField64> StdProd<F> {
@@ -36,10 +31,7 @@ impl<F: PrimeField64> StdProd<F> {
                 std_mode: Vec::new(),
                 airgroup_ids: Vec::new(),
                 air_ids: Vec::new(),
-                debug_data: RwLock::new(FxHashMap::default()),
-                debug_data_info: RwLock::new(FxHashMap::default()),
-                debug_data_fast: RwLock::new(DebugDataFast::default()),
-                _phantom: std::marker::PhantomData,
+                bus: BusDebugState::default(),
             }));
         };
 
@@ -48,30 +40,18 @@ impl<F: PrimeField64> StdProd<F> {
         let airgroup_ids = get_global_hint_field_constant_a_as::<usize, F>(sctx, std_prod_users, "airgroup_ids")?;
         let air_ids = get_global_hint_field_constant_a_as::<usize, F>(sctx, std_prod_users, "air_ids")?;
 
-        Ok(Arc::new(Self {
-            num_users,
-            std_mode,
-            airgroup_ids,
-            air_ids,
-            debug_data: RwLock::new(FxHashMap::default()),
-            debug_data_info: RwLock::new(FxHashMap::default()),
-            debug_data_fast: RwLock::new(DebugDataFast::default()),
-            _phantom: std::marker::PhantomData,
-        }))
+        Ok(Arc::new(Self { num_users, std_mode, airgroup_ids, air_ids, bus: BusDebugState::default() }))
     }
 }
 
 impl<F: PrimeField64> WitnessComponent<F> for StdProd<F> {
-    // A run that aborted before `end` leaves its partial bus data behind.
     fn execute(
         &self,
-        _pctx: Arc<ProofCtx<F>>,
+        pctx: Arc<ProofCtx<F>>,
         _sctx: Arc<SetupCtx<F>>,
         _global_ids: &RwLock<Vec<usize>>,
     ) -> ProofmanResult<()> {
-        self.debug_data.write().unwrap().clear();
-        self.debug_data_info.write().unwrap().clear();
-        *self.debug_data_fast.write().unwrap() = DebugDataFast::default();
+        self.bus.reset(pctx.debug_info.read().unwrap().bus.capacity);
         Ok(())
     }
 
@@ -197,57 +177,15 @@ impl<F: PrimeField64> WitnessComponent<F> for StdProd<F> {
 
     fn debug(&self, pctx: Arc<ProofCtx<F>>, sctx: Arc<SetupCtx<F>>, instance_ids: &[usize]) -> ProofmanResult<()> {
         timer_start_info!(DEBUG_MODE_PROD);
-        // With the GPU the trace is on the device, where proofman sketches it (bus_sketch.cu).
-        if self.num_users > 0 && !pctx.bus_debug_on_device.load(Ordering::Relaxed) {
-            let debug_hashes = pctx.debug_info.read().unwrap().bus.trace_hashes.clone();
-            // Find which instances is using the std_prod
-            let instances = pctx.dctx_get_instances();
-            let my_instances = pctx.dctx_get_process_instances();
-            let mut global_instance_ids = Vec::new();
-            for i in 0..self.num_users {
-                let airgroup_id = self.airgroup_ids[i];
-                let air_id = self.air_ids[i];
-
-                // Get all air instances ids for this airgroup and air_id
-                for instance_id in my_instances.iter() {
-                    if instances[*instance_id].airgroup_id == airgroup_id
-                        && instances[*instance_id].air_id == air_id
-                        && instance_ids.contains(instance_id)
-                        && !skip_prover_instance(&pctx, *instance_id)?.0
-                    {
-                        global_instance_ids.push(instance_id);
-                    }
-                }
-            }
-
-            for global_instance_id in global_instance_ids {
-                extract_hint_fields(
-                    &pctx,
-                    &sctx,
-                    *global_instance_id,
-                    &self.debug_data,
-                    &self.debug_data_info,
-                    &self.debug_data_fast,
-                    true,
-                    &debug_hashes,
-                )?;
-            }
-        }
+        let users = self.airgroup_ids.iter().copied().zip(self.air_ids.iter().copied());
+        self.bus.debug(&pctx, &sctx, users, instance_ids, true)?;
         timer_stop_and_log_info!(DEBUG_MODE_PROD);
         Ok(())
     }
 
     fn end(&self, pctx: Arc<ProofCtx<F>>, sctx: Arc<SetupCtx<F>>, debug_info: &DebugInfo) -> ProofmanResult<()> {
         if debug_info.bus.enabled {
-            print_std_debug_info(
-                &pctx,
-                &sctx,
-                &self.debug_data,
-                &self.debug_data_info,
-                &self.debug_data_fast,
-                debug_info,
-                true,
-            )?;
+            self.bus.end(&pctx, &sctx, debug_info, true);
         }
         Ok(())
     }

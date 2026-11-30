@@ -114,22 +114,14 @@ __device__ __forceinline__ void busAccAdd(unsigned long long *acc, uint64_t word
     if (l2 != 0) atomicAdd(&w[2], (unsigned long long)l2);
 }
 
-__device__ __forceinline__ int32_t busSlotOf(const BusSketchView &sk, uint64_t opid) {
-    uint32_t lo = 0, hi = sk.nSlots;
+// Index of `key` in the sorted `a[0..n)`, or -1.
+__device__ __forceinline__ int32_t busFind(const uint64_t *a, uint32_t n, uint64_t key) {
+    uint32_t lo = 0, hi = n;
     while (lo < hi) {
         const uint32_t mid = (lo + hi) / 2;
-        if (sk.sortedOpids[mid] < opid) lo = mid + 1; else hi = mid;
+        if (a[mid] < key) lo = mid + 1; else hi = mid;
     }
-    return (lo < sk.nSlots && sk.sortedOpids[lo] == opid) ? (int32_t)sk.sortedSlot[lo] : -1;
-}
-
-__device__ __forceinline__ int32_t busTraceIdx(const BusSketchView &sk, uint64_t hash) {
-    uint32_t lo = 0, hi = sk.nTrace;
-    while (lo < hi) {
-        const uint32_t mid = (lo + hi) / 2;
-        if (sk.traceHashes[mid] < hash) lo = mid + 1; else hi = mid;
-    }
-    return (lo < sk.nTrace && sk.traceHashes[lo] == hash) ? (int32_t)lo : -1;
+    return (lo < n && a[lo] == key) ? (int32_t)lo : -1;
 }
 
 __global__ void busSketchKernel(const BusHintDev *__restrict__ hints, const MulInsnDev *__restrict__ prog,
@@ -142,7 +134,8 @@ __global__ void busSketchKernel(const BusHintDev *__restrict__ hints, const MulI
         if (sel == 0) continue;
         int32_t slot = hd.slot;
         if (slot < 0) {
-            slot = busSlotOf(sk, mulEvalField(hd.busOff, hd.busLen, prog, bases, row, rowMask));
+            slot = busFind(sk.sortedOpids, sk.nSlots, mulEvalField(hd.busOff, hd.busLen, prog, bases, row, rowMask));
+            if (slot >= 0) slot = (int32_t)sk.sortedSlot[slot];
             if (slot < 0) { atomicAdd(sk.unknown, 1ULL); continue; }
         }
         const uint64_t c = hd.assumes ? mulNegFEHD(sel) : sel;
@@ -159,7 +152,7 @@ __global__ void busSketchKernel(const BusHintDev *__restrict__ hints, const MulI
 
         const uint64_t hash = busHash(v, len);
         if (sk.nTrace != 0) {
-            const int32_t t = busTraceIdx(sk, hash);
+            const int32_t t = busFind(sk.traceHashes, sk.nTrace, hash);
             if (t < 0) continue;
             const unsigned long long r = atomicAdd(sk.nRecs, 1ULL);
             if (r < sk.recCap)
@@ -211,7 +204,7 @@ struct BusSketchDev {
 struct BusSketchState {
     bool active = false;
     uint64_t m = 0, ms = 0, levels = 0, totalWords = 0, recCap = 0;
-    std::vector<uint64_t> opids, widths, slotBase, traceHashes;
+    std::vector<uint64_t> opids, slotBase, traceHashes;
     std::map<uint64_t, uint32_t> slotOf;
     std::map<int, BusSketchDev> dev;                                   // by gpu id
     std::map<std::pair<uint64_t, uint64_t>, BusPlan> plans;            // by (airgroup, air)
@@ -359,7 +352,6 @@ uint64_t bus_sketch_init_gpu(void *d_buffers_, uint64_t *opids, uint64_t *widths
     st.recCap = nTrace != 0 ? recCap : 0;
     st.traceHashes.assign(traceHashes, traceHashes + nTrace);
     st.opids.assign(opids, opids + nSlots);
-    st.widths.assign(widths, widths + nSlots);
     std::vector<uint32_t> width32(nSlots);
     for (uint64_t s = 0; s < nSlots; ++s) {
         st.slotOf[opids[s]] = (uint32_t)s;
@@ -476,9 +468,7 @@ uint64_t bus_sketch_instance_gpu(void *pSetupCtx, uint64_t airgroupId, uint64_t 
 }
 
 // Sums every GPU's sketch into `out` (`outLen` canonical field elements, slot after slot) and frees
-// it. Returns how many rows named an untracked computed bus or overflowed their slot.
-// Returns the rows of computed buses no slot tracks; `tooWide` gets those with a tuple wider than
-// their slot.
+// it. Returns the rows of computed buses no slot tracks; `tooWide` gets those wider than their slot.
 uint64_t bus_sketch_collect_gpu(void *d_buffers_, uint64_t *out, uint64_t outLen, uint64_t *tooWide) {
     (void)d_buffers_;
     std::lock_guard<std::mutex> lk(busMutex());

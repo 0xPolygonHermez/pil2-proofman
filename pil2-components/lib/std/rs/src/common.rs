@@ -1,9 +1,7 @@
 use std::sync::Arc;
 use proofman_fields::PrimeField64;
 
-use proofman_common::{
-    bus_hash_finish, bus_hash_step, ProofCtx, ProofmanError, ProofmanResult, SetupCtx, Setup, BUS_HASH_SEED,
-};
+use proofman_common::{bus_hash, ProofCtx, ProofmanError, ProofmanResult, SetupCtx, Setup};
 use proofman_hints::{
     get_hint_field_constant, get_hint_field_constant_a, get_hint_field_constant_gc, get_hint_field_gc_constant_a,
     HintFieldOptions, HintFieldOutput, HintFieldValue,
@@ -48,24 +46,19 @@ pub fn normalize_vals<F: PrimeField64>(vals: &[HintFieldOutput<F>]) -> &[HintFie
     &vals[..=last_non_zero] // slice, no allocation
 }
 
-/// proofman_common::bus_hash of a bus value (shared with the GPU), without allocating: it runs per row.
+/// A bus value's canonical elements, extension components in order.
+pub fn bus_elems<F: PrimeField64>(vals: &[HintFieldOutput<F>]) -> impl Iterator<Item = u64> + '_ {
+    vals.iter()
+        .flat_map(|v| match v {
+            HintFieldOutput::Field(f) => std::slice::from_ref(f),
+            HintFieldOutput::FieldExtended(e) => &e.value[..],
+        })
+        .map(|x| x.as_canonical_u64())
+}
+
+/// proofman_common::bus_hash of a bus value (shared with the GPU).
 pub fn hash_vals<F: PrimeField64>(norm_vals: &[HintFieldOutput<F>]) -> u64 {
-    let (mut h, mut n) = (BUS_HASH_SEED, 0u64);
-    for v in norm_vals {
-        match v {
-            HintFieldOutput::Field(f) => {
-                h = bus_hash_step(h, f.as_canonical_u64());
-                n += 1;
-            }
-            HintFieldOutput::FieldExtended(ef) => {
-                for x in &ef.value {
-                    h = bus_hash_step(h, x.as_canonical_u64());
-                    n += 1;
-                }
-            }
-        }
-    }
-    bus_hash_finish(h, n)
+    bus_hash(bus_elems(norm_vals))
 }
 
 // Helper to extract hint fields
