@@ -245,6 +245,24 @@ impl MpiCtx {
         }
     }
 
+    /// Whether every rank passed the same `value`. Every rank must call this.
+    pub fn all_equal(&self, value: u64) -> bool {
+        #[cfg(feature = "mpi")]
+        {
+            if self.n_processes <= 1 {
+                return true;
+            }
+            let mut all = vec![0u64; self.n_processes as usize];
+            self.world.all_gather_into(&value, &mut all[..]);
+            all.iter().all(|&v| v == value)
+        }
+        #[cfg(not(feature = "mpi"))]
+        {
+            let _ = value;
+            true
+        }
+    }
+
     pub fn distribute_roots(&self, values: Vec<u64>) -> Vec<u64> {
         #[cfg(feature = "mpi")]
         {

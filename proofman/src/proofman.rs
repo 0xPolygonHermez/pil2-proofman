@@ -1806,6 +1806,25 @@ where
         self._verify_proof_constraints(debug_info)
     }
 
+    /// Each rank keeps its own publics and proof values, and nothing merges them: a witness that sets
+    /// them in one instance's `calculate_witness` leaves the other ranks without them.
+    fn check_publics_agree(&self) -> ProofmanResult<()> {
+        let publics = self.pctx.get_publics().iter().map(|v| v.as_canonical_u64()).collect::<Vec<_>>();
+        let proof_values = self.pctx.get_proof_values_by_stage(1);
+        let hash = publics
+            .into_iter()
+            .chain(proof_values.iter().map(|v| v.as_canonical_u64()))
+            .fold(0xcbf2_9ce4_8422_2325u64, |h, x| (h ^ x).wrapping_mul(0x0100_0000_01b3).rotate_left(17));
+        if self.mpi_ctx.all_equal(hash) {
+            return Ok(());
+        }
+        Err(ProofmanError::ProofmanError(
+            "publics or stage-1 proof values differ between MPI ranks: set them on every rank (execute, \
+             register_witness or the planning), not in the calculate_witness of one instance"
+                .into(),
+        ))
+    }
+
     pub fn verify_proof_constraints_from_lib(&self, debug_info: &DebugInfo) -> ProofmanResult<()> {
         self._verify_proof_constraints(debug_info)
     }
@@ -1971,6 +1990,7 @@ where
         self.check_cancel(true)?;
 
         self.wcm.end(debug_info)?;
+        self.check_publics_agree()?;
 
         let check_global_constraints = !debug_info.skip_prover_instances
             && debug_info.std_mode.debug_values.is_empty()
@@ -3675,6 +3695,7 @@ where
 
             // Per-airgroup contributions: gather all workers, then aggregate per airgroup.
             let n_airgroups_c = self.pctx.global_info.air_groups.len();
+            self.check_publics_agree()?;
             let flat: Vec<u64> = internal_contribution.iter().flatten().copied().collect();
             let all_internal_partial_contributions = self.mpi_ctx.distribute_roots(flat);
             let n_workers_gathered = all_internal_partial_contributions.len() / (n_airgroups_c * contributions_size);
