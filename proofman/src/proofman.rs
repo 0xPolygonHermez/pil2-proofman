@@ -1690,6 +1690,11 @@ where
 
         self.set_partition(1, vec![0], 0)?;
 
+        if self.pctx.gpu && debug_info.bus.enabled {
+            return Err(ProofmanError::InvalidConfiguration(
+                "bus debug on the GPU runs in verify-constraints (-d); debug-info has no device sketch".into(),
+            ));
+        }
         self.pctx.set_debug_info(debug_info);
         self.reset_debug_output(debug_info);
         self.cancellation_info.write_recover().reset();
@@ -1837,7 +1842,7 @@ where
     /// Every tracked opid of the bus debug hints, with whether it is a product bus and its cell
     /// width (3 + its longest tuple), as the device sketch lays them out.
     fn gpu_bus_slots(&self, debug_info: &DebugInfo) -> ProofmanResult<Vec<(u64, bool, usize)>> {
-        let mut slots: BTreeMap<u64, (bool, usize)> = BTreeMap::new();
+        let mut slots: BTreeMap<(u64, bool), usize> = BTreeMap::new();
         for (airgroup_id, airs) in self.pctx.global_info.airs.iter().enumerate() {
             for air_id in 0..airs.len() {
                 let setup = self.sctx.get_setup(airgroup_id, air_id)?;
@@ -1857,15 +1862,15 @@ where
                             get_hint_field_constant_a_as(pctx, setup, airgroup_id, air_id, hint, "opids", opts)?;
                         for opid in opids {
                             if debug_info.bus.tracks(opid) {
-                                let slot = slots.entry(opid).or_insert((is_prod, 0));
-                                slot.1 = slot.1.max(3 + len);
+                                let width = slots.entry((opid, is_prod)).or_insert(0);
+                                *width = (*width).max(3 + len);
                             }
                         }
                     }
                 }
             }
         }
-        Ok(slots.into_iter().map(|(opid, (is_prod, width))| (opid, is_prod, width)).collect())
+        Ok(slots.into_iter().map(|((opid, is_prod), width)| (opid, is_prod, width)).collect())
     }
 
     /// With the GPU the bus debug runs on the device (bus_sketch.cu): allocate its sketch, or for the
@@ -1883,7 +1888,8 @@ where
         if slots.is_empty() {
             return Ok(slots);
         }
-        let opids: Vec<u64> = slots.iter().map(|s| s.0).collect();
+        // As busKey in bus_sketch.cu: a sum and a product bus may share an opid.
+        let opids: Vec<u64> = slots.iter().map(|s| (s.0 << 1) | s.1 as u64).collect();
         let widths: Vec<u64> = slots.iter().map(|s| s.2 as u64).collect();
         match bus_sketch_init_c(
             self.pctx.get_device_buffers_ptr(),
