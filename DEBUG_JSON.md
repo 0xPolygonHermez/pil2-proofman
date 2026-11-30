@@ -4,9 +4,8 @@
 `-d`, every bus (lookups, permutations, connections: whatever goes through the std `gsum`/`gprod`).
 
 - `-d` with no file: everything, bus included.
-- `-d debug.json`: what the file asks for. Every section is optional and a missing one keeps the
-  plain `verify-constraints` behaviour, so the bus is checked only when the file has a `bus`
-  section (`{"bus": {}}` is the same as `-d`; `{}` is a plain run).
+- `-d debug.json`: the same, narrowed by the file. Every section is optional and only changes
+  what it names; `{}` is the same as `-d`. `"bus": {"enabled": false}` turns the bus check off.
 
 ## How the bus check works
 
@@ -36,7 +35,7 @@ prints the ones it could recover and says so; raise `bus.capacity` or narrow dow
 ### Detail pass
 
 Where a value was assumed or proven (air, instance, hint, rows) cannot be kept without storing
-every value of the run. Instead, the run writes `debug_trace.json` next to `output.file_path`: a
+every value of the run. Instead, the run writes `output.trace_path` (`tmp/debug_trace.json`): a
 config whose `bus.trace_hashes` lists the unmatched values. Rerunning with it tracks only those
 values, with their rows and their assume and prove counts. It keeps only the `bus` opids and the
 `output` section of the original file: add back `instances` or `global_constraints` if you need
@@ -63,8 +62,11 @@ With `--gpu` both passes run on the device and give the same results as on the C
   },
   "constraints": { "max_print": 10 },
   "global_constraints": { "enabled": true, "ids": [0, 3] },
-  "bus": { "opids": [1, 7], "max_print": 10, "capacity": 4096, "trace_hashes": ["0x4a93a1de3236b1a8"] },
-  "output": { "to_file": false, "file_path": "tmp/debug.log", "report_path": "tmp/debug_report.json" }
+  "bus": { "enabled": true, "opids": [1, 7], "max_print": 10, "capacity": 4096 },
+  "output": {
+    "to_file": false, "file_path": "tmp/debug.log",
+    "report_path": "tmp/debug_report.json", "trace_path": "tmp/debug_trace.json"
+  }
 }
 ```
 
@@ -90,8 +92,7 @@ Unknown keys are an error, so a typo or an old-format file does not silently do 
 
 ### `bus`
 
-Its presence turns the bus check on.
-
+- `enabled` (default `true`): `false` skips the bus check.
 - `opids`: only these buses. Empty means all.
 - `max_print` (default 10): values printed per group.
 - `capacity` (default 4096): cells per sketch partition, see above. Host memory is about
@@ -100,12 +101,18 @@ Its presence turns the bus check on.
   allocated up front for every tracked opid.
 - `trace_hashes`: run the detail pass over these values (hex or decimal) instead of the sketch.
   Normally taken from the generated `debug_trace.json`.
+- `trace_values`: the same, naming the values themselves: each one a tuple of strings, decimal or
+  `0x` hex, an extension element written `"[a, b, c]"`. For example
+  `"trace_values": [["1302180"], ["0", "1", "[5, 0, 7]"]]`.
 
 ### `output`
 
-- `to_file` (default `false`): write the detail pass to `file_path` instead of stdout.
-- `file_path` (default `tmp/debug.log`). `debug_trace.json` is written in the same directory.
+- `to_file` (default `false`): write the unmatched values (both passes) to `file_path` instead
+  of the log; the log keeps the per-opid summary. The file is emptied when the run starts.
+- `file_path` (default `tmp/debug.log`).
 - `report_path`: also write the findings as JSON (below).
+- `trace_path` (default `tmp/debug_trace.json`): where a run with unmatched values writes the
+  config of its detail pass.
 
 ## Report
 
@@ -155,10 +162,10 @@ as JSON. Field elements and hashes are strings, since JSON numbers lose precisio
 | `skip_prover_instances: true` | `instances.mode: "only_listed"` (tables are now kept) |
 | `global_constraints: [...]` | `global_constraints.ids` |
 | `n_print_constraints` | `constraints.max_print` |
-| `std_mode` | `bus` |
+| `std_mode` | `bus` (now on by default with `-d`) |
 | `std_mode.n_vals` | `bus.max_print` |
 | `std_mode.fast_mode` | gone: the sketch reports the values in one pass |
-| `std_mode.debug_values` | `bus.trace_hashes` |
+| `std_mode.debug_values` | `bus.trace_values` (or `bus.trace_hashes`) |
 | `std_mode.print_to_file` | `output.to_file` |
 | `store_row_info` | gone: the detail pass always stores rows |
 | per-instance `hint_ids`, `rows` | gone |

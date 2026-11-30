@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use proofman_fields::PrimeField64;
 use serde::{Deserialize, Serialize};
@@ -15,6 +15,31 @@ pub const DEFAULT_PRINT_VALS: usize = 10;
 /// Cells per partition of each opid's bus sketch; it recovers up to ~0.8x3x this many unmatched values.
 pub const DEFAULT_SKETCH_CAPACITY: usize = 4096;
 pub const DEFAULT_DEBUG_LOG: &str = "tmp/debug.log";
+pub const DEFAULT_DEBUG_TRACE: &str = "tmp/debug_trace.json";
+
+/// Goldilocks, the field bus values live in when `debug.json` names them.
+const BUS_FIELD_ORDER: u64 = 0xFFFF_FFFF_0000_0001;
+pub const BUS_HASH_SEED: u64 = 0x243f_6a88_85a3_08d3;
+
+#[inline(always)]
+pub fn bus_hash_step(h: u64, x: u64) -> u64 {
+    (h ^ x).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(29)
+}
+
+#[inline(always)]
+pub fn bus_hash_finish(h: u64, n_elems: u64) -> u64 {
+    let mut x = h ^ n_elems.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    x ^= x >> 33;
+    x = x.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    x ^ (x >> 33)
+}
+
+/// Hash of a bus value over its canonical elements, extension components in order. The GPU bus
+/// sketch (pil2-stark/src/starkpil/bus_sketch.cu) computes the same function: change both or neither.
+pub fn bus_hash(elems: impl IntoIterator<Item = u64>) -> u64 {
+    let (h, n) = elems.into_iter().fold((BUS_HASH_SEED, 0u64), |(h, n), x| (bus_hash_step(h, x), n + 1));
+    bus_hash_finish(h, n)
+}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum InstancesMode {
@@ -61,22 +86,22 @@ impl BusDebug {
 
 #[derive(Debug, Clone)]
 pub struct OutputConfig {
-    /// Detailed bus output goes to `file_path` instead of stdout.
+    /// The bus values go to `file_path` instead of the log; the summary stays in the log.
     pub to_file: bool,
     pub file_path: PathBuf,
     pub report_path: Option<PathBuf>,
+    /// Where a run with unmatched values writes the `debug.json` of its detail pass.
+    pub trace_path: PathBuf,
 }
 
 impl Default for OutputConfig {
     fn default() -> Self {
-        Self { to_file: false, file_path: PathBuf::from(DEFAULT_DEBUG_LOG), report_path: None }
-    }
-}
-
-impl OutputConfig {
-    /// Where the bus debug writes the `debug.json` of its detail pass.
-    pub fn trace_config_path(&self) -> PathBuf {
-        self.file_path.parent().unwrap_or(Path::new(".")).join("debug_trace.json")
+        Self {
+            to_file: false,
+            file_path: PathBuf::from(DEFAULT_DEBUG_LOG),
+            report_path: None,
+            trace_path: PathBuf::from(DEFAULT_DEBUG_TRACE),
+        }
     }
 }
 
@@ -321,12 +346,15 @@ struct GlobalConstraintsJson {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BusJson {
+    enabled: Option<bool>,
     #[serde(default)]
     opids: Vec<u64>,
     max_print: Option<usize>,
     capacity: Option<usize>,
     #[serde(default)]
     trace_hashes: Vec<String>,
+    #[serde(default)]
+    trace_values: Vec<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -336,6 +364,35 @@ struct OutputJson {
     to_file: bool,
     file_path: Option<PathBuf>,
     report_path: Option<PathBuf>,
+    trace_path: Option<PathBuf>,
+}
+
+/// The hash of a bus value written as strings: an element is a number, or `[a, b, c]` for an
+/// extension element. Trailing zero elements are dropped, as the bus does (keeping at least one).
+fn trace_value_hash(tuple: &[String]) -> ProofmanResult<u64> {
+    let mut elems: Vec<Vec<u64>> = tuple
+        .iter()
+        .map(|e| {
+            let e = e.trim();
+            let parts: Vec<&str> = match e.strip_prefix('[').and_then(|e| e.strip_suffix(']')) {
+                Some(inner) => inner.split(',').collect(),
+                None => vec![e],
+            };
+            if parts.len() != 1 && parts.len() != 3 {
+                return Err(ProofmanError::InvalidConfiguration(format!(
+                    "debug.json: bus.trace_values element {e:?} is neither a number nor [a, b, c]"
+                )));
+            }
+            parts.iter().map(|x| parse_u64(x).map(|v| v % BUS_FIELD_ORDER)).collect()
+        })
+        .collect::<ProofmanResult<_>>()?;
+    while elems.len() > 1 && elems.last().unwrap().iter().all(|&x| x == 0) {
+        elems.pop();
+    }
+    if elems.is_empty() {
+        return Err(ProofmanError::InvalidConfiguration("debug.json: empty bus.trace_values tuple".into()));
+    }
+    Ok(bus_hash(elems.into_iter().flatten()))
 }
 
 fn parse_u64(s: &str) -> ProofmanResult<u64> {
@@ -401,25 +458,32 @@ fn build_debug_info(
     info.global_constraints = global_enabled.unwrap_or(info.instances_mode == InstancesMode::All);
     info.global_constraint_ids = global_ids;
 
-    if let Some(b) = json.bus {
-        let capacity = b.capacity.unwrap_or(DEFAULT_SKETCH_CAPACITY);
-        if capacity == 0 {
-            return Err(ProofmanError::InvalidConfiguration("debug.json: bus.capacity must be > 0".into()));
-        }
-        info.bus = BusDebug {
-            enabled: true,
-            opids: b.opids,
-            max_print: b.max_print.unwrap_or(DEFAULT_PRINT_VALS),
-            capacity,
-            trace_hashes: b.trace_hashes.iter().map(|h| parse_u64(h)).collect::<ProofmanResult<_>>()?,
-        };
+    // A debug.json is a `-d` run, so the bus is checked unless the file turns it off.
+    let b = json.bus.unwrap_or_default();
+    let capacity = b.capacity.unwrap_or(DEFAULT_SKETCH_CAPACITY);
+    if capacity == 0 {
+        return Err(ProofmanError::InvalidConfiguration("debug.json: bus.capacity must be > 0".into()));
     }
+    let mut trace_hashes = b.trace_hashes.iter().map(|h| parse_u64(h)).collect::<ProofmanResult<Vec<_>>>()?;
+    for tuple in &b.trace_values {
+        trace_hashes.push(trace_value_hash(tuple)?);
+    }
+    trace_hashes.sort_unstable();
+    trace_hashes.dedup();
+    info.bus = BusDebug {
+        enabled: b.enabled.unwrap_or(true),
+        opids: b.opids,
+        max_print: b.max_print.unwrap_or(DEFAULT_PRINT_VALS),
+        capacity,
+        trace_hashes,
+    };
 
     if let Some(o) = json.output {
         info.output = OutputConfig {
             to_file: o.to_file,
             file_path: o.file_path.unwrap_or_else(|| PathBuf::from(DEFAULT_DEBUG_LOG)),
             report_path: o.report_path,
+            trace_path: o.trace_path.unwrap_or_else(|| PathBuf::from(DEFAULT_DEBUG_TRACE)),
         };
     }
 
@@ -444,7 +508,12 @@ pub fn json_to_debug_instances_map(proving_key_path: PathBuf, json_path: String)
 pub fn trace_config_json(opids: &[u64], hashes: &[&str], output: &OutputConfig) -> serde_json::Value {
     serde_json::json!({
         "bus": { "opids": opids, "trace_hashes": hashes },
-        "output": { "to_file": output.to_file, "file_path": output.file_path, "report_path": output.report_path },
+        "output": {
+            "to_file": output.to_file,
+            "file_path": output.file_path,
+            "report_path": output.report_path,
+            "trace_path": output.trace_path,
+        },
     })
 }
 
@@ -459,18 +528,31 @@ mod tests {
     }
 
     #[test]
-    fn empty_file_verifies_everything_without_bus() {
+    fn empty_file_is_a_full_debug_run() {
         let d = parse("{}").unwrap();
-        assert!(d.global_constraints && !d.bus.enabled);
+        assert!(d.global_constraints && d.bus.enabled);
+        assert!(!parse(r#"{"bus": {"enabled": false}}"#).unwrap().bus.enabled);
+        // A file that only narrows the instances keeps the bus check.
+        assert!(parse(r#"{"instances": {"mode": "only_listed"}}"#).unwrap().bus.enabled);
     }
 
     #[test]
-    fn bus_section_enables_bus_only() {
-        let d = parse(r#"{"bus": {"opids": [3], "trace_hashes": ["0x10", "17"]}}"#).unwrap();
+    fn bus_section_reads_its_fields() {
+        let d = parse(r#"{"bus": {"opids": [3], "trace_hashes": ["0x11", "16", "0x10"]}}"#).unwrap();
         assert!(d.bus.enabled && d.global_constraints);
         assert_eq!(d.bus.opids, vec![3]);
-        assert_eq!(d.bus.trace_hashes, vec![16, 17]);
+        assert_eq!(d.bus.trace_hashes, vec![16, 17], "sorted and deduplicated");
         assert_eq!(d.bus.capacity, DEFAULT_SKETCH_CAPACITY);
+    }
+
+    #[test]
+    fn trace_values_hash_like_the_bus() {
+        let d = parse(r#"{"bus": {"trace_values": [["5", "0x9", "0"], ["[1, 2, 3]"]]}}"#).unwrap();
+        let mut want = vec![bus_hash([5, 9]), bus_hash([1, 2, 3])];
+        want.sort_unstable();
+        assert_eq!(d.bus.trace_hashes, want, "trailing zeros dropped, extension flattened");
+        assert!(parse(r#"{"bus": {"trace_values": [["[1, 2]"]]}}"#).is_err());
+        assert!(parse(r#"{"bus": {"trace_values": [["x"]]}}"#).is_err());
     }
 
     #[test]

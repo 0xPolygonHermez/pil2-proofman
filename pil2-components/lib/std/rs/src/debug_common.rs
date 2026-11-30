@@ -298,7 +298,7 @@ pub fn print_std_debug_info<F: PrimeField64>(
             is_prod,
             debug_hashes,
         )?;
-        check_invalid_opids(pctx, std::mem::take(&mut *debug_data_fast), debug_info.bus.max_print);
+        check_invalid_opids(pctx, std::mem::take(&mut *debug_data_fast), debug_info);
     } else {
         let mut debug_data_t = debug_data.write().unwrap();
         let mut debug_data_info_t = debug_data_info.write().unwrap();

@@ -1,5 +1,5 @@
 use std::{
-    fs::{self, File},
+    fs,
     io::{self, Write},
 };
 
@@ -380,7 +380,8 @@ fn write_debug_info<F: PrimeField64>(
             let mut to_file = false;
             if print_to_file {
                 let dir = file_path.parent().filter(|d| !d.as_os_str().is_empty());
-                match dir.map_or(Ok(()), fs::create_dir_all).and_then(|_| File::create(&file_path)) {
+                let append = |p: &std::path::Path| fs::OpenOptions::new().create(true).append(true).open(p);
+                match dir.map_or(Ok(()), fs::create_dir_all).and_then(|_| append(&file_path)) {
                     Ok(file) => {
                         output = Box::new(file);
                         to_file = true;
