@@ -1982,6 +1982,29 @@ where
         Ok(())
     }
 
+    /// Each rank keeps its own publics and proof values, and nothing merges them: a witness that sets
+    /// them in one instance's `calculate_witness` leaves the other ranks without them.
+    fn check_publics_agree(&self) -> ProofmanResult<()> {
+        // A BLAKE3 digest: fixed-size traffic, and no crafted collision lets ranks disagree unnoticed.
+        let mut hasher = blake3::Hasher::new();
+        let publics = self.pctx.get_publics().iter().map(|v| v.as_canonical_u64()).collect::<Vec<_>>();
+        let proof_values = self.pctx.get_proof_values_by_stage(1);
+        hasher.update(&(publics.len() as u64).to_le_bytes());
+        for v in publics.into_iter().chain(proof_values.iter().map(|v| v.as_canonical_u64())) {
+            hasher.update(&v.to_le_bytes());
+        }
+        let digest = hasher.finalize();
+        let words: Vec<u64> = digest.as_bytes().chunks(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect();
+        if self.mpi_ctx.all_equal(&words) {
+            return Ok(());
+        }
+        Err(ProofmanError::ProofmanError(
+            "publics or stage-1 proof values differ between MPI ranks: set them on every rank (execute, \
+             register_witness or the planning), not in the calculate_witness of one instance"
+                .into(),
+        ))
+    }
+
     /// What the last bus debug found (empty when every bus matched or bus debug was off).
     pub fn get_debug_report(&self) -> DebugReport {
         self.pctx.debug_report.read().unwrap().clone()
@@ -2198,8 +2221,14 @@ where
         self.check_cancel(true)?;
 
         self.collect_gpu_bus_sketch(&gpu_bus_slots, debug_info)?;
-        self.wcm.end(debug_info)?;
+        // Every rank must reach the collective below, even one whose end failed.
+        let ended = self.wcm.end(debug_info);
+        if !self.mpi_ctx.all_finished_ok(ended.is_ok()) {
+            ended?;
+            return Err(ProofmanError::ProofmanError("another MPI rank failed to end the witness".into()));
+        }
         self.write_debug_report(debug_info);
+        self.check_publics_agree()?;
 
         if debug_info.global_constraints {
             let airgroup_values_air_instances = airgroup_values_air_instances.lock().unwrap();
