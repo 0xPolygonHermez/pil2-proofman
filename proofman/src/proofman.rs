@@ -1809,13 +1809,9 @@ where
     /// Each rank keeps its own publics and proof values, and nothing merges them: a witness that sets
     /// them in one instance's `calculate_witness` leaves the other ranks without them.
     fn check_publics_agree(&self) -> ProofmanResult<()> {
-        let publics = self.pctx.get_publics().iter().map(|v| v.as_canonical_u64()).collect::<Vec<_>>();
-        let proof_values = self.pctx.get_proof_values_by_stage(1);
-        let hash = publics
-            .into_iter()
-            .chain(proof_values.iter().map(|v| v.as_canonical_u64()))
-            .fold(0xcbf2_9ce4_8422_2325u64, |h, x| (h ^ x).wrapping_mul(0x0100_0000_01b3).rotate_left(17));
-        if self.mpi_ctx.all_equal(hash) {
+        let mut values = self.pctx.get_publics().iter().map(|v| v.as_canonical_u64()).collect::<Vec<_>>();
+        values.extend(self.pctx.get_proof_values_by_stage(1).iter().map(|v| v.as_canonical_u64()));
+        if self.mpi_ctx.all_equal(&values) {
             return Ok(());
         }
         Err(ProofmanError::ProofmanError(
@@ -1989,7 +1985,12 @@ where
 
         self.check_cancel(true)?;
 
-        self.wcm.end(debug_info)?;
+        // Every rank must reach the collective below, even one whose end failed.
+        let ended = self.wcm.end(debug_info);
+        if !self.mpi_ctx.all_finished_ok(ended.is_ok()) {
+            ended?;
+            return Err(ProofmanError::ProofmanError("another MPI rank failed to end the witness".into()));
+        }
         self.check_publics_agree()?;
 
         let check_global_constraints = !debug_info.skip_prover_instances

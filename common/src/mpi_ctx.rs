@@ -245,20 +245,20 @@ impl MpiCtx {
         }
     }
 
-    /// Whether every rank passed the same `value`. Every rank must call this.
-    pub fn all_equal(&self, value: u64) -> bool {
+    /// Whether every rank passed the same `values` (of one length on all). Every rank must call this.
+    pub fn all_equal(&self, values: &[u64]) -> bool {
         #[cfg(feature = "mpi")]
         {
             if self.n_processes <= 1 {
                 return true;
             }
-            let mut all = vec![0u64; self.n_processes as usize];
-            self.world.all_gather_into(&value, &mut all[..]);
-            all.iter().all(|&v| v == value)
+            let mut all = vec![0u64; values.len() * self.n_processes as usize];
+            self.world.all_gather_into(values, &mut all[..]);
+            all.chunks(values.len().max(1)).all(|c| c == values)
         }
         #[cfg(not(feature = "mpi"))]
         {
-            let _ = value;
+            let _ = values;
             true
         }
     }
