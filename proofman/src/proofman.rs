@@ -1679,6 +1679,8 @@ where
         self.set_partition(1, vec![0], 0)?;
 
         self.pctx.set_debug_info(debug_info);
+        self.pctx.bus_debug_on_device.store(false, Ordering::Relaxed);
+        self.reset_debug_output(debug_info);
         self.cancellation_info.write_recover().reset();
         self.reset_unguarded()?;
         self.pctx.dctx_reset();
@@ -2013,8 +2015,14 @@ where
             let opids: Vec<u64> = report.buses.iter().map(|b| b.opid).collect();
             let hashes: Vec<&str> =
                 report.buses.iter().flat_map(|b| b.values.iter().map(|v| v.hash.as_str())).collect();
+            if hashes.is_empty() {
+                tracing::info!(
+                    "No unmatched value could be recovered: raise bus.capacity or narrow down with bus.opids"
+                );
+                return Ok(());
+            }
             let path = debug_info.output.trace_path.clone();
-            write(&path, serde_json::to_string_pretty(&trace_config_json(&opids, &hashes, &debug_info.output)))?;
+            write(&path, serde_json::to_string_pretty(&trace_config_json(&opids, &hashes, debug_info)))?;
             tracing::info!("To see where the unmatched values come from, rerun with -d {}", path.display());
         }
         Ok(())

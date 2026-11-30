@@ -162,6 +162,9 @@ pub fn skip_prover_instance<F: PrimeField64>(
     global_idx: usize,
 ) -> ProofmanResult<(bool, Option<InstancesInfo>)> {
     let debug_info = pctx.debug_info.read().unwrap();
+    if debug_info.instances_mode == InstancesMode::All && debug_info.debug_instances.is_empty() {
+        return Ok((false, None));
+    }
     let listed = |airgroup_id, air_id, air_instance_id| {
         debug_info
             .debug_instances
@@ -519,10 +522,41 @@ pub fn json_to_debug_instances_map(proving_key_path: PathBuf, json_path: String)
     build_debug_info(json, &global_info.air_groups, &air_names)
 }
 
-/// The `debug.json` of a detail pass over `opids`, restricted to the values in `hashes`.
-pub fn trace_config_json(opids: &[u64], hashes: &[&str], output: &OutputConfig) -> serde_json::Value {
+/// The `debug.json` of a detail pass over `opids`, restricted to the values in `hashes`, with the
+/// rest of `debug`'s configuration so it checks the same scope.
+pub fn trace_config_json(opids: &[u64], hashes: &[&str], debug: &DebugInfo) -> serde_json::Value {
+    let mut groups: Vec<_> = debug.debug_instances.iter().collect();
+    groups.sort_by_key(|(id, _)| **id);
+    let list: Vec<_> = groups
+        .into_iter()
+        .map(|(airgroup_id, airs)| {
+            let mut airs: Vec<_> = airs.iter().collect();
+            airs.sort_by_key(|(id, _)| **id);
+            let airs: Vec<_> = airs
+                .into_iter()
+                .map(|(air_id, instances)| {
+                    let mut instances: Vec<_> = instances.iter().collect();
+                    instances.sort_by_key(|(id, _)| **id);
+                    let instances: Vec<_> = instances
+                        .into_iter()
+                        .map(|(id, info)| serde_json::json!({ "instance_id": id, "constraints": info.constraints }))
+                        .collect();
+                    serde_json::json!({ "air_id": air_id, "instances": instances })
+                })
+                .collect();
+            serde_json::json!({ "airgroup_id": airgroup_id, "airs": airs })
+        })
+        .collect();
+    let mode = match debug.instances_mode {
+        InstancesMode::All => "all",
+        InstancesMode::OnlyListed => "only_listed",
+    };
+    let output = &debug.output;
     serde_json::json!({
-        "bus": { "opids": opids, "trace_hashes": hashes },
+        "instances": { "mode": mode, "skip_tables": debug.skip_tables, "list": list },
+        "constraints": { "max_print": debug.n_print_constraints },
+        "global_constraints": { "enabled": debug.global_constraints, "ids": debug.global_constraint_ids },
+        "bus": { "opids": opids, "trace_hashes": hashes, "max_print": debug.bus.max_print, "capacity": debug.bus.capacity },
         "output": {
             "to_file": output.to_file,
             "file_path": output.file_path,
@@ -590,6 +624,22 @@ mod tests {
     }
 
     #[test]
+    fn trace_config_keeps_the_scope() {
+        let d = parse(
+            r#"{"instances": {"mode": "only_listed", "list": [{"airgroup": "G", "airs": [{"air": "B", "instances": [{"instance_id": 2, "constraints": [1]}]}]}]},
+                "global_constraints": {"enabled": true, "ids": [0]}, "constraints": {"max_print": 3}, "bus": {"capacity": 64}}"#,
+        )
+        .unwrap();
+        let t = parse(&trace_config_json(&[7], &["0x10"], &d).to_string()).unwrap();
+        assert_eq!(t.instances_mode, InstancesMode::OnlyListed);
+        assert_eq!(t.debug_instances[&0][&1][&2].constraints, vec![1]);
+        assert!(t.global_constraints);
+        assert_eq!(t.global_constraint_ids, vec![0]);
+        assert_eq!(t.n_print_constraints, 3);
+        assert_eq!((t.bus.opids.clone(), t.bus.trace_hashes.clone(), t.bus.capacity), (vec![7], vec![16], 64));
+    }
+
+    #[test]
     fn fibonacci_example_parses() {
         let json: DebugJson =
             serde_json::from_str(include_str!("../../examples/fibonacci-square/src/debug.json")).unwrap();
@@ -608,8 +658,7 @@ mod tests {
 
     #[test]
     fn trace_config_round_trips() {
-        let out = OutputConfig::default();
-        let json = trace_config_json(&[7], &["0xabc"], &out).to_string();
+        let json = trace_config_json(&[7], &["0xabc"], &parse("{}").unwrap()).to_string();
         let d = parse(&json).unwrap();
         assert!(d.bus.enabled);
         assert_eq!(d.bus.trace_hashes, vec![0xabc]);
