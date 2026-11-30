@@ -14,6 +14,19 @@ pub const DEFAULT_N_PRINT_CONSTRAINTS: usize = 10;
 pub const DEFAULT_PRINT_VALS: usize = 10;
 /// Cells per partition of each opid's bus sketch; it recovers up to ~0.8x3x this many unmatched values.
 pub const DEFAULT_SKETCH_CAPACITY: usize = 4096;
+/// Sampled levels of each opid's sketch: level k (1..=this) only takes the values whose level hash has
+/// at least k leading zeros, so one of them decodes when level 0 holds too many values to.
+pub const SKETCH_LEVELS: usize = 12;
+
+/// Cells per partition of a sampled level: a sample of up to ~0.8x3x this many values is enough.
+pub fn sketch_sampled_capacity(capacity: usize) -> usize {
+    (capacity / 8).max(32)
+}
+
+/// Cells of one opid's sketch, every level included.
+pub fn sketch_cells(capacity: usize) -> usize {
+    3 * (capacity + SKETCH_LEVELS * sketch_sampled_capacity(capacity))
+}
 pub const DEFAULT_DEBUG_LOG: &str = "tmp/debug.log";
 pub const DEFAULT_DEBUG_TRACE: &str = "tmp/debug_trace.json";
 
@@ -231,6 +244,8 @@ pub struct BusReport {
     pub opid: u64,
     /// False when there were more unmatched values than the sketch could recover.
     pub complete: bool,
+    /// When not complete: unmatched values estimated from a sampled sketch level.
+    pub estimated_total: Option<u64>,
     pub values: Vec<BusValueReport>,
 }
 

@@ -445,7 +445,12 @@ fn write_debug_info<F: PrimeField64>(
         if len_overproven > 0 {
             writeln!(output).expect("Write error");
         }
-        pctx.debug_report.write().unwrap().buses.push(BusReport { opid, complete: true, values: report_values });
+        pctx.debug_report.write().unwrap().buses.push(BusReport {
+            opid,
+            complete: true,
+            estimated_total: None,
+            values: report_values,
+        });
     }
 
     /// Parses decimal value string and formats as hexadecimal and binary

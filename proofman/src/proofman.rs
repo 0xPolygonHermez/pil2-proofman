@@ -4,10 +4,10 @@ use proofman_fields::{new_transcript, ExtensionField, GoldilocksQuinticExtension
 use proofman_common::{
     calculate_fixed_tree, configured_num_threads, initialize_logger, load_const_pols, skip_prover_instance,
     CustomCommitValidation, CurveType, GlobalInfoAir, PolMap, RowInfo, DebugInfo, DebugReport, GpuBusSketch,
-    GpuBusTraceRecord, trace_config_json, MemoryHandler, MemoryHandlerRecursive, MpiCtx, ProofmanOptions, Proof,
-    ProofCtx, ProofOptions, ProofType, RankInfo, SetupCtx, SetupsVadcop, VerboseMode, WitnessPriority, MAX_INSTANCES,
-    PackedInfo, WITNESS_NOT_STAGED, WITNESS_STAGED, WITNESS_STAGED_RELEASED, WITNESS_STAGED_KIND, witness_staged_on,
-    witness_staged_gpu,
+    SKETCH_LEVELS, sketch_sampled_capacity, sketch_cells, GpuBusTraceRecord, trace_config_json, MemoryHandler,
+    MemoryHandlerRecursive, MpiCtx, ProofmanOptions, Proof, ProofCtx, ProofOptions, ProofType, RankInfo, SetupCtx,
+    SetupsVadcop, VerboseMode, WitnessPriority, MAX_INSTANCES, PackedInfo, WITNESS_NOT_STAGED, WITNESS_STAGED,
+    WITNESS_STAGED_RELEASED, WITNESS_STAGED_KIND, witness_staged_on, witness_staged_gpu,
 };
 use colored::Colorize;
 use proofman_hints::{aggregate_airgroupvals, expand_airgroup_values, get_hint_ids_by_name, HintFieldOptions};
@@ -1877,6 +1877,8 @@ where
             &opids,
             &widths,
             debug_info.bus.capacity as u64,
+            SKETCH_LEVELS as u64,
+            sketch_sampled_capacity(debug_info.bus.capacity) as u64,
             &Self::sorted_trace_hashes(debug_info),
             GPU_BUS_TRACE_RECORDS,
         ) {
@@ -1915,7 +1917,7 @@ where
             return self.collect_gpu_bus_trace(slots, debug_info);
         }
         let capacity = debug_info.bus.capacity;
-        let mut cells = vec![0u64; slots.iter().map(|s| 3 * capacity * s.2).sum()];
+        let mut cells = vec![0u64; slots.iter().map(|s| sketch_cells(capacity) * s.2).sum()];
         let skipped = bus_sketch_collect_c(self.pctx.get_device_buffers_ptr(), &mut cells);
         if skipped > 0 && debug_info.bus.opids.is_empty() {
             tracing::error!("bus debug: {skipped} rows named a bus no debug hint declares, or a longer tuple");
@@ -1923,7 +1925,7 @@ where
         let mut rest = cells.as_slice();
         let mut out = Vec::with_capacity(slots.len());
         for &(opid, is_prod, width) in slots {
-            let (mine, tail) = rest.split_at(3 * capacity * width);
+            let (mine, tail) = rest.split_at(sketch_cells(capacity) * width);
             rest = tail;
             out.push(GpuBusSketch { opid, is_prod, width, cells: mine.to_vec() });
         }

@@ -35,7 +35,7 @@ void gen_final_snark_proof_cpu(void *snark_prover, void *circomWitnessFinal, uin
 uint32_t register_host_memory_gpu(void *ptr, uint64_t size);
 void unregister_host_memory_gpu(void *ptr);
 void wait_trace_h2d_done_gpu(void *d_buffers, uint64_t stream_id, uint64_t instance_id);
-uint64_t bus_sketch_init_gpu(void *d_buffers, uint64_t *opids, uint64_t *widths, uint64_t nSlots, uint64_t capacity, uint64_t *traceHashes, uint64_t nTrace, uint64_t recCap);
+uint64_t bus_sketch_init_gpu(void *d_buffers, uint64_t *opids, uint64_t *widths, uint64_t nSlots, uint64_t capacity, uint64_t levels, uint64_t sampledCapacity, uint64_t *traceHashes, uint64_t nTrace, uint64_t recCap);
 uint64_t bus_sketch_instance_gpu(void *pSetupCtx, uint64_t airgroupId, uint64_t airId, uint64_t instanceId, void *d_buffers, uint64_t streamId, char *err, uint64_t errLen);
 uint64_t bus_sketch_collect_gpu(void *d_buffers, uint64_t *out, uint64_t outLen);
 uint64_t bus_trace_collect_gpu(void *d_buffers, uint64_t *recs, uint64_t recWords, uint64_t *vals, uint64_t valWords, uint64_t tuple, uint64_t *kept);
@@ -464,9 +464,9 @@ void wait_trace_h2d_done(void *d_buffers, uint64_t stream_id, uint64_t instance_
 }
 
 // Return 2 on a backend without a device sketch.
-uint64_t bus_sketch_init(void *d_buffers, uint64_t *opids, uint64_t *widths, uint64_t nSlots, uint64_t capacity, uint64_t *traceHashes, uint64_t nTrace, uint64_t recCap) {
+uint64_t bus_sketch_init(void *d_buffers, uint64_t *opids, uint64_t *widths, uint64_t nSlots, uint64_t capacity, uint64_t levels, uint64_t sampledCapacity, uint64_t *traceHashes, uint64_t nTrace, uint64_t recCap) {
     auto backend = active_backend.load(std::memory_order_acquire);
-    return backend->bus_sketch_init ? backend->bus_sketch_init(d_buffers, opids, widths, nSlots, capacity, traceHashes, nTrace, recCap) : 2;
+    return backend->bus_sketch_init ? backend->bus_sketch_init(d_buffers, opids, widths, nSlots, capacity, levels, sampledCapacity, traceHashes, nTrace, recCap) : 2;
 }
 
 uint64_t bus_sketch_instance(void *pSetupCtx, uint64_t airgroupId, uint64_t airId, uint64_t instanceId, void *d_buffers, uint64_t streamId, char *err, uint64_t errLen) {

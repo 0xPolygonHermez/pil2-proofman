@@ -3,7 +3,7 @@ use proofman_fields::PrimeField64;
 use proofman_common::{BusReport, BusValueReport, DebugInfo, ProofCtx, DEFAULT_SKETCH_CAPACITY};
 use proofman_hints::{format_hint_field_output_vec, HintFieldOutput};
 
-use crate::OpidSketch;
+use crate::{OpidSketch, SketchDecode};
 
 /// Per-opid sketch: zero exactly when the bus balances, and it recovers the unmatched values.
 /// Small vec-based map for ~10 opids. Linear search is faster than hashing for small N.
@@ -139,11 +139,15 @@ pub fn check_invalid_opids<F: PrimeField64>(
     );
     let mut details = String::new();
     for (opid, sketch) in invalid {
-        let (mut values, complete) = sketch.decode();
+        let SketchDecode { mut values, complete, estimated_total } = sketch.decode();
         values.sort_by_key(|v| (v.net_signed(), v.hash));
         let (assumed, proven): (Vec<_>, Vec<_>) = values.iter().partition(|v| v.net_signed() < 0);
-        let total = if complete { values.len().to_string() } else { format!("at least {}", values.len()) };
-        details.push_str(&format!("► opid {opid}: {total} unmatched values\n"));
+        let total = match (complete, estimated_total) {
+            (true, _) => format!("{} unmatched values", values.len()),
+            (false, Some(e)) => format!("~{e} unmatched values (estimated; a random sample of {} below)", values.len()),
+            (false, None) => format!("more than {} unmatched values", values.len()),
+        };
+        details.push_str(&format!("► opid {opid}: {total}\n"));
         for (label, group) in [("assumed but not proven", &assumed), ("proven but not assumed", &proven)] {
             if group.is_empty() {
                 continue;
@@ -162,8 +166,7 @@ pub fn check_invalid_opids<F: PrimeField64>(
             }
         }
         if !complete {
-            details
-                .push_str("  ⁃ more than the sketch can recover: raise bus.capacity or narrow down with bus.opids\n");
+            details.push_str("  ⁃ too many to recover them all: raise bus.capacity or narrow down with bus.opids\n");
         }
 
         let values = values
@@ -177,7 +180,7 @@ pub fn check_invalid_opids<F: PrimeField64>(
                 origins: Vec::new(),
             })
             .collect();
-        pctx.debug_report.write().unwrap().buses.push(BusReport { opid, complete, values });
+        pctx.debug_report.write().unwrap().buses.push(BusReport { opid, complete, estimated_total, values });
     }
 
     // The file was emptied when the run started; the sum and product buses both append.
