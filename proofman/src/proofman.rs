@@ -2080,8 +2080,9 @@ where
         self.cancellation_info.write_recover().reset();
         self.reset_unguarded()?;
         self.pctx.dctx_reset();
-        let gpu_bus_slots = self.init_gpu_bus_sketch(debug_info)?;
+        // Before init: a failed init must still clear the flag and free what it allocated.
         let _bus_guard = BusDebugGuard(&self.pctx);
+        let gpu_bus_slots = self.init_gpu_bus_sketch(debug_info)?;
         self.reset_debug_output(debug_info);
 
         let _ = self.exec()?;
