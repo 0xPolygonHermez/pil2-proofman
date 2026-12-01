@@ -114,7 +114,7 @@ __device__ __forceinline__ void busAccAdd(unsigned long long *acc, uint64_t word
     if (l2 != 0) atomicAdd(&w[2], (unsigned long long)l2);
 }
 
-// A slot is a (opid, sum/prod) pair: the two kinds of bus may reuse an opid.
+// A slot is a (opid, sum/prod) pair: the two kinds of bus may reuse an opid. Injective for opid < 2^63.
 __host__ __device__ __forceinline__ uint64_t busKey(uint64_t opid, uint32_t isProd) { return (opid << 1) | isProd; }
 
 // Index of `key` in the sorted `a[0..n)`, or -1.
@@ -138,7 +138,7 @@ __global__ void busSketchKernel(const BusHintDev *__restrict__ hints, const MulI
         int32_t slot = hd.slot;
         if (slot < 0) {
             const uint64_t busid = mulEvalField(hd.busOff, hd.busLen, prog, bases, row, rowMask);
-            slot = busFind(sk.sortedOpids, sk.nSlots, busKey(busid, hd.meta & 1));
+            slot = (busid >> 63) ? -1 : busFind(sk.sortedOpids, sk.nSlots, busKey(busid, hd.meta & 1));
             if (slot >= 0) slot = (int32_t)sk.sortedSlot[slot];
             if (slot < 0) { atomicAdd(sk.unknown, 1ULL); continue; }
         }
@@ -276,7 +276,7 @@ BusPlan busBuildPlan(SetupCtx &setupCtx, uint64_t airgroupId, uint64_t airId, co
 
             BusHintDev hd{};
             if (bus->operand == opType::number) {
-                auto it = st.slotOf.find(busKey(bus->value, isProd));
+                auto it = (bus->value >> 63) ? st.slotOf.end() : st.slotOf.find(busKey(bus->value, isProd));
                 if (it == st.slotOf.end()) continue;   // an opid left out by bus.opids
                 hd.slot = (int32_t)it->second;
             } else {

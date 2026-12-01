@@ -271,7 +271,12 @@ impl<F: PrimeField64> BusDebugState<F> {
                 if let Err(e) = extract_global_hint_fields(pctx, sctx, &mut Sink::Sketch(&mut fast), is_prod) {
                     tracing::error!("bus debug: global hints: {e}");
                 }
-                check_invalid_opids(pctx, std::mem::replace(&mut *fast, DebugDataFast::new(capacity)), debug_info);
+                check_invalid_opids(
+                    pctx,
+                    std::mem::replace(&mut *fast, DebugDataFast::new(capacity)),
+                    debug_info,
+                    is_prod,
+                );
             }
         } else {
             let (mut data, mut info) = (self.data.write().unwrap(), self.info.write().unwrap());
@@ -300,7 +305,7 @@ impl<F: PrimeField64> BusDebugState<F> {
                 {
                     tracing::error!("bus debug: global hints: {e}");
                 }
-                print_debug_info(pctx, sctx, debug_info, &mut data, &mut info);
+                print_debug_info(pctx, sctx, debug_info, &mut data, &mut info, is_prod);
             }
             data.clear();
             info.clear();

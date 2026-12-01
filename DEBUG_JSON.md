@@ -131,6 +131,7 @@ as JSON. Field elements and hashes are strings, since JSON numbers lose precisio
   "buses": [
     {
       "opid": 1,
+      "is_prod": false,
       "complete": true,
       "estimated_total": null,
       "values": [
@@ -156,6 +157,7 @@ as JSON. Field elements and hashes are strings, since JSON numbers lose precisio
 ```
 
 - `buses` lists only the opids that do not balance; empty means every bus matched.
+- `is_prod`: product bus or sum bus; the two may reuse an opid, so `(opid, is_prod)` names a bus.
 - `complete`: false when the sketch could not recover every unmatched value; `values` is then a
   random sample.
 - `estimated_total`: when not complete, the estimated number of unmatched values (`null` when

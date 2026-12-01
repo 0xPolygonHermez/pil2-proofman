@@ -233,6 +233,8 @@ impl DebugReport {
 #[derive(Debug, Clone, Serialize)]
 pub struct BusReport {
     pub opid: u64,
+    /// Product bus (`gprod`) or sum bus (`gsum`): the two may reuse an opid.
+    pub is_prod: bool,
     /// False when there were more unmatched values than the sketch could recover.
     pub complete: bool,
     /// When not complete: unmatched values estimated from a sampled sketch level.
