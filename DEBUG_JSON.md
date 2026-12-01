@@ -19,13 +19,13 @@ opid that does not balance it prints the unmatched values and by how much each o
 
 ```
 ✗ The following opids do not match [1]
-  ► opid 1: 6 unmatched values
+  ► opid 1 (sum bus): 6 unmatched values
     ⁃ 3 assumed but not proven:
       [1000001,8080385116613232919]  x1  (hash 0x4a93a1de3236b1a8)
       ...
     ⁃ 3 proven but not assumed:
       ...
-To see where the unmatched values come from, rerun with -d tmp/debug_trace.json
+Running the detail pass, to see where the unmatched values come from (or -d tmp/debug_trace.json)
 ```
 
 The sketch recovers up to about `2.4 × bus.capacity` unmatched values per opid. Past that it falls
@@ -42,10 +42,14 @@ To get them all, raise `bus.capacity` or narrow down with `bus.opids`.
 ### Detail pass
 
 Where a value was assumed or proven (air, instance, hint, rows) cannot be kept without storing
-every value of the run. Instead, the run writes `output.trace_path` (`tmp/debug_trace.json`): a
-config whose `bus.trace_hashes` lists the unmatched values. Rerunning with it tracks only those
-values, with their rows and their assume and prove counts. It keeps the rest of the original
-configuration, so it checks the same instances.
+every value of the run, and which values do not match is only known once the whole bus is summed.
+So a run with unmatched values runs a second, detail pass in the same process: it recomputes the
+witness and tracks only those values, with their rows and their assume and prove counts. It
+checks the same instances but only the bus: the constraints were checked by the first pass.
+
+The detail pass is also written to `output.trace_path` (`tmp/debug_trace.json`), a config whose
+`bus.trace_hashes` lists the unmatched values, to rerun it by hand with `-d`. With
+`"bus": {"auto_detail": false}` the run stops after the sketch and only writes that file.
 
 With `--gpu` both passes run on the device and give the same results as on the CPU.
 
@@ -66,9 +70,9 @@ With `--gpu` both passes run on the device and give the same results as on the C
       }
     ]
   },
-  "constraints": { "max_print": 10 },
+  "constraints": { "enabled": true, "max_print": 10 },
   "global_constraints": { "enabled": true, "ids": [0, 3] },
-  "bus": { "enabled": true, "opids": [1, 7], "max_print": 10, "capacity": 4096 },
+  "bus": { "enabled": true, "opids": [1, 7], "max_print": 10, "capacity": 4096, "auto_detail": true },
   "output": {
     "to_file": false, "file_path": "tmp/debug.log",
     "report_path": "tmp/debug_report.json", "trace_path": "tmp/debug_trace.json"
@@ -89,6 +93,9 @@ Unknown keys are an error, so a typo or an old-format file does not silently do 
 
 ### `constraints`
 
+- `enabled` (default `true`): `false` skips the AIR constraints, leaving the global constraints
+  and the bus. Constraint checking is most of a verify run, so this is the fast way to iterate
+  on a bus.
 - `max_print` (default 10): rows printed per failing constraint.
 
 ### `global_constraints`
@@ -106,6 +113,7 @@ Unknown keys are an error, so a typo or an old-format file does not silently do 
   about `7.5 × capacity × (7 + tuple length) × 8` bytes per opid (4.4 MB at the default with
   11-element tuples). With `--gpu` the device holds `7.5 × capacity × (3 + tuple length) × 24`
   bytes per opid, allocated up front for every tracked opid.
+- `auto_detail` (default `true`): after a run with unmatched values, run the detail pass too.
 - `trace_hashes`: run the detail pass over these values (hex or decimal) instead of the sketch.
   Normally taken from the generated `debug_trace.json`.
 - `trace_values`: the same, naming the values themselves: each one a tuple of strings, decimal or
@@ -120,6 +128,9 @@ Unknown keys are an error, so a typo or an old-format file does not silently do 
 - `report_path`: also write the findings as JSON (below).
 - `trace_path` (default `tmp/debug_trace.json`): where a run with unmatched values writes the
   config of its detail pass.
+
+With the automatic detail pass, `report_path` gets the detail report (rows included), with
+`complete` and `estimated_total` from the sketch.
 
 ## Report
 

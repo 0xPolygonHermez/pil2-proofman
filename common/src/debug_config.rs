@@ -70,6 +70,8 @@ pub struct BusDebug {
     pub capacity: usize,
     /// Non-empty switches to the detail pass: only these values are tracked, with their rows.
     pub trace_hashes: Vec<u64>,
+    /// A run with unmatched values reruns itself as the detail pass, so it reports their rows too.
+    pub auto_detail: bool,
 }
 
 impl BusDebug {
@@ -80,6 +82,7 @@ impl BusDebug {
             max_print: DEFAULT_PRINT_VALS,
             capacity: DEFAULT_SKETCH_CAPACITY,
             trace_hashes: Vec::new(),
+            auto_detail: true,
         }
     }
 
@@ -115,6 +118,8 @@ pub struct DebugInfo {
     /// Only with `OnlyListed`: tables are kept by default, since skipping one breaks every bus that uses it.
     pub skip_tables: bool,
     pub debug_instances: AirGroupMap,
+    /// AIR constraints; `false` leaves only the global constraints and the bus.
+    pub constraints: bool,
     pub n_print_constraints: usize,
     pub global_constraints: bool,
     /// Empty means every global constraint.
@@ -129,6 +134,7 @@ impl Default for DebugInfo {
             instances_mode: InstancesMode::All,
             skip_tables: false,
             debug_instances: HashMap::new(),
+            constraints: true,
             n_print_constraints: DEFAULT_N_PRINT_CONSTRAINTS,
             global_constraints: true,
             global_constraint_ids: Vec::new(),
@@ -143,6 +149,16 @@ impl DebugInfo {
     pub fn new_debug() -> Self {
         let mut info = Self::default();
         info.bus.enabled = true;
+        info
+    }
+
+    /// The detail pass of a sketch run: only the bus, tracing `hashes` on `opids`.
+    pub fn detail_pass(&self, opids: Vec<u64>, hashes: Vec<u64>) -> Self {
+        let mut info = self.clone();
+        info.constraints = false;
+        info.global_constraints = false;
+        info.bus.opids = opids;
+        info.bus.trace_hashes = hashes;
         info
     }
 }
@@ -335,6 +351,7 @@ struct InstanceJson {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ConstraintsJson {
+    enabled: Option<bool>,
     max_print: Option<usize>,
 }
 
@@ -358,6 +375,7 @@ struct BusJson {
     trace_hashes: Vec<String>,
     #[serde(default)]
     trace_values: Vec<Vec<String>>,
+    auto_detail: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -447,6 +465,7 @@ fn build_debug_info(
     }
 
     if let Some(c) = json.constraints {
+        info.constraints = c.enabled.unwrap_or(true);
         info.n_print_constraints = c.max_print.unwrap_or(DEFAULT_N_PRINT_CONSTRAINTS);
     }
 
@@ -474,6 +493,7 @@ fn build_debug_info(
         max_print: b.max_print.unwrap_or(DEFAULT_PRINT_VALS),
         capacity,
         trace_hashes,
+        auto_detail: b.auto_detail.unwrap_or(true),
     };
 
     if let Some(o) = json.output {
@@ -530,8 +550,9 @@ pub fn trace_config_json(opids: &[u64], hashes: &[&str], debug: &DebugInfo) -> s
     let output = &debug.output;
     serde_json::json!({
         "instances": { "mode": debug.instances_mode, "skip_tables": debug.skip_tables, "list": list },
-        "constraints": { "max_print": debug.n_print_constraints },
-        "global_constraints": { "enabled": debug.global_constraints, "ids": debug.global_constraint_ids },
+        // Only the bus, as the automatic detail pass: the first run already checked the constraints.
+        "constraints": { "enabled": false, "max_print": debug.n_print_constraints },
+        "global_constraints": { "enabled": false, "ids": debug.global_constraint_ids },
         "bus": { "opids": opids, "trace_hashes": hashes, "max_print": debug.bus.max_print, "capacity": debug.bus.capacity },
         "output": {
             "to_file": output.to_file,
@@ -611,10 +632,22 @@ mod tests {
         let t = parse(&trace_config_json(&[7], &["0x10"], &d).to_string()).unwrap();
         assert_eq!(t.instances_mode, InstancesMode::OnlyListed);
         assert_eq!(t.debug_instances[&0][&1][&2].constraints, vec![1]);
-        assert!(t.global_constraints);
+        // Only the bus: the sketch run already checked the constraints.
+        assert!(!t.constraints && !t.global_constraints);
         assert_eq!(t.global_constraint_ids, vec![0]);
         assert_eq!(t.n_print_constraints, 3);
         assert_eq!((t.bus.opids.clone(), t.bus.trace_hashes.clone(), t.bus.capacity), (vec![7], vec![16], 64));
+    }
+
+    #[test]
+    fn constraints_and_auto_detail_switches() {
+        let d = parse("{}").unwrap();
+        assert!(d.constraints && d.bus.auto_detail);
+        let d = parse(r#"{"constraints": {"enabled": false}, "bus": {"auto_detail": false}}"#).unwrap();
+        assert!(!d.constraints && !d.bus.auto_detail);
+        let t = d.detail_pass(vec![5], vec![9]);
+        assert!(!t.constraints && !t.global_constraints);
+        assert_eq!((t.bus.opids, t.bus.trace_hashes), (vec![5], vec![9]));
     }
 
     #[test]

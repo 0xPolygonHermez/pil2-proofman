@@ -14,3 +14,4 @@ pil2-stark-setup = { workspace = true }
 proofman.workspace = true
 proofman-common.workspace = true
 proofman-fields.workspace = true
+serde_json.workspace = true
