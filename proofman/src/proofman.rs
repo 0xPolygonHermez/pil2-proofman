@@ -2059,9 +2059,44 @@ where
             }
             let path = debug_info.output.trace_path.clone();
             write(&path, serde_json::to_string_pretty(&trace_config_json(&opids, &hashes, debug_info)))?;
-            tracing::info!("To see where the unmatched values come from, rerun with -d {}", path.display());
+            if debug_info.bus.auto_detail {
+                tracing::info!(
+                    "Running the detail pass, to see where the unmatched values come from (or -d {})",
+                    path.display()
+                );
+            } else {
+                tracing::info!("To see where the unmatched values come from, rerun with -d {}", path.display());
+            }
         }
         Ok(())
+    }
+
+    /// After a sketch run with unmatched values and `bus.auto_detail`, the config of its detail pass,
+    /// decided on rank 0 for every rank.
+    fn auto_detail_pass(&self, debug_info: &DebugInfo) -> Option<DebugInfo> {
+        if !debug_info.bus.enabled || !debug_info.bus.auto_detail || !debug_info.bus.trace_hashes.is_empty() {
+            return None;
+        }
+        // [n_opids, opids.., hashes..] as LE u64.
+        let mut buf = Vec::new();
+        if self.mpi_ctx.rank == 0 {
+            let report = self.pctx.debug_report.read().unwrap();
+            let mut opids: Vec<u64> = report.buses.iter().map(|b| b.opid).collect();
+            opids.sort_unstable();
+            opids.dedup();
+            let hashes = report.buses.iter().flat_map(|b| b.values.iter());
+            let hashes = hashes.filter_map(|v| u64::from_str_radix(v.hash.trim_start_matches("0x"), 16).ok());
+            let words: Vec<u64> = std::iter::once(opids.len() as u64).chain(opids).chain(hashes).collect();
+            buf = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        }
+        self.mpi_ctx.broadcast(&mut buf);
+        let words: Vec<u64> = buf.as_chunks::<8>().0.iter().map(|c| u64::from_le_bytes(*c)).collect();
+        let n_opids = *words.first()? as usize;
+        let (opids, hashes) = words[1..].split_at(n_opids);
+        if hashes.is_empty() {
+            return None;
+        }
+        Some(debug_info.detail_pass(opids.to_vec(), hashes.to_vec()))
     }
 
     pub fn verify_proof_constraints_from_lib(&self, debug_info: &DebugInfo) -> ProofmanResult<()> {
@@ -2069,6 +2104,32 @@ where
     }
 
     fn _verify_proof_constraints(&self, debug_info: &DebugInfo) -> ProofmanResult<()> {
+        let result = self.verify_pass(debug_info);
+        // Failing constraints still get their detail pass; anything else ends the run.
+        if matches!(&result, Err(e) if !matches!(e, ProofmanError::InvalidProof(_))) {
+            return result;
+        }
+        if let Some(mut detail) = self.auto_detail_pass(debug_info) {
+            let sketch = std::mem::take(&mut *self.pctx.debug_report.write().unwrap());
+            detail.output.report_path = None;
+            if let Err(e) = self.verify_pass(&detail) {
+                tracing::error!("bus debug: detail pass: {e}");
+            }
+            // The detail pass knows the rows, the sketch how many values there were in all.
+            let mut report = self.pctx.debug_report.write().unwrap();
+            for bus in report.buses.iter_mut() {
+                if let Some(s) = sketch.buses.iter().find(|s| s.opid == bus.opid && s.is_prod == bus.is_prod) {
+                    bus.complete = s.complete;
+                    bus.estimated_total = s.estimated_total;
+                }
+            }
+            drop(report);
+            self.write_debug_report(&DebugInfo { bus: detail.bus, ..debug_info.clone() });
+        }
+        result
+    }
+
+    fn verify_pass(&self, debug_info: &DebugInfo) -> ProofmanResult<()> {
         timer_start_info!(VERIFYING_PROOF_CONSTRAINTS);
 
         let _computing = self.acquire_computing("_verify_proof_constraints");
@@ -2399,8 +2460,14 @@ where
             };
         }
 
-        let valid =
-            verify_constraints_proof(pctx, sctx, instance_id, debug_info.n_print_constraints as u64, reservation)?;
+        let valid = verify_constraints_proof(
+            pctx,
+            sctx,
+            instance_id,
+            debug_info.n_print_constraints as u64,
+            debug_info.constraints,
+            reservation,
+        )?;
 
         if !valid {
             valid_constraints.fetch_and(valid, Ordering::Relaxed);

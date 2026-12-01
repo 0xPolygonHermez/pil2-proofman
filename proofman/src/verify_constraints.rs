@@ -44,6 +44,7 @@ pub fn verify_constraints<F: PrimeField64>(
     sctx: &SetupCtx<F>,
     global_id: usize,
     n_print_constraints: u64,
+    enabled: bool,
     reservation: StreamReservation,
 ) -> ProofmanResult<Vec<ConstraintInfo>> {
     let (airgroup_id, air_id) = pctx.dctx_get_instance_info(global_id)?;
@@ -59,8 +60,11 @@ pub fn verify_constraints<F: PrimeField64>(
 
     let (skip, constraints_skip) = skip_prover_instance(pctx, global_id)?;
 
+    if !enabled {
+        constraints_info.iter_mut().for_each(|constraint| constraint.skip = true);
+    }
     if !skip {
-        if let Some(constraints_skip) = constraints_skip {
+        if let Some(constraints_skip) = constraints_skip.filter(|_| enabled) {
             if !constraints_skip.constraints.is_empty() {
                 constraints_info.iter_mut().for_each(|constraint| constraint.skip = true);
                 for constraint_id in &constraints_skip.constraints {
@@ -190,9 +194,14 @@ pub fn verify_constraints_proof<F: PrimeField64>(
     sctx: &SetupCtx<F>,
     instance_id: usize,
     n_print_constraints: u64,
+    enabled: bool,
     reservation: StreamReservation,
 ) -> ProofmanResult<bool> {
-    let constraints = verify_constraints(pctx, sctx, instance_id, n_print_constraints, reservation)?;
+    // Disabled still goes through the launch path, which hands the instance's stream back.
+    let constraints = verify_constraints(pctx, sctx, instance_id, n_print_constraints, enabled, reservation)?;
+    if !enabled {
+        return Ok(true);
+    }
 
     let (airgroup_id, air_id) = pctx.dctx_get_instance_info(instance_id)?;
     let air_instance_id = pctx.dctx_find_air_instance_id(instance_id)?;

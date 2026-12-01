@@ -120,6 +120,7 @@ pub fn run_bus_debug(dir: &str, pil_file: &str, lib: &str) -> Result<(DebugRepor
 
     let mut debug = DebugInfo::new_debug();
     debug.output.file_path = build.join("debug.log");
+    debug.bus.auto_detail = false;
     let _ = proofman.verify_proof_constraints(witness, None, None, &debug, 0u8.into());
     let sketch = proofman.get_debug_report();
 
@@ -131,6 +132,16 @@ pub fn run_bus_debug(dir: &str, pil_file: &str, lib: &str) -> Result<(DebugRepor
         .map(|v| u64::from_str_radix(v.hash.trim_start_matches("0x"), 16).map_err(|e| e.to_string()))
         .collect::<Result<_, _>>()?;
     let _ = proofman.verify_proof_constraints_from_lib(&debug);
+    let detail = proofman.get_debug_report();
 
-    Ok((sketch, proofman.get_debug_report()))
+    // The same run with the detail pass chained automatically must report the same.
+    let mut auto = DebugInfo::new_debug();
+    auto.output.file_path = build.join("debug.log");
+    let _ = proofman.verify_proof_constraints_from_lib(&auto);
+    let json = |r: &DebugReport| serde_json::to_string(r).map_err(|e| e.to_string());
+    if json(&proofman.get_debug_report())? != json(&detail)? {
+        return Err("the automatic detail pass reports differently from the manual one".into());
+    }
+
+    Ok((sketch, detail))
 }
