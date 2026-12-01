@@ -85,6 +85,8 @@ __device__ __forceinline__ uint64_t busSeed(uint32_t k) {
     return k == 0 ? 0x9e3779b97f4a7c15ULL : k == 1 ? 0xc2b2ae3d27d4eb4fULL : 0x165667b19e3779f9ULL;
 }
 
+// Sampled level t takes the values with >= t + this leading zeros. Must match SKETCH_LEVEL_SKIP.
+constexpr uint32_t BUS_LEVEL_SKIP = 3;
 // Must match LEVEL_SEED in debug_sketch.rs.
 constexpr uint64_t BUS_LEVEL_SEED = 0x5851f42d4c957f2dULL;
 
@@ -168,7 +170,8 @@ __global__ void busSketchKernel(const BusHintDev *__restrict__ hints, const MulI
         }
         const uint64_t cHash = mulMulFE(c, mulCanonHD(hash));
         const uint64_t cLen = mulMulFE(c, len);
-        const uint32_t level = min((uint32_t)__clzll((long long)busMix(hash ^ BUS_LEVEL_SEED)), sk.levels);
+        const uint32_t lz = (uint32_t)__clzll((long long)busMix(hash ^ BUS_LEVEL_SEED));
+        const uint32_t level = min(lz > BUS_LEVEL_SKIP ? lz - BUS_LEVEL_SKIP : 0u, sk.levels);
         for (uint32_t t = 0; t <= level; ++t) {
             const uint64_t m = t == 0 ? sk.m : sk.ms;
             const uint64_t first = t == 0 ? 0 : BUS_PARTITIONS * (sk.m + (t - 1) * sk.ms);
