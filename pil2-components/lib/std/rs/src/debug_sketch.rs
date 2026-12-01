@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use proofman_common::{sketch_sampled_capacity, SKETCH_LEVELS};
+use proofman_common::{sketch_sampled_capacity, SKETCH_LEVELS, SKETCH_LEVEL_SKIP};
 use proofman_fields::{CubicExtensionField, PrimeField64};
 use proofman_hints::HintFieldOutput;
 
@@ -28,7 +28,7 @@ fn mix(mut x: u64) -> u64 {
 /// The deepest sampled level a value belongs to: it is in levels 0..=this.
 #[inline(always)]
 fn sample_level(hash: u64) -> usize {
-    (mix(hash ^ LEVEL_SEED).leading_zeros() as usize).min(SKETCH_LEVELS)
+    (mix(hash ^ LEVEL_SEED).leading_zeros() as usize).saturating_sub(SKETCH_LEVEL_SKIP).min(SKETCH_LEVELS)
 }
 
 /// One cell per partition of `m` cells, so a value's three cells are always distinct.
@@ -257,7 +257,7 @@ impl<F: PrimeField64> Table<F> {
 }
 
 /// One opid's sketch: level 0 takes every value, sampled level k only those with
-/// `sample_level(hash) >= k`, i.e. a 2^-k fraction. Flat layouts (device, MPI) put the levels in
+/// `sample_level(hash) >= k`, i.e. a 2^-(k + SKETCH_LEVEL_SKIP) fraction. Flat layouts (device, MPI) put the levels in
 /// order, level 0 first.
 #[derive(Clone)]
 pub struct OpidSketch<F> {
@@ -341,7 +341,7 @@ impl<F: PrimeField64> OpidSketch<F> {
             let (sample, ok) = table.decode();
             // Level 0 failed, so there are unmatched values: an empty sample estimates nothing.
             if ok && !sample.is_empty() {
-                let estimated_total = Some((sample.len() as u64) << k);
+                let estimated_total = Some((sample.len() as u64) << (k + SKETCH_LEVEL_SKIP));
                 let seen: HashSet<u64> = values.iter().map(|v| v.hash).collect();
                 values.extend(sample.into_iter().filter(|v| !seen.contains(&v.hash)));
                 return SketchDecode { values, complete, estimated_total };
@@ -422,6 +422,20 @@ mod tests {
         let SketchDecode { values: rec, complete, .. } = s.decode();
         assert!(complete);
         assert_eq!(rec.len() as u64, n);
+    }
+
+    #[test]
+    fn just_over_capacity_still_estimates() {
+        // Level 0 (3 x 256 cells) cannot hold 1000 values; the first sampled level must.
+        let (m, n) = (256usize, 1000u64);
+        let mut s = OpidSketch::<F>::new(m);
+        for i in 0..n {
+            put(&mut s, &[i, 3], 1);
+        }
+        let SketchDecode { complete, estimated_total, .. } = s.decode();
+        assert!(!complete);
+        let est = estimated_total.expect("a sampled level decodes") as f64;
+        assert!((est / n as f64 - 1.0).abs() < 0.5, "estimate {est} for {n}");
     }
 
     #[test]

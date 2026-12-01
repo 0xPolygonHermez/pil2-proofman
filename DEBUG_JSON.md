@@ -29,7 +29,7 @@ To see where the unmatched values come from, rerun with -d tmp/debug_trace.json
 ```
 
 The sketch recovers up to about `2.4 × bus.capacity` unmatched values per opid. Past that it falls
-back to sampled levels: level k keeps only the values whose hash puts them in a 1/2^k share, in a
+back to sampled levels: level k keeps only the values whose hash puts them in a 1/2^(k+3) share, in a
 smaller sketch, and the first level that decodes gives a random sample of exact unmatched values
 plus an estimate of their total:
 
