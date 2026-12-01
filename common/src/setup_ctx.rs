@@ -553,7 +553,8 @@ impl<F: PrimeField64> SetupRepository<F> {
             })
             .collect();
         // Each air loads its own files (a recursion air: circom library, .dat, .exec), so in parallel.
-        let loaded: Vec<ProofmanResult<Setup<F>>> = airs
+        // Collecting into a Result stops scheduling airs at the first error, as the serial loop did.
+        let loaded: Vec<Setup<F>> = airs
             .par_iter()
             .map(|&(airgroup_id, air_id)| {
                 Setup::new(
@@ -569,10 +570,9 @@ impl<F: PrimeField64> SetupRepository<F> {
                     self_contained,
                 )
             })
-            .collect();
+            .collect::<ProofmanResult<_>>()?;
 
         for (&(airgroup_id, air_id), setup) in airs.iter().zip(loaded) {
-            let setup = setup?;
             if setup_type != &ProofType::Compressor || global_info.get_air_has_compressor(airgroup_id, air_id) {
                 let n = 1 << setup.stark_info.stark_struct.n_bits;
                 let n_bits_ext = setup.stark_info.stark_struct.n_bits_ext;
