@@ -1956,8 +1956,9 @@ where
     }
 
     fn collect_gpu_bus_trace(&self, slots: &[(u64, bool, usize)]) -> ProofmanResult<()> {
-        const TUPLE: usize = 32; // BUS_MAX_TUPLE in bus_sketch.cu
-                                 // Sorted by set_debug_info, the order the device searches them.
+        // BUS_MAX_TUPLE in bus_sketch.cu.
+        const TUPLE: usize = 128;
+        // Sorted by set_debug_info, the order the device searches them.
         let hashes = self.pctx.debug_info.read().unwrap().bus.trace_hashes.clone();
         let max_gpus = get_num_gpus_c().max(1) as usize;
         let mut recs = vec![0u64; 4 * GPU_BUS_TRACE_RECORDS as usize * max_gpus];

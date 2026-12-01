@@ -25,7 +25,7 @@ gl64_t *aux_trace_for_stream_gpu(DeviceCommitBuffers *d_buffers, uint32_t stream
 
 namespace {
 
-constexpr uint32_t BUS_MAX_TUPLE = 32;
+constexpr uint32_t BUS_MAX_TUPLE = 128;
 constexpr uint32_t BUS_PARTITIONS = 3;
 // Words per cell before the tuple: count, hash, len (the host's ext_mask is always 0 here).
 constexpr uint32_t BUS_CELL_HEADER = 3;
