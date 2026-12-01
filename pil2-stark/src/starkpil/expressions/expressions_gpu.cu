@@ -318,13 +318,15 @@ void ExpressionsGPU::calculateExpressions_gpu(StepsParams *d_params, Dest dest, 
     // as many blocks as the same scratch holds (the big airs were down to 64, a fraction of the GPU).
     uint64_t gridBlocks = nBlocks;
     if (constraints && interpScratchElems != 0) {
-        const uint64_t temps = useTmpInShared ? 0 : h_expsArgs.maxTemp1Size + h_expsArgs.maxTemp3Size;
-        const uint64_t perBlock = temps + h_expsArgs.dest_nParams * FIELD_EXTENSION * nrowsPack;
+        // Temps in shared memory take no global scratch: destVals then starts at tmp1.
+        const uint64_t tmp1 = useTmpInShared ? 0 : h_expsArgs.maxTemp1Size;
+        const uint64_t tmp3 = useTmpInShared ? 0 : h_expsArgs.maxTemp3Size;
+        const uint64_t perBlock = tmp1 + tmp3 + h_expsArgs.dest_nParams * FIELD_EXTENSION * nrowsPack;
         const uint64_t fit = std::min<uint64_t>(interpScratchElems / perBlock, MAX_CONSTRAINT_BLOCKS);
         if (fit > nBlocks) {
             gridBlocks = fit;
-            h_expsArgs.offsetTmp3 = h_expsArgs.offsetTmp1 + fit * h_expsArgs.maxTemp1Size;
-            h_expsArgs.offsetDestVals = h_expsArgs.offsetTmp3 + fit * h_expsArgs.maxTemp3Size;
+            h_expsArgs.offsetTmp3 = h_expsArgs.offsetTmp1 + fit * tmp1;
+            h_expsArgs.offsetDestVals = h_expsArgs.offsetTmp3 + fit * tmp3;
         }
     }
 
