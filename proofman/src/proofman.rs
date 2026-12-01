@@ -1733,16 +1733,13 @@ where
         let my_instances_tables = self.pctx.dctx_get_my_tables();
 
         self.export_prover_multiplicities(scattered, &my_instances_tables, false)?;
-        timer_start_info!(CALCULATING_TABLES);
+        // One table at a time: each holds the pool's only buffer until released (on every rank).
         for instance_id in my_instances_tables.iter() {
             self.wcm.calculate_witness(1, &[*instance_id], self.max_num_threads, self.memory_handler.as_ref())?;
-        }
-        timer_stop_and_log_info!(CALCULATING_TABLES);
 
-        for instance_id in my_instances_tables.iter() {
             let (skip, _) = skip_prover_instance(&self.pctx, *instance_id)?;
-
             if skip || !self.pctx.dctx_is_my_process_instance(*instance_id)? {
+                self.release_instance_witness(*instance_id)?;
                 continue;
             };
 
