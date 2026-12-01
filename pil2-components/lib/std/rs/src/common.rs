@@ -57,6 +57,14 @@ pub fn bus_elems<F: PrimeField64>(vals: &[HintFieldOutput<F>]) -> impl Iterator<
 }
 
 /// proofman_common::bus_hash of a bus value (shared with the GPU).
+pub fn bus_kind(is_prod: bool) -> &'static str {
+    if is_prod {
+        "prod bus"
+    } else {
+        "sum bus"
+    }
+}
+
 pub fn hash_vals<F: PrimeField64>(norm_vals: &[HintFieldOutput<F>]) -> u64 {
     bus_hash(bus_elems(norm_vals))
 }

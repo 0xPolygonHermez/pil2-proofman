@@ -3,7 +3,7 @@ use proofman_fields::PrimeField64;
 use proofman_common::{BusReport, BusValueReport, DebugInfo, ProofCtx, DEFAULT_SKETCH_CAPACITY};
 use proofman_hints::format_hint_field_output_vec;
 
-use crate::{bus_elems, BusTerm, OpidSketch, SketchDecode};
+use crate::{bus_elems, bus_kind, BusTerm, OpidSketch, SketchDecode};
 
 /// Per-opid sketch: zero exactly when the bus balances, and it recovers the unmatched values.
 /// Small vec-based map for ~10 opids. Linear search is faster than hashing for small N.
@@ -83,6 +83,7 @@ pub fn check_invalid_opids<F: PrimeField64>(
     pctx: &ProofCtx<F>,
     debug_data_fast: DebugDataFast<F>,
     debug_info: &DebugInfo,
+    is_prod: bool,
 ) {
     let max_values_to_print = debug_info.bus.max_print;
     let output = &debug_info.output;
@@ -114,7 +115,7 @@ pub fn check_invalid_opids<F: PrimeField64>(
             (false, Some(e)) => format!("~{e} unmatched values (estimated; a random sample of {} below)", values.len()),
             (false, None) => format!("more than {} unmatched values", values.len()),
         };
-        details.push_str(&format!("► opid {opid}: {total}\n"));
+        details.push_str(&format!("► opid {opid} ({}): {total}\n", bus_kind(is_prod)));
         for (label, group) in [("assumed but not proven", &assumed), ("proven but not assumed", &proven)] {
             if group.is_empty() {
                 continue;
@@ -147,7 +148,7 @@ pub fn check_invalid_opids<F: PrimeField64>(
                 origins: Vec::new(),
             })
             .collect();
-        pctx.debug_report.write().unwrap().buses.push(BusReport { opid, complete, estimated_total, values });
+        pctx.debug_report.write().unwrap().buses.push(BusReport { opid, is_prod, complete, estimated_total, values });
     }
 
     // The file was emptied when the run started; the sum and product buses both append.

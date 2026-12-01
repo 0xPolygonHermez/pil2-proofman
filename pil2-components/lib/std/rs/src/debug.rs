@@ -17,7 +17,7 @@ use proofman_hints::{
 use proofman_util::{timer_start_info, timer_stop_and_log_info};
 
 use crate::{
-    BusTerm, get_global_hint_field_constant_a_as_string, get_global_hint_field_constant_as_string,
+    bus_kind, BusTerm, get_global_hint_field_constant_a_as_string, get_global_hint_field_constant_as_string,
     get_hint_field_constant_a_as_string, get_hint_field_constant_as_string,
 };
 
@@ -229,8 +229,9 @@ pub fn print_debug_info<F: PrimeField64>(
     debug_info: &DebugInfo,
     debug_data: &mut DebugData,
     debug_data_info: &mut DebugDataInfo,
+    is_prod: bool,
 ) {
-    if let Err(e) = write_debug_info(pctx, sctx, debug_info, debug_data, debug_data_info) {
+    if let Err(e) = write_debug_info(pctx, sctx, debug_info, debug_data, debug_data_info, is_prod) {
         tracing::error!("bus debug: cannot report the detail pass: {e}");
     }
 }
@@ -241,6 +242,7 @@ fn write_debug_info<F: PrimeField64>(
     debug_info: &DebugInfo,
     debug_data: &mut DebugData,
     debug_data_info: &mut DebugDataInfo,
+    is_prod: bool,
 ) -> ProofmanResult<()> {
     timer_start_info!(PRINT_DEBUG_INFO);
     let max_values_to_print = debug_info.bus.max_print;
@@ -296,7 +298,7 @@ fn write_debug_info<F: PrimeField64>(
             // Set the flag to avoid printing the error message multiple times
             there_are_errors = true;
         }
-        writeln!(output, "\t► Mismatched bus values for opid {opid}:").expect("Write error");
+        writeln!(output, "\t► Mismatched bus values for opid {opid} ({}):", bus_kind(is_prod)).expect("Write error");
 
         let (overassumed_values, overproven_values): (Vec<_>, Vec<_>) = bus
             .into_par_iter()
@@ -323,6 +325,7 @@ fn write_debug_info<F: PrimeField64>(
         }
         pctx.debug_report.write().unwrap().buses.push(BusReport {
             opid,
+            is_prod,
             complete: true,
             estimated_total: None,
             values: report_values,

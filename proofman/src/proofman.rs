@@ -1889,6 +1889,12 @@ where
             return Ok(slots);
         }
         // As busKey in bus_sketch.cu: a sum and a product bus may share an opid.
+        if let Some(s) = slots.iter().find(|s| s.0 >> 63 != 0) {
+            return Err(ProofmanError::InvalidConfiguration(format!(
+                "bus debug: GPU needs opids below 2^63, not {}",
+                s.0
+            )));
+        }
         let opids: Vec<u64> = slots.iter().map(|s| (s.0 << 1) | s.1 as u64).collect();
         let widths: Vec<u64> = slots.iter().map(|s| s.2 as u64).collect();
         match bus_sketch_init_c(
