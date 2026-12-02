@@ -3,7 +3,7 @@
 // programs (multiplicity_extract.hpp) and evaluated per row on the instance's verify buffer; each
 // value adds c = +-multiplicity times (1, hash, len, tuple) to one cell of each of 3 partitions.
 // Each field word is accumulated as three integer limbs and reduced mod p on collect, so a word
-// takes ~2^42 additions before a limb could wrap. The host folds the result into the std sketch. Layout and hash must match
+// takes 2^42 additions before a limb could wrap (bus_sketch_instance_gpu refuses to get there). The host folds the result into the std sketch. Layout and hash must match
 // pil2-components/lib/std/rs/src/debug_sketch.rs and bus_hash in common/src/debug_config.rs.
 // The detail pass (bus.trace_hashes) instead records every row whose value is one of those hashes.
 #include <cstdint>
@@ -55,6 +55,8 @@ static_assert(sizeof(BusTraceRec) == 32, "BusTraceRec is read back as 4 words");
 
 // Limbs of a field word: bits [0, 22), [22, 43), [43, 64).
 constexpr uint32_t BUS_LIMBS = 3;
+// Additions a word takes without a limb wrapping: each adds < 2^22 to a 64-bit limb.
+constexpr uint64_t BUS_MAX_ADDS = 1ULL << 42;
 
 struct BusSketchView {
     unsigned long long *acc;       // BUS_LIMBS integer limbs per field word
@@ -206,6 +208,7 @@ struct BusSketchDev {
     uint64_t *slotBase = nullptr, *sortedOpids = nullptr, *traceHashes = nullptr, *traceVals = nullptr;
     uint32_t *slotWidth = nullptr, *sortedSlot = nullptr, *traceLen = nullptr;
     BusTraceRec *recs = nullptr;
+    uint64_t adds = 0;   // bound on the additions any word got: each (hint, row) adds once at most
 };
 
 struct BusSketchState {
@@ -448,7 +451,15 @@ uint64_t bus_sketch_instance_gpu(void *pSetupCtx, uint64_t airgroupId, uint64_t 
         pdIt = st.planDev.emplace(devKey, pd).first;
     }
     const BusPlanDev &pd = pdIt->second;
-    const BusSketchDev &d = st.dev.at(gpu);
+    BusSketchDev &d = st.dev.at(gpu);
+    if (st.traceHashes.empty()) {
+        for (const auto &h : plan.hints) d.adds += h.rows;
+        if (d.adds > BUS_MAX_ADDS) {
+            busSetError(err, errLen, "bus debug: over 2^42 bus terms on gpu " + std::to_string(gpu)
+                                         + ", the sketch could wrap; narrow the run with debug.json instances");
+            return 1;
+        }
+    }
 
     gl64_t *aux = aux_trace_for_stream_gpu(d_buffers, (uint32_t)streamId);
     const auto &mo = setupCtx.starkInfo.mapOffsets;

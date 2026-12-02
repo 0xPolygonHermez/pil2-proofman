@@ -108,10 +108,10 @@ Unknown keys are an error, so a typo or an old-format file does not silently do 
 - `enabled` (default `true`): `false` skips the bus check.
 - `opids`: only these buses. Empty means all.
 - `max_print` (default 10): values printed per group.
-- `capacity` (default 4096): cells per sketch partition, see above. The 12 sampled levels add
-  `capacity / 8` cells per partition each, so an opid has `7.5 × capacity` cells. Host memory is
-  about `7.5 × capacity × (7 + tuple length) × 8` bytes per opid (4.4 MB at the default with
-  11-element tuples). With `--gpu` the device holds `7.5 × capacity × (3 + tuple length) × 24`
+- `capacity` (default 4096): cells per sketch partition, see above. The 16 sampled levels add
+  `capacity / 8` cells per partition each, so an opid has `9 × capacity` cells. Host memory is
+  about `9 × capacity × (7 + tuple length) × 8` bytes per opid (5.3 MB at the default with
+  11-element tuples). With `--gpu` the device holds `9 × capacity × (3 + tuple length) × 24`
   bytes per opid, allocated up front for every tracked opid.
 - `auto_detail` (default `true`): after a run with unmatched values, run the detail pass too.
 - `trace_hashes`: run the detail pass over these values (hex or decimal) instead of the sketch.

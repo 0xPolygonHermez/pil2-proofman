@@ -16,7 +16,7 @@ pub const DEFAULT_PRINT_VALS: usize = 10;
 pub const DEFAULT_SKETCH_CAPACITY: usize = 4096;
 /// Sampled levels of each opid's sketch: level k (1..=this) only takes the values whose level hash has
 /// at least k + SKETCH_LEVEL_SKIP leading zeros, so one of them decodes when level 0 holds too many values to.
-pub const SKETCH_LEVELS: usize = 12;
+pub const SKETCH_LEVELS: usize = 16;
 /// A sampled level has 1/8 of level 0's cells, so it cannot decode a sample of 1/2..1/8 of what level 0
 /// could not: those rates are skipped. Must match BUS_LEVEL_SKIP in bus_sketch.cu.
 pub const SKETCH_LEVEL_SKIP: usize = 3;
