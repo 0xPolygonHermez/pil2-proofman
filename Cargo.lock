@@ -351,6 +351,7 @@ dependencies = [
  "proofman",
  "proofman-common",
  "proofman-fields",
+ "serde_json",
 ]
 
 [[package]]

@@ -1,7 +1,6 @@
 use std::{
-    fs::{self, File},
+    fs,
     io::{self, Write},
-    path::{Path, PathBuf},
 };
 
 use rayon::prelude::*;
@@ -11,28 +10,24 @@ use proofman_common::SetupCtx;
 
 use colored::Colorize;
 use proofman_fields::PrimeField64;
-use proofman_common::{ProofCtx, ProofmanResult};
+use proofman_common::{BusReport, BusValueOrigin, BusValueReport, DebugInfo, ProofCtx, ProofmanResult};
 use proofman_hints::{
-    get_hint_ids_by_name, format_hint_field_output_vec, HintFieldOutput, HintFieldValue, HintFieldValuesVec,
-    HintFieldOptions,
+    get_hint_ids_by_name, format_hint_field_output_vec, HintFieldValue, HintFieldValuesVec, HintFieldOptions,
 };
 use proofman_util::{timer_start_info, timer_stop_and_log_info};
 
 use crate::{
-    get_global_hint_field_constant_a_as_string, get_global_hint_field_constant_as_string,
+    bus_kind, BusTerm, get_global_hint_field_constant_a_as_string, get_global_hint_field_constant_as_string,
     get_hint_field_constant_a_as_string, get_hint_field_constant_as_string,
 };
 
 #[derive(Clone)]
 pub struct HintMetadata<F: PrimeField64> {
-    pub hint: u64,
     pub hint_id: usize,
     pub busid: HintFieldValue<F>,
     pub type_piop: u64,
     pub num_reps: HintFieldValue<F>,
     pub expressions: HintFieldValuesVec<F>,
-    pub name_piop: String,
-    pub name_exprs: Vec<String>,
     pub deg_expr: F,
     pub deg_mul: F,
 }
@@ -45,7 +40,7 @@ pub struct BusValue {
     shared_data: SharedData, // Data shared across all airgroups, airs, and instances
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct BusValueInfo {
     local_data: LocalBusMap, // Data grouped by: airgroup_id -> air_id -> AirData -> instance_id -> InstanceData
     global_data: Vec<GlobalOrigin>, // one per global hint, each counted
@@ -99,169 +94,160 @@ struct LocalBusData {
 
 type LocalBusMap = FxHashMap<LocalKey, LocalBusData>;
 
-/// Handle global debug data updates (shared across all instances)
-#[allow(clippy::too_many_arguments)]
-pub fn update_global_debug_data<F: PrimeField64>(
+/// Gathers every rank's detail-pass values into rank 0's maps; the others end up empty. Run
+/// before the global hints are added, which rank 0 then adds once.
+pub fn reduce_debug_data<F: PrimeField64>(
+    pctx: &ProofCtx<F>,
     debug_data: &mut DebugData,
     debug_data_info: &mut DebugDataInfo,
-    hint_id: usize,
-    opid: u64,
-    norm_vals: &[HintFieldOutput<F>],
-    hash: u64,
-    airgroup_id: usize,
-    is_proves: bool,
-    times: u64,
-    is_prod: bool,
-) -> ProofmanResult<()> {
-    let bus_opid = debug_data.entry(opid).or_default();
-    let bus_val = bus_opid.entry(hash).or_insert_with(|| BusValue {
-        shared_data: SharedData {
-            vals: format_hint_field_output_vec(norm_vals).to_string(),
-            num_proves: 0,
-            num_assumes: 0,
-        },
-    });
-
-    let bus_info_opid = debug_data_info.entry(opid).or_default();
-    let bus_info_val = bus_info_opid
-        .entry(hash)
-        .or_insert_with(|| BusValueInfo { local_data: FxHashMap::default(), global_data: Vec::new() });
-
-    // Every global hint is a separate bus term, even with the same value.
-    bus_info_val.global_data.push(GlobalOrigin { airgroup_id, hint_id, is_prod, is_proves, times });
-
-    if is_proves {
-        bus_val.shared_data.num_proves += times;
-    } else {
-        bus_val.shared_data.num_assumes += times;
+) {
+    if pctx.mpi_ctx.n_processes <= 1 {
+        return;
     }
-
-    Ok(())
-}
-
-/// Handle local debug data updates (specific to airgroup/air/instance)
-#[allow(clippy::too_many_arguments)]
-pub fn update_local_debug_data<F: PrimeField64>(
-    debug_data: &mut DebugData,
-    debug_data_info: &mut DebugDataInfo,
-    hint_id: usize,
-    opid: u64,
-    norm_vals: &[HintFieldOutput<F>],
-    hash: u64,
-    airgroup_id: usize,
-    air_id: usize,
-    instance_id: usize,
-    row: usize,
-    is_proves: bool,
-    times: u64,
-    is_prod: bool,
-    store_row_info: bool,
-) -> ProofmanResult<()> {
-    let bus_val = debug_data.entry(opid).or_default().entry(hash).or_insert_with(|| BusValue {
-        shared_data: SharedData {
-            vals: format_hint_field_output_vec(norm_vals).to_string(),
-            num_proves: 0,
-            num_assumes: 0,
-        },
-    });
-
-    if is_proves {
-        bus_val.shared_data.num_proves += times;
-    } else {
-        bus_val.shared_data.num_assumes += times;
-    }
-
-    if store_row_info {
-        let key = LocalKey::new(airgroup_id as u8, air_id as u8, instance_id as u16, hint_id as u16, is_prod);
-
-        let bus_info_opid = debug_data_info.entry(opid).or_default();
-        let bus_info_val = bus_info_opid
-            .entry(hash)
-            .or_insert_with(|| BusValueInfo { local_data: FxHashMap::default(), global_data: Vec::new() });
-
-        let local = bus_info_val
-            .local_data
-            .entry(key)
-            .or_insert_with(|| LocalBusData { row_proves: vec![], row_assumes: vec![] });
-
-        if is_proves {
-            local.row_proves.push(row);
-        } else {
-            local.row_assumes.push(row);
+    // Per value: opid, hash, proves, assumes, byte length and words of `vals`, then its sites as
+    // (key, n proves rows, rows..., n assumes rows, rows...).
+    let mut blob = Vec::new();
+    for (opid, values) in debug_data.iter() {
+        for (hash, value) in values {
+            let shared = &value.shared_data;
+            let bytes = shared.vals.as_bytes();
+            blob.extend([*opid, *hash, shared.num_proves, shared.num_assumes, bytes.len() as u64]);
+            blob.extend(bytes.chunks(8).map(|c| {
+                let mut w = [0u8; 8];
+                w[..c.len()].copy_from_slice(c);
+                u64::from_le_bytes(w)
+            }));
+            let sites = debug_data_info.get(opid).and_then(|m| m.get(hash)).map(|i| &i.local_data);
+            blob.push(sites.map_or(0, |s| s.len()) as u64);
+            for (key, rows) in sites.into_iter().flatten() {
+                blob.push(key.0);
+                for side in [&rows.row_proves, &rows.row_assumes] {
+                    blob.push(side.len() as u64);
+                    blob.extend(side.iter().map(|&r| r as u64));
+                }
+            }
         }
     }
-
-    Ok(())
+    let parts = pctx.mpi_ctx.gather_parts_to_root(blob);
+    debug_data.clear();
+    debug_data_info.clear();
+    if pctx.mpi_ctx.rank != 0 {
+        return;
+    }
+    for part in parts {
+        let mut i = 0;
+        while i < part.len() {
+            let (opid, hash, proves, assumes) = (part[i], part[i + 1], part[i + 2], part[i + 3]);
+            let n_bytes = part[i + 4] as usize;
+            i += 5;
+            let n_words = n_bytes.div_ceil(8);
+            let bytes: Vec<u8> = part[i..i + n_words].iter().flat_map(|w| w.to_le_bytes()).take(n_bytes).collect();
+            i += n_words;
+            let value = debug_data.entry(opid).or_default().entry(hash).or_insert_with(|| BusValue {
+                shared_data: SharedData {
+                    vals: String::from_utf8_lossy(&bytes).into_owned(),
+                    num_proves: 0,
+                    num_assumes: 0,
+                },
+            });
+            value.shared_data.num_proves += proves;
+            value.shared_data.num_assumes += assumes;
+            let info = debug_data_info.entry(opid).or_default().entry(hash).or_default();
+            let n_sites = part[i] as usize;
+            i += 1;
+            for _ in 0..n_sites {
+                let site = info.local_data.entry(LocalKey(part[i])).or_default();
+                i += 1;
+                for side in 0..2 {
+                    let n = part[i] as usize;
+                    let rows = part[i + 1..i + 1 + n].iter().map(|&r| r as usize);
+                    if side == 0 {
+                        site.row_proves.extend(rows)
+                    } else {
+                        site.row_assumes.extend(rows)
+                    }
+                    i += 1 + n;
+                }
+            }
+        }
+    }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn update_debug_data<F: PrimeField64>(
+/// Where a detail-pass term comes from: a global hint, or a row of an instance.
+pub enum TermOrigin {
+    Global { airgroup_id: usize, hint_id: usize },
+    Row { airgroup_id: usize, air_id: usize, instance_id: usize, hint_id: usize, row: usize },
+}
+
+/// Records one traced term: its counts, and where it was assumed or proven.
+pub fn add_detail_term<F: PrimeField64>(
     debug_data: &mut DebugData,
     debug_data_info: &mut DebugDataInfo,
-    hint_id: usize,
-    opid: u64,
-    norm_vals: &[HintFieldOutput<F>],
-    hash: u64,
-    airgroup_id: usize,
-    air_id: Option<usize>,
-    instance_id: Option<usize>,
-    row: usize,
-    is_proves: bool,
-    times: u64,
-    is_global: bool,
+    t: &BusTerm<F>,
+    origin: TermOrigin,
     is_prod: bool,
-    store_row_info_: bool,
-    debug_hashes: &[u64],
-) -> ProofmanResult<()> {
-    if !debug_hashes.is_empty() && !debug_hashes.contains(&hash) {
-        return Ok(());
-    }
-
-    let store_row_info = store_row_info_ || !debug_hashes.is_empty();
-
-    if is_global {
-        update_global_debug_data(
-            debug_data,
-            debug_data_info,
-            hint_id,
-            opid,
-            norm_vals,
-            hash,
-            airgroup_id,
-            is_proves,
-            times,
-            is_prod,
-        )
+) {
+    let value = debug_data.entry(t.opid).or_default().entry(t.hash).or_insert_with(|| BusValue {
+        shared_data: SharedData {
+            vals: format_hint_field_output_vec(&t.vals).to_string(),
+            num_proves: 0,
+            num_assumes: 0,
+        },
+    });
+    if t.is_proves {
+        value.shared_data.num_proves += t.times;
     } else {
-        update_local_debug_data(
-            debug_data,
-            debug_data_info,
-            hint_id,
-            opid,
-            norm_vals,
-            hash,
+        value.shared_data.num_assumes += t.times;
+    }
+    let info = debug_data_info.entry(t.opid).or_default().entry(t.hash).or_default();
+    match origin {
+        // Every global hint is a separate bus term, even with the same value.
+        TermOrigin::Global { airgroup_id, hint_id } => info.global_data.push(GlobalOrigin {
             airgroup_id,
-            air_id.unwrap(),
-            instance_id.unwrap(),
-            row,
-            is_proves,
-            times,
+            hint_id,
             is_prod,
-            store_row_info,
-        )
+            is_proves: t.is_proves,
+            times: t.times,
+        }),
+        TermOrigin::Row { airgroup_id, air_id, instance_id, hint_id, row } => {
+            let key = LocalKey::new(airgroup_id as u8, air_id as u8, instance_id as u16, hint_id as u16, is_prod);
+            let site = info.local_data.entry(key).or_default();
+            if t.is_proves {
+                site.row_proves.push(row)
+            } else {
+                site.row_assumes.push(row)
+            }
+        }
     }
 }
 
+/// Detail pass: every traced value with where it was assumed and proven. Never fails: rank 0 runs
+/// it between the collectives of the sum and product buses, so an early return would hang the rest.
 pub fn print_debug_info<F: PrimeField64>(
     pctx: &ProofCtx<F>,
     sctx: &SetupCtx<F>,
-    max_values_to_print: usize,
-    print_to_file: bool,
+    debug_info: &DebugInfo,
     debug_data: &mut DebugData,
     debug_data_info: &mut DebugDataInfo,
+    is_prod: bool,
+) {
+    if let Err(e) = write_debug_info(pctx, sctx, debug_info, debug_data, debug_data_info, is_prod) {
+        tracing::error!("bus debug: cannot report the detail pass: {e}");
+    }
+}
+
+fn write_debug_info<F: PrimeField64>(
+    pctx: &ProofCtx<F>,
+    sctx: &SetupCtx<F>,
+    debug_info: &DebugInfo,
+    debug_data: &mut DebugData,
+    debug_data_info: &mut DebugDataInfo,
+    is_prod: bool,
 ) -> ProofmanResult<()> {
     timer_start_info!(PRINT_DEBUG_INFO);
-    let mut file_path = PathBuf::new();
+    let max_values_to_print = debug_info.bus.max_print;
+    let print_to_file = debug_info.output.to_file;
+    let file_path = debug_info.output.file_path.clone();
     let mut output: Box<dyn Write> = Box::new(io::stdout());
     let mut there_are_errors = false;
 
@@ -292,86 +278,58 @@ pub fn print_debug_info<F: PrimeField64>(
 
         if !there_are_errors {
             // Print to a file if requested
+            let mut to_file = false;
             if print_to_file {
-                let tmp_dir = Path::new("tmp");
-                if !tmp_dir.exists() {
-                    match fs::create_dir_all(tmp_dir) {
-                        Ok(_) => tracing::info!("Debug   : Created directory: {:?}", tmp_dir),
-                        Err(e) => {
-                            eprintln!("Failed to create directory {tmp_dir:?}: {e}");
-                            std::process::exit(1);
-                        }
-                    }
-                }
-
-                file_path = tmp_dir.join("debug.log");
-
-                match File::create(&file_path) {
+                let dir = file_path.parent().filter(|d| !d.as_os_str().is_empty());
+                let append = |p: &std::path::Path| fs::OpenOptions::new().create(true).append(true).open(p);
+                match dir.map_or(Ok(()), fs::create_dir_all).and_then(|_| append(&file_path)) {
                     Ok(file) => {
                         output = Box::new(file);
+                        to_file = true;
                     }
-                    Err(e) => {
-                        eprintln!("Failed to create log file at {file_path:?}: {e}");
-                        std::process::exit(1);
-                    }
+                    Err(e) => tracing::error!("bus debug: cannot write {}: {e}; printing here", file_path.display()),
                 }
             }
 
             let file_msg =
-                if print_to_file { format!(" Check the {file_path:?} file for more details.") } else { "".to_string() };
+                if to_file { format!(" Check the {file_path:?} file for more details.") } else { "".to_string() };
             tracing::error!("Some bus values do not match.{}", file_msg);
 
             // Set the flag to avoid printing the error message multiple times
             there_are_errors = true;
         }
-        writeln!(output, "\t► Mismatched bus values for opid {opid}:").expect("Write error");
+        writeln!(output, "\t► Mismatched bus values for opid {opid} ({}):", bus_kind(is_prod)).expect("Write error");
 
         let (overassumed_values, overproven_values): (Vec<_>, Vec<_>) = bus
             .into_par_iter()
             .filter(|(_, v)| v.shared_data.num_proves != v.shared_data.num_assumes)
             .partition(|(_, v)| v.shared_data.num_proves < v.shared_data.num_assumes);
 
-        let len_overassumed = overassumed_values.len();
-        let len_overproven = overproven_values.len();
-
-        if len_overassumed > 0 {
-            writeln!(output, "\t  ⁃ There are {len_overassumed} unmatching values thrown as 'assume':")
-                .expect("Write error");
-        }
-
-        for (i, (val, data)) in overassumed_values.iter().enumerate() {
-            if i == max_values_to_print {
-                writeln!(output, "\t      ...").expect("Write error");
-                break;
+        let mut report_values = Vec::with_capacity(overassumed_values.len() + overproven_values.len());
+        for (label, group, proves) in [("assume", &overassumed_values, false), ("prove", &overproven_values, true)] {
+            if group.is_empty() {
+                continue;
             }
-            let shared_data = &data.shared_data;
-            let bus_data = bus_info.as_ref().and_then(|info| info.get(val));
-            print_diffs(pctx, sctx, max_values_to_print, shared_data, bus_data, false, *val, &mut output)?;
-        }
-
-        if len_overassumed > 0 {
+            writeln!(output, "\t  ⁃ There are {} unmatching values thrown as '{label}':", group.len())
+                .expect("Write error");
+            for (i, (val, data)) in group.iter().enumerate() {
+                if i == max_values_to_print {
+                    writeln!(output, "\t      ...").expect("Write error");
+                }
+                let out: &mut dyn Write = if i < max_values_to_print { &mut output } else { &mut io::sink() };
+                let bus_data = bus_info.as_ref().and_then(|info| info.get(val));
+                let shared = &data.shared_data;
+                report_values.push(print_diffs(pctx, sctx, max_values_to_print, shared, bus_data, proves, *val, out)?);
+            }
             writeln!(output).expect("Write error");
         }
-
-        if len_overproven > 0 {
-            writeln!(output, "\t  ⁃ There are {len_overproven} unmatching values thrown as 'prove':")
-                .expect("Write error");
-        }
-
-        for (i, (val, data)) in overproven_values.iter().enumerate() {
-            if i == max_values_to_print {
-                writeln!(output, "\t      ...").expect("Write error");
-                break;
-            }
-
-            let shared_data = &data.shared_data;
-            let bus_data = bus_info.as_ref().and_then(|info| info.get(val));
-            print_diffs(pctx, sctx, max_values_to_print, shared_data, bus_data, true, *val, &mut output)?;
-        }
-
-        if len_overproven > 0 {
-            writeln!(output).expect("Write error");
-        }
+        pctx.debug_report.write().unwrap().buses.push(BusReport {
+            opid,
+            is_prod,
+            complete: true,
+            estimated_total: None,
+            values: report_values,
+        });
     }
 
     /// Parses decimal value string and formats as hexadecimal and binary
@@ -427,8 +385,9 @@ pub fn print_debug_info<F: PrimeField64>(
         proves: bool,
         hash: u64,
         output: &mut dyn Write,
-    ) -> ProofmanResult<()> {
+    ) -> ProofmanResult<BusValueReport> {
         let val = &shared_data.vals;
+        let mut origins = Vec::new();
         let num_assumes = shared_data.num_assumes;
         let num_proves = shared_data.num_proves;
 
@@ -483,6 +442,18 @@ pub fn print_debug_info<F: PrimeField64>(
                 writeln!(output, "\t          PIOP: {}", name_piop).expect("Write error");
                 writeln!(output, "\t          Expression: {:?}", name_exprs).expect("Write error");
                 writeln!(output, "\t          Num: {times}").expect("Write error");
+                origins.push(BusValueOrigin {
+                    airgroup_id,
+                    airgroup_name: airgroup_name.to_string(),
+                    air_id: None,
+                    air_name: None,
+                    instance_id: None,
+                    hint_id,
+                    piop_name: name_piop,
+                    expression_names: name_exprs,
+                    is_prod,
+                    rows: Vec::new(),
+                });
             }
 
             // Print local data
@@ -570,6 +541,18 @@ pub fn print_debug_info<F: PrimeField64>(
                         if truncated { ",..." } else { "" }
                     )
                     .expect("Write error");
+                    origins.push(BusValueOrigin {
+                        airgroup_id,
+                        airgroup_name: airgroup_name.to_string(),
+                        air_id: Some(air_id),
+                        air_name: Some(air_name.to_string()),
+                        instance_id: Some(instance_id),
+                        hint_id,
+                        piop_name,
+                        expression_names: expr_name,
+                        is_prod,
+                        rows,
+                    });
                 }
             }
         }
@@ -583,7 +566,16 @@ pub fn print_debug_info<F: PrimeField64>(
         .expect("Write error");
         writeln!(output, "\t    ==================================================\n").expect("Write error");
 
-        Ok(())
+        // `vals` is the decimal rendering; extension elements are bracketed.
+        let vals = val.split([',', '[', ']']).map(str::trim).filter(|p| !p.is_empty()).map(String::from).collect();
+        Ok(BusValueReport {
+            vals,
+            hash: format!("0x{hash:016x}"),
+            net: num_proves as i64 - num_assumes as i64,
+            num_assumes: Some(num_assumes),
+            num_proves: Some(num_proves),
+            origins,
+        })
     }
 
     timer_stop_and_log_info!(PRINT_DEBUG_INFO);

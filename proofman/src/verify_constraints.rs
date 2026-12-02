@@ -13,11 +13,38 @@ use colored::*;
 
 use crate::StreamReservation;
 
+/// The constraint ids a debug.json names, checked before the run rather than indexed at its end.
+pub fn check_debug_constraint_ids<F: PrimeField64>(sctx: &SetupCtx<F>, debug_info: &DebugInfo) -> ProofmanResult<()> {
+    if debug_info.global_constraints {
+        let n = get_n_global_constraints_c(sctx.get_global_bin()) as usize;
+        if let Some(id) = debug_info.global_constraint_ids.iter().find(|&&id| id >= n) {
+            return Err(ProofmanError::InvalidConfiguration(format!(
+                "debug.json: global constraint {id} does not exist ({n} global constraints)"
+            )));
+        }
+    }
+    for (&airgroup_id, airs) in &debug_info.debug_instances {
+        for (&air_id, instances) in airs {
+            let setup = sctx.get_setup(airgroup_id, air_id)?;
+            let n = get_n_constraints_c((&setup.p_setup).into()) as usize;
+            for (instance_id, info) in instances {
+                if let Some(id) = info.constraints.iter().find(|&&id| id >= n) {
+                    return Err(ProofmanError::InvalidConfiguration(format!(
+                        "debug.json: constraint {id} does not exist in airgroup {airgroup_id} air {air_id} instance {instance_id} ({n} constraints)"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn verify_constraints<F: PrimeField64>(
     pctx: &ProofCtx<F>,
     sctx: &SetupCtx<F>,
     global_id: usize,
     n_print_constraints: u64,
+    enabled: bool,
     reservation: StreamReservation,
 ) -> ProofmanResult<Vec<ConstraintInfo>> {
     let (airgroup_id, air_id) = pctx.dctx_get_instance_info(global_id)?;
@@ -33,8 +60,11 @@ pub fn verify_constraints<F: PrimeField64>(
 
     let (skip, constraints_skip) = skip_prover_instance(pctx, global_id)?;
 
+    if !enabled {
+        constraints_info.iter_mut().for_each(|constraint| constraint.skip = true);
+    }
     if !skip {
-        if let Some(constraints_skip) = constraints_skip {
+        if let Some(constraints_skip) = constraints_skip.filter(|_| enabled) {
             if !constraints_skip.constraints.is_empty() {
                 constraints_info.iter_mut().for_each(|constraint| constraint.skip = true);
                 for constraint_id in &constraints_skip.constraints {
@@ -98,9 +128,9 @@ pub fn verify_global_constraints_proof<F: PrimeField64>(
     let n_global_constraints = get_n_global_constraints_c(sctx.get_global_bin());
     let mut global_constraints = vec![GlobalConstraintInfo::default(); n_global_constraints as usize];
 
-    if !debug_info.debug_global_instances.is_empty() {
+    if !debug_info.global_constraint_ids.is_empty() {
         global_constraints.iter_mut().for_each(|constraint| constraint.skip = true);
-        for constraint_id in &debug_info.debug_global_instances {
+        for constraint_id in &debug_info.global_constraint_ids {
             global_constraints[*constraint_id].skip = false;
         }
     }
@@ -164,9 +194,14 @@ pub fn verify_constraints_proof<F: PrimeField64>(
     sctx: &SetupCtx<F>,
     instance_id: usize,
     n_print_constraints: u64,
+    enabled: bool,
     reservation: StreamReservation,
 ) -> ProofmanResult<bool> {
-    let constraints = verify_constraints(pctx, sctx, instance_id, n_print_constraints, reservation)?;
+    // Disabled still goes through the launch path, which hands the instance's stream back.
+    let constraints = verify_constraints(pctx, sctx, instance_id, n_print_constraints, enabled, reservation)?;
+    if !enabled {
+        return Ok(true);
+    }
 
     let (airgroup_id, air_id) = pctx.dctx_get_instance_info(instance_id)?;
     let air_instance_id = pctx.dctx_find_air_instance_id(instance_id)?;

@@ -2,471 +2,313 @@ use std::sync::RwLock;
 
 use rayon::prelude::*;
 
-use rustc_hash::FxHashMap;
 use proofman_fields::PrimeField64;
 
-use proofman_common::{DebugInfo, ProofCtx, ProofmanError, ProofmanResult, SetupCtx, store_rows_info_air};
+use proofman_common::{skip_prover_instance, DebugInfo, ProofCtx, ProofmanError, ProofmanResult, SetupCtx};
 use proofman_hints::{
     get_hint_field, get_hint_field_a, get_hint_field_gc, get_hint_field_gc_a, get_hint_ids_by_name, HintFieldOptions,
-    HintFieldValue, HintFieldValuesVec,
+    HintFieldOutput, HintFieldValue, HintFieldValuesVec,
 };
 
 use crate::{
-    check_invalid_opids, get_global_hint_field, get_global_hint_field_constant_as, get_hint_field_constant_as,
-    get_hint_field_constant_as_string, get_hint_field_constant_a_as_string, get_hint_field_constant_as_field,
-    get_row_field_value, max_positive_multiplicity, print_debug_info, update_debug_data, update_debug_data_fast,
-    DebugData, DebugDataFast, DebugDataInfo, HintMetadata, hash_vals, normalize_vals, PIOP_TYPE_ASSUMES,
-    PIOP_TYPE_FREE, PIOP_TYPE_PROVES,
+    add_detail_term, check_invalid_opids, get_global_hint_field, get_global_hint_field_constant_as,
+    get_hint_field_constant_as, get_hint_field_constant_as_field, get_row_field_value, max_positive_multiplicity,
+    print_debug_info, reduce_debug_data, reduce_debug_data_fast, DebugData, DebugDataFast, DebugDataInfo, HintMetadata,
+    hash_vals, normalize_vals, TermOrigin, PIOP_TYPE_ASSUMES, PIOP_TYPE_FREE, PIOP_TYPE_PROVES,
 };
 
-#[allow(clippy::too_many_arguments)]
-pub fn extract_global_hint_fields<F: PrimeField64>(
+/// One bus term as both passes read it: normalized tuple, its hash, and its side and multiplicity.
+pub struct BusTerm<F: PrimeField64> {
+    pub opid: u64,
+    pub is_proves: bool,
+    pub times: u64,
+    pub vals: Vec<HintFieldOutput<F>>,
+    pub hash: u64,
+}
+
+impl<F: PrimeField64> BusTerm<F> {
+    /// A free term carries its side in the sign of `num_reps`; None when it is zero.
+    pub fn new(opid: u64, type_piop: u64, num_reps: F, mut vals: Vec<HintFieldOutput<F>>) -> Option<Self> {
+        if num_reps.is_zero() {
+            return None;
+        }
+        let (is_proves, times) = match type_piop {
+            PIOP_TYPE_ASSUMES => (false, num_reps),
+            PIOP_TYPE_PROVES => (true, num_reps),
+            _ if num_reps.as_canonical_u64() > max_positive_multiplicity::<F>() => (false, -num_reps),
+            _ => (true, num_reps),
+        };
+        let len = normalize_vals(&vals).len();
+        vals.truncate(len);
+        let hash = hash_vals(&vals);
+        Some(Self { opid, is_proves, times: times.as_canonical_u64(), vals, hash })
+    }
+}
+
+/// The term at `row`, or None when its opid is not tracked or its multiplicity is zero.
+fn read_bus_term<F: PrimeField64>(
+    opids: &[u64],
+    busid: &HintFieldValue<F>,
+    type_piop: u64,
+    num_reps: &HintFieldValue<F>,
+    expressions: &HintFieldValuesVec<F>,
+    row: usize,
+) -> ProofmanResult<Option<BusTerm<F>>> {
+    let opid = get_row_field_value(busid, row, "busid")?.as_canonical_u64();
+    if !opids.is_empty() && !opids.contains(&opid) {
+        return Ok(None);
+    }
+    let num_reps = get_row_field_value(num_reps, row, "num_reps")?;
+    Ok(BusTerm::new(opid, type_piop, num_reps, expressions.get(row)))
+}
+
+/// Where the terms go: the sketch, or the detail pass's maps for the traced (sorted) hashes.
+enum Sink<'a, F: PrimeField64> {
+    Sketch(&'a mut DebugDataFast<F>),
+    Detail(&'a mut DebugData, &'a mut DebugDataInfo, &'a [u64]),
+}
+
+impl<F: PrimeField64> Sink<'_, F> {
+    fn add(&mut self, t: &BusTerm<F>, origin: TermOrigin, is_prod: bool) {
+        match self {
+            Sink::Sketch(sketch) => sketch.add(t),
+            Sink::Detail(data, info, hashes) => {
+                if hashes.binary_search(&t.hash).is_ok() {
+                    add_detail_term(data, info, t, origin, is_prod)
+                }
+            }
+        }
+    }
+}
+
+/// The airgroup-level bus terms. Every hint is its own term: two with the same value both count.
+fn extract_global_hint_fields<F: PrimeField64>(
     pctx: &ProofCtx<F>,
     sctx: &SetupCtx<F>,
-    debug_data: &mut DebugData,
-    debug_data_info: &mut DebugDataInfo,
-    debug_data_fast: &mut DebugDataFast,
-    fast_mode: bool,
+    sink: &mut Sink<F>,
     is_prod: bool,
-    debug_hashes: &[u64],
 ) -> ProofmanResult<()> {
     let debug_data_name = if is_prod { "gprod_debug_data_global" } else { "gsum_debug_data_global" };
     let debug_data_hints = get_hint_ids_by_name(sctx.get_global_bin(), debug_data_name);
-    if !debug_data_hints.is_empty() {
-        let num_global_hints =
-            get_global_hint_field_constant_as::<usize, F>(sctx, debug_data_hints[0], "num_global_hints")?;
-        for i in 0..num_global_hints {
-            let airgroup_id =
-                get_global_hint_field_constant_as::<usize, F>(sctx, debug_data_hints[1 + i], "airgroup_id")?;
-            let type_piop = get_global_hint_field_constant_as::<u64, F>(sctx, debug_data_hints[1 + i], "type_piop")?;
-            if ![PIOP_TYPE_ASSUMES, PIOP_TYPE_PROVES, PIOP_TYPE_FREE].contains(&type_piop) {
-                return Err(ProofmanError::StdError(format!("Invalid type_piop: {type_piop}")));
-            }
-
-            let opid = get_global_hint_field(sctx, debug_data_hints[1 + i], "busid")?;
-            let opid = opid.as_canonical_u64();
-
-            // If opids are specified, then only update the bus if the opid is in the list
-            if !pctx.debug_info.read().unwrap().std_mode.opids.is_empty()
-                && !pctx.debug_info.read().unwrap().std_mode.opids.contains(&opid)
-            {
-                continue;
-            }
-
-            let num_reps = get_hint_field_gc(pctx, sctx, debug_data_hints[1 + i], "num_reps", false)?;
-
-            // If the number of repetitions is zero, continue
-            let mut num_reps = get_row_field_value(&num_reps, 0, "num_reps")?;
-            if num_reps.is_zero() {
-                continue;
-            }
-
-            // Determine whether this is a prove or an assume
-            let is_proves = match type_piop {
-                PIOP_TYPE_ASSUMES => false,
-                PIOP_TYPE_PROVES => true,
-                PIOP_TYPE_FREE => {
-                    if num_reps.as_canonical_u64() > max_positive_multiplicity::<F>() {
-                        num_reps = -num_reps;
-                        false
-                    } else {
-                        true
-                    }
-                }
-                _ => unreachable!(),
-            };
-
-            let expressions = get_hint_field_gc_a(pctx, sctx, debug_data_hints[1 + i], "expressions", false)?;
-            let expr = expressions.get(0);
-            let norm_vals = normalize_vals(&expr);
-            let hash = hash_vals(norm_vals);
-            if fast_mode {
-                // Every global hint is its own bus term, even with a value another one has.
-                update_debug_data_fast(debug_data_fast, opid, hash, is_proves, num_reps.as_canonical_u64())?;
-            } else {
-                update_debug_data(
-                    debug_data,
-                    debug_data_info,
-                    i,
-                    opid,
-                    norm_vals,
-                    hash,
-                    airgroup_id,
-                    None,
-                    None,
-                    0,
-                    is_proves,
-                    num_reps.as_canonical_u64(),
-                    true,
-                    is_prod,
-                    true,
-                    debug_hashes,
-                )?;
-            }
+    if debug_data_hints.is_empty() {
+        return Ok(());
+    }
+    let num_global_hints =
+        get_global_hint_field_constant_as::<usize, F>(sctx, debug_data_hints[0], "num_global_hints")?;
+    for hint_id in 0..num_global_hints {
+        let hint = debug_data_hints[1 + hint_id];
+        let airgroup_id = get_global_hint_field_constant_as::<usize, F>(sctx, hint, "airgroup_id")?;
+        let type_piop = get_global_hint_field_constant_as::<u64, F>(sctx, hint, "type_piop")?;
+        if ![PIOP_TYPE_ASSUMES, PIOP_TYPE_PROVES, PIOP_TYPE_FREE].contains(&type_piop) {
+            return Err(ProofmanError::StdError(format!("Invalid type_piop: {type_piop}")));
+        }
+        let opid = get_global_hint_field(sctx, hint, "busid")?.as_canonical_u64();
+        if !pctx.debug_info.read().unwrap().bus.tracks(opid) {
+            continue;
+        }
+        let num_reps = get_row_field_value(&get_hint_field_gc(pctx, sctx, hint, "num_reps", false)?, 0, "num_reps")?;
+        let vals = get_hint_field_gc_a(pctx, sctx, hint, "expressions", false)?.get(0);
+        if let Some(t) = BusTerm::new(opid, type_piop, num_reps, vals) {
+            sink.add(&t, TermOrigin::Global { airgroup_id, hint_id }, is_prod);
         }
     }
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn extract_hint_fields<F: PrimeField64>(
-    pctx: &ProofCtx<F>,
-    sctx: &SetupCtx<F>,
-    instance_id: usize,
-    debug_data: &mut DebugData,
-    debug_data_info: &mut DebugDataInfo,
-    debug_data_fast: &RwLock<DebugDataFast>,
-    fast_mode: bool,
-    is_prod: bool,
-    debug_hashes: &[u64],
-) -> ProofmanResult<()> {
-    let (airgroup_id, air_id) = pctx.dctx_get_instance_info(instance_id)?;
-    let air_instance_id = pctx.dctx_find_air_instance_id(instance_id)?;
+/// A bus's debug state (sum or product): the sketch, or the detail pass's maps.
+#[derive(Default)]
+pub struct BusDebugState<F: PrimeField64> {
+    data: RwLock<DebugData>,
+    info: RwLock<DebugDataInfo>,
+    fast: RwLock<DebugDataFast<F>>,
+}
 
-    let setup = sctx.get_setup(airgroup_id, air_id)?;
-    let p_expressions_bin = setup.p_setup.p_expressions_bin;
+impl<F: PrimeField64> BusDebugState<F> {
+    /// A run that aborted before `end` leaves its partial bus data behind.
+    pub fn reset(&self, capacity: usize) {
+        self.data.write().unwrap().clear();
+        self.info.write().unwrap().clear();
+        *self.fast.write().unwrap() = DebugDataFast::new(capacity);
+    }
 
-    let debug_data_name = if is_prod { "gprod_debug_data" } else { "gsum_debug_data" };
-
-    let debug_data_hints = get_hint_ids_by_name(p_expressions_bin, debug_data_name);
-
-    let num_rows = pctx.global_info.airs[airgroup_id][air_id].num_rows;
-
-    let hint_metadatas: Result<Vec<_>, ProofmanError> = debug_data_hints
-        .iter()
-        .enumerate()
-        .map(|(i, &hint)| {
-            let busid = get_hint_field(pctx, setup, instance_id, hint as usize, "busid", HintFieldOptions::default())?;
-
-            let type_piop = get_hint_field_constant_as::<u64, F>(
-                pctx,
-                setup,
-                airgroup_id,
-                air_id,
-                hint as usize,
-                "type_piop",
-                HintFieldOptions::default(),
-            )?;
-            if ![PIOP_TYPE_ASSUMES, PIOP_TYPE_PROVES, PIOP_TYPE_FREE].contains(&type_piop) {
-                return Err(ProofmanError::StdError(format!("Invalid type_piop: {type_piop}")));
+    /// Adds the bus terms of the instances among `instance_ids` that are this bus's users.
+    pub fn debug(
+        &self,
+        pctx: &ProofCtx<F>,
+        sctx: &SetupCtx<F>,
+        users: impl Iterator<Item = (usize, usize)> + Clone,
+        instance_ids: &[usize],
+        is_prod: bool,
+    ) -> ProofmanResult<()> {
+        // With the GPU the trace is on the device, where proofman sketches it (bus_sketch.cu).
+        if pctx.bus_debug_on_device.load(std::sync::atomic::Ordering::Relaxed) {
+            return Ok(());
+        }
+        let instances = pctx.dctx_get_instances();
+        for &id in pctx.dctx_get_process_instances().iter() {
+            let (ag, air) = (instances[id].airgroup_id, instances[id].air_id);
+            if instance_ids.contains(&id) && users.clone().any(|u| u == (ag, air)) && !skip_prover_instance(pctx, id)?.0
+            {
+                self.extract_instance(pctx, sctx, id, is_prod)?;
             }
+        }
+        Ok(())
+    }
 
-            let num_reps =
-                get_hint_field(pctx, setup, instance_id, hint as usize, "num_reps", HintFieldOptions::default())?;
+    /// One instance's bus terms.
+    fn extract_instance(&self, pctx: &ProofCtx<F>, sctx: &SetupCtx<F>, id: usize, is_prod: bool) -> ProofmanResult<()> {
+        // One instance at a time: each one materializes every hint's expressions over all its rows
+        // (GBs for a large air), and instances are verified concurrently.
+        let (mut data, mut info) = (self.data.write().unwrap(), self.info.write().unwrap());
 
-            let deg_expr = get_hint_field_constant_as_field(
-                pctx,
-                setup,
-                airgroup_id,
-                air_id,
-                hint as usize,
-                "deg_expr",
-                HintFieldOptions::default(),
-            )?;
+        let (airgroup_id, air_id) = pctx.dctx_get_instance_info(id)?;
+        let instance_id = pctx.dctx_find_air_instance_id(id)?;
+        let setup = sctx.get_setup(airgroup_id, air_id)?;
+        let debug_data_name = if is_prod { "gprod_debug_data" } else { "gsum_debug_data" };
+        let num_rows = pctx.global_info.airs[airgroup_id][air_id].num_rows;
 
-            let deg_mul = get_hint_field_constant_as_field(
-                pctx,
-                setup,
-                airgroup_id,
-                air_id,
-                hint as usize,
-                "deg_sel",
-                HintFieldOptions::default(),
-            )?;
-
-            let name_piop = get_hint_field_constant_as_string(
-                pctx,
-                setup,
-                airgroup_id,
-                air_id,
-                hint as usize,
-                "name_piop",
-                HintFieldOptions::default(),
-            )?;
-
-            let name_exprs = get_hint_field_constant_a_as_string(
-                pctx,
-                setup,
-                airgroup_id,
-                air_id,
-                hint as usize,
-                "name_exprs",
-                HintFieldOptions::default(),
-            )?;
-
-            let expressions =
-                get_hint_field_a(pctx, setup, instance_id, hint as usize, "expressions", HintFieldOptions::default())?;
-
-            Ok(HintMetadata {
-                hint,
-                hint_id: i,
-                busid,
-                type_piop,
-                num_reps,
-                expressions,
-                deg_expr,
-                deg_mul,
-                name_piop,
-                name_exprs,
-            })
-        })
-        .collect();
-
-    let hint_metadatas = hint_metadatas?;
-
-    let opids = &pctx.debug_info.read().unwrap().std_mode.opids;
-
-    if fast_mode {
-        // Process hints in chunks of to reuse pre-allocated HashMaps
-        hint_metadatas.par_iter().try_for_each(|hint_metadata| -> ProofmanResult<()> {
-            // Directly acquire write lock and work with it
-            let mut local_debug_data = DebugDataFast::new();
-
-            // If both the expression and the mul are of degree zero, then simply update the bus once
-            if hint_metadata.deg_expr.is_zero() && hint_metadata.deg_mul.is_zero() {
-                update_bus_fast(
-                    opids,
-                    &hint_metadata.busid,
-                    hint_metadata.type_piop,
-                    &hint_metadata.num_reps,
-                    &hint_metadata.expressions,
-                    0,
-                    &mut local_debug_data,
-                )?;
-            }
-            // Otherwise, update the bus for each row
-            else {
-                for j in 0..num_rows {
-                    update_bus_fast(
-                        opids,
-                        &hint_metadata.busid,
-                        hint_metadata.type_piop,
-                        &hint_metadata.num_reps,
-                        &hint_metadata.expressions,
-                        j,
-                        &mut local_debug_data,
-                    )?;
-                }
-            }
-
-            let mut shared = debug_data_fast.write().unwrap();
-            local_debug_data.merge_into(&mut shared);
-            Ok(())
-        })?;
-    } else {
-        let store_row_info = store_rows_info_air(pctx, airgroup_id, air_id, instance_id);
-        for hint_metadata in hint_metadatas.iter() {
-            // If both the expresion and the mul are of degree zero, then simply update the bus once
-            if hint_metadata.deg_expr.is_zero() && hint_metadata.deg_mul.is_zero() {
-                update_bus(
-                    opids,
-                    hint_metadata.hint_id,
-                    airgroup_id,
-                    air_id,
-                    air_instance_id,
-                    &hint_metadata.busid,
-                    hint_metadata.type_piop,
-                    &hint_metadata.num_reps,
-                    &hint_metadata.expressions,
-                    0,
-                    debug_data,
-                    debug_data_info,
-                    false,
-                    is_prod,
-                    store_row_info,
-                    debug_hashes,
-                )?;
-            }
-            // Otherwise, update the bus for each row
-            else {
-                for j in 0..num_rows {
-                    update_bus(
-                        opids,
-                        hint_metadata.hint_id,
+        let hint_metadatas: Vec<HintMetadata<F>> =
+            get_hint_ids_by_name(setup.p_setup.p_expressions_bin, debug_data_name)
+                .iter()
+                .enumerate()
+                .map(|(i, &hint)| -> ProofmanResult<HintMetadata<F>> {
+                    let opts = HintFieldOptions::default;
+                    let field = |name: &str| get_hint_field(pctx, setup, id, hint as usize, name, opts());
+                    let constant = |name: &str| {
+                        get_hint_field_constant_as_field(pctx, setup, airgroup_id, air_id, hint as usize, name, opts())
+                    };
+                    let type_piop = get_hint_field_constant_as::<u64, F>(
+                        pctx,
+                        setup,
                         airgroup_id,
                         air_id,
-                        air_instance_id,
-                        &hint_metadata.busid,
-                        hint_metadata.type_piop,
-                        &hint_metadata.num_reps,
-                        &hint_metadata.expressions,
-                        j,
-                        debug_data,
-                        debug_data_info,
-                        false,
-                        is_prod,
-                        store_row_info,
-                        debug_hashes,
+                        hint as usize,
+                        "type_piop",
+                        opts(),
                     )?;
+                    if ![PIOP_TYPE_ASSUMES, PIOP_TYPE_PROVES, PIOP_TYPE_FREE].contains(&type_piop) {
+                        return Err(ProofmanError::StdError(format!("Invalid type_piop: {type_piop}")));
+                    }
+                    Ok(HintMetadata {
+                        hint_id: i,
+                        busid: field("busid")?,
+                        type_piop,
+                        num_reps: field("num_reps")?,
+                        expressions: get_hint_field_a(pctx, setup, id, hint as usize, "expressions", opts())?,
+                        deg_expr: constant("deg_expr")?,
+                        deg_mul: constant("deg_sel")?,
+                    })
+                })
+                .collect::<ProofmanResult<_>>()?;
+
+        let (opids, capacity, hashes) = {
+            let d = pctx.debug_info.read().unwrap();
+            (d.bus.opids.clone(), d.bus.capacity, d.bus.trace_hashes.clone())
+        };
+        // A degree-0 term is one value for the whole instance.
+        let rows = |h: &HintMetadata<F>| if h.deg_expr.is_zero() && h.deg_mul.is_zero() { 1 } else { num_rows };
+        let term =
+            |h: &HintMetadata<F>, row| read_bus_term(&opids, &h.busid, h.type_piop, &h.num_reps, &h.expressions, row);
+
+        if hashes.is_empty() {
+            // One partial sketch per rayon split, not per hint: each holds every level's cells.
+            let partial = hint_metadatas
+                .par_iter()
+                .try_fold(
+                    || DebugDataFast::new(capacity),
+                    |mut acc, h| -> ProofmanResult<_> {
+                        for row in 0..rows(h) {
+                            if let Some(t) = term(h, row)? {
+                                acc.add(&t);
+                            }
+                        }
+                        Ok(acc)
+                    },
+                )
+                .try_reduce(
+                    || DebugDataFast::new(capacity),
+                    |mut a, b| {
+                        b.merge_into(&mut a);
+                        Ok(a)
+                    },
+                )?;
+            partial.merge_into(&mut self.fast.write().unwrap());
+        } else {
+            let mut sink = Sink::Detail(&mut data, &mut info, &hashes);
+            for h in &hint_metadatas {
+                for row in 0..rows(h) {
+                    if let Some(t) = term(h, row)? {
+                        let origin = TermOrigin::Row { airgroup_id, air_id, instance_id, hint_id: h.hint_id, row };
+                        sink.add(&t, origin, is_prod);
+                    }
                 }
             }
         }
+
+        std::thread::spawn(move || drop(hint_metadatas));
+        Ok(())
     }
 
-    std::thread::spawn(move || {
-        drop(hint_metadatas);
-    });
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-#[inline]
-pub fn update_bus<F: PrimeField64>(
-    op_ids: &[u64],
-    hint_id: usize,
-    airgroup_id: usize,
-    air_id: usize,
-    instance_id: usize,
-    busid: &HintFieldValue<F>,
-    type_piop: u64,
-    num_reps: &HintFieldValue<F>,
-    expressions: &HintFieldValuesVec<F>,
-    row: usize,
-    debug_data: &mut DebugData,
-    debug_data_info: &mut DebugDataInfo,
-    is_global: bool,
-    is_prod: bool,
-    store_row_info: bool,
-    debug_hashes: &[u64],
-) -> ProofmanResult<()> {
-    let opid = get_row_field_value(busid, row, "busid")?;
-    if !op_ids.is_empty() && !op_ids.contains(&opid.as_canonical_u64()) {
-        return Ok(());
-    }
-
-    let mut num_reps = get_row_field_value(num_reps, row, "num_reps")?;
-    if num_reps.is_zero() {
-        return Ok(());
-    }
-
-    // Determine whether this is a prove or an assume
-    let is_proves = match type_piop {
-        PIOP_TYPE_ASSUMES => false,
-        PIOP_TYPE_PROVES => true,
-        PIOP_TYPE_FREE => {
-            if num_reps.as_canonical_u64() > max_positive_multiplicity::<F>() {
-                num_reps = -num_reps;
-                false
-            } else {
-                true
+    /// Ends the bus check: folds in the GPU's share and every rank's, adds the global terms once
+    /// on rank 0, and reports.
+    pub fn end(&self, pctx: &ProofCtx<F>, sctx: &SetupCtx<F>, debug_info: &DebugInfo, is_prod: bool) {
+        let (hashes, capacity) = {
+            let d = pctx.debug_info.read().unwrap();
+            (d.bus.trace_hashes.clone(), d.bus.capacity)
+        };
+        // Rank 0 must reach the next bus's collective: global-hint errors are logged, never returned.
+        if hashes.is_empty() {
+            let mut fast = self.fast.write().unwrap();
+            let mut gpu_sketches = pctx.gpu_bus_sketch.lock().unwrap();
+            for s in gpu_sketches.iter().filter(|s| s.is_prod == is_prod) {
+                fast.get_or_insert(s.opid).merge_device(&s.cells, s.width);
             }
-        }
-        _ => unreachable!(),
-    };
+            gpu_sketches.retain(|s| s.is_prod != is_prod);
+            drop(gpu_sketches);
 
-    let expr = expressions.get(row);
-    let norm_vals = normalize_vals(&expr);
-    let hash = hash_vals(norm_vals);
-
-    update_debug_data(
-        debug_data,
-        debug_data_info,
-        hint_id,
-        opid.as_canonical_u64(),
-        norm_vals,
-        hash,
-        airgroup_id,
-        Some(air_id),
-        Some(instance_id),
-        row,
-        is_proves,
-        num_reps.as_canonical_u64(),
-        is_global,
-        is_prod,
-        store_row_info,
-        debug_hashes,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn update_bus_fast<F: PrimeField64>(
-    op_ids: &[u64],
-    busid: &HintFieldValue<F>,
-    type_piop: u64,
-    num_reps: &HintFieldValue<F>,
-    expressions: &HintFieldValuesVec<F>,
-    row: usize,
-    debug_data_fast: &mut DebugDataFast,
-) -> ProofmanResult<()> {
-    let opid = get_row_field_value(busid, row, "busid")?;
-    if !op_ids.is_empty() && !op_ids.contains(&opid.as_canonical_u64()) {
-        return Ok(());
-    }
-
-    let mut num_reps = get_row_field_value(num_reps, row, "num_reps")?;
-    if num_reps.is_zero() {
-        return Ok(());
-    }
-
-    // Determine whether this is a prove or an assume
-    let is_proves = match type_piop {
-        PIOP_TYPE_ASSUMES => false,
-        PIOP_TYPE_PROVES => true,
-        PIOP_TYPE_FREE => {
-            if num_reps.as_canonical_u64() > max_positive_multiplicity::<F>() {
-                num_reps = -num_reps;
-                false
-            } else {
-                true
+            reduce_debug_data_fast(pctx, &mut fast);
+            if pctx.mpi_ctx.rank == 0 {
+                if let Err(e) = extract_global_hint_fields(pctx, sctx, &mut Sink::Sketch(&mut fast), is_prod) {
+                    tracing::error!("bus debug: global hints: {e}");
+                }
+                check_invalid_opids(
+                    pctx,
+                    std::mem::replace(&mut *fast, DebugDataFast::new(capacity)),
+                    debug_info,
+                    is_prod,
+                );
             }
+        } else {
+            let (mut data, mut info) = (self.data.write().unwrap(), self.info.write().unwrap());
+            let mut records = pctx.gpu_bus_trace.lock().unwrap();
+            for r in records.iter().filter(|r| r.is_prod == is_prod) {
+                let vals = r.vals.iter().map(|&v| HintFieldOutput::Field(F::from_u64(v))).collect();
+                // The device keeps only the traced values.
+                if let Some(t) = BusTerm::new(r.opid, r.type_piop, F::from_u64(r.sel), vals) {
+                    let origin = TermOrigin::Row {
+                        airgroup_id: r.airgroup_id,
+                        air_id: r.air_id,
+                        instance_id: r.air_instance_id,
+                        hint_id: r.hint_id,
+                        row: r.row,
+                    };
+                    add_detail_term(&mut data, &mut info, &t, origin, is_prod);
+                }
+            }
+            records.retain(|r| r.is_prod != is_prod);
+            drop(records);
+
+            reduce_debug_data(pctx, &mut data, &mut info);
+            if pctx.mpi_ctx.rank == 0 {
+                if let Err(e) =
+                    extract_global_hint_fields(pctx, sctx, &mut Sink::Detail(&mut data, &mut info, &hashes), is_prod)
+                {
+                    tracing::error!("bus debug: global hints: {e}");
+                }
+                print_debug_info(pctx, sctx, debug_info, &mut data, &mut info, is_prod);
+            }
+            data.clear();
+            info.clear();
         }
-        _ => unreachable!(),
-    };
-
-    let expr = expressions.get(row);
-    let norm_vals = normalize_vals(&expr);
-    let hash = hash_vals(norm_vals);
-
-    update_debug_data_fast(debug_data_fast, opid.as_canonical_u64(), hash, is_proves, num_reps.as_canonical_u64())
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn print_std_debug_info<F: PrimeField64>(
-    pctx: &ProofCtx<F>,
-    sctx: &SetupCtx<F>,
-    debug_data: &RwLock<DebugData>,
-    debug_data_info: &RwLock<DebugDataInfo>,
-    debug_data_fast: &RwLock<DebugDataFast>,
-    debug_info: &DebugInfo,
-    is_prod: bool,
-    debug_hashes: &[u64],
-) -> ProofmanResult<()> {
-    let fast_mode = debug_info.std_mode.fast_mode;
-
-    if fast_mode {
-        let mut debug_data_fast = debug_data_fast.write().unwrap();
-
-        // Perform the global hint update
-        extract_global_hint_fields(
-            pctx,
-            sctx,
-            &mut FxHashMap::default(),
-            &mut FxHashMap::default(),
-            &mut debug_data_fast,
-            fast_mode,
-            is_prod,
-            debug_hashes,
-        )?;
-
-        check_invalid_opids(pctx, std::mem::take(&mut *debug_data_fast));
-    } else {
-        let mut debug_data_t = debug_data.write().unwrap();
-        let mut debug_data_info_t = debug_data_info.write().unwrap();
-        extract_global_hint_fields(
-            pctx,
-            sctx,
-            &mut debug_data_t,
-            &mut debug_data_info_t,
-            &mut DebugDataFast::new(),
-            fast_mode,
-            is_prod,
-            debug_hashes,
-        )?;
-
-        let max_values_to_print = debug_info.std_mode.n_vals;
-        let print_to_file = debug_info.std_mode.print_to_file;
-        print_debug_info(pctx, sctx, max_values_to_print, print_to_file, &mut debug_data_t, &mut debug_data_info_t)?;
     }
-
-    Ok(())
 }
