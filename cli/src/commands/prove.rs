@@ -67,9 +67,6 @@ pub struct ProveCmd {
     #[clap(short = 'r', long, default_value_t = false)]
     pub no_rma: bool,
 
-    #[clap(short = 'm', long, default_value_t = false)]
-    pub minimal_memory: bool,
-
     #[clap(short = 't', long)]
     pub max_streams: Option<usize>,
 
@@ -170,14 +167,8 @@ impl ProveCmd {
             _ => None,
         };
 
-        let proof_options = ProofOptions::new(
-            false,
-            self.aggregation,
-            !self.no_rma,
-            self.compressed,
-            self.verify_proofs,
-            self.minimal_memory,
-        );
+        let proof_options =
+            ProofOptions::new(false, self.aggregation, !self.no_rma, self.compressed, self.verify_proofs);
         if debug_info.std_mode.name == ModeName::Debug {
             match self.field {
                 Field::Goldilocks => proofman.verify_proof_constraints(

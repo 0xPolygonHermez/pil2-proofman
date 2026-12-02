@@ -1521,7 +1521,6 @@ where
         public_inputs_path: Option<PathBuf>,
         debug_info: &DebugInfo,
         verbose_mode: VerboseMode,
-        options: ProofOptions,
     ) -> ProofmanResult<()> {
         timer_start_info!(CREATE_WITNESS_LIB);
         let library = unsafe { Library::new(&witness_lib_path)? };
@@ -1534,17 +1533,17 @@ where
 
         self.register_witness(&mut *witness_lib, library)?;
 
-        self.compute_witness_(options)
+        self.compute_witness_()
     }
 
     /// Computes only the witness without generating a proof neither verifying constraints.
     /// This is useful for debugging or benchmarking purposes.
-    pub fn compute_witness_from_lib(&self, debug_info: &DebugInfo, options: ProofOptions) -> ProofmanResult<()> {
+    pub fn compute_witness_from_lib(&self, debug_info: &DebugInfo) -> ProofmanResult<()> {
         self.pctx.set_debug_info(debug_info);
-        self.compute_witness_(options)
+        self.compute_witness_()
     }
 
-    pub fn compute_witness_(&self, options: ProofOptions) -> ProofmanResult<()> {
+    pub fn compute_witness_(&self) -> ProofmanResult<()> {
         let _computing = self.acquire_computing("compute_witness_");
 
         self.set_partition(1, vec![0], 0)?;
@@ -1553,19 +1552,12 @@ where
         self.reset_unguarded()?;
         self.pctx.dctx_reset();
 
-        if !options.minimal_memory {
-            self.pctx.set_witness_tx(Some(self.witness_tx.clone()));
-        }
+        self.pctx.set_witness_tx(Some(self.witness_tx.clone()));
 
         let witness_done = Arc::new(Counter::new());
 
-        let (witness_handler, witness_handles) = self.calc_witness_handler(
-            witness_done.clone(),
-            self.memory_handler.clone(),
-            options.minimal_memory,
-            None,
-            true,
-        );
+        let (witness_handler, witness_handles) =
+            self.calc_witness_handler(witness_done.clone(), self.memory_handler.clone(), false, None, true);
 
         let _witness_guard = WitnessGuard {
             witness_tx: self.witness_tx.clone(),
@@ -1582,15 +1574,13 @@ where
             &my_instances_no_tables,
             self.memory_handler.clone(),
             witness_done.clone(),
-            options.minimal_memory,
+            false,
             true,
             false,
         )?;
         timer_stop_and_log_info!(CALCULATING_WITNESS);
 
-        if !options.minimal_memory {
-            self.pctx.set_witness_tx(None);
-        }
+        self.pctx.set_witness_tx(None);
 
         self.witness_tx.send(usize::MAX).ok();
 
@@ -3438,7 +3428,7 @@ where
         let mut _recursives_guard = JoinAllGuard::new(self.handle_recursives.clone());
 
         let all_partial_contributions_u64 = if phase == ProvePhase::Contributions || phase == ProvePhase::Full {
-            if !options.minimal_memory && self.pctx.gpu {
+            if self.pctx.gpu {
                 self.pctx.set_witness_tx(Some(self.witness_tx.clone()));
             }
             let witness_done = Arc::new(Counter::new());
@@ -3589,7 +3579,7 @@ where
             let (witness_handler, witness_handles) = self.calc_witness_handler(
                 witness_done.clone(),
                 self.memory_handler.clone(),
-                options.minimal_memory,
+                false,
                 Some(witness_start_time.clone()),
                 false,
             );
@@ -3629,13 +3619,13 @@ where
                 &my_instances_no_tables,
                 self.memory_handler.clone(),
                 witness_done.clone(),
-                options.minimal_memory,
+                false,
                 false,
                 false,
             )?;
             timer_stop_and_log_debug!(CALCULATING_WITNESS);
 
-            if !options.minimal_memory && self.pctx.gpu {
+            if self.pctx.gpu {
                 self.pctx.set_witness_tx(None);
             }
             self.witness_tx.send(usize::MAX).ok();

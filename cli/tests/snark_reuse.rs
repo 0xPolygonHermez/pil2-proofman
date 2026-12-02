@@ -73,7 +73,7 @@ fn a_proof_after_the_wrap_verifies_and_wraps_again() {
         proofman.set_barrier();
         proofman.set_partition(1, vec![0], 0).unwrap();
         // Aggregated to the vadcop_final, and each proof verified as it is made.
-        let options = ProofOptions::new(false, true, true, false, true, false);
+        let options = ProofOptions::new(false, true, true, false, true);
         match proofman.generate_proof_from_lib(ProvePhaseInputs::Full(), options, ProvePhase::Full) {
             Ok(ProvePhaseResult::Full(_, Some(proof))) => proof,
             other => panic!("no vadcop_final proof: {:?}", other.err()),
