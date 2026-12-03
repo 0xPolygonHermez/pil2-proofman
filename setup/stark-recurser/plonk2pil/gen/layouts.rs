@@ -41,12 +41,13 @@ pub struct WrapKnobs {
 }
 
 /// The knobs of the BN128 wrap of `hash`: Poseidon1 (`PoseidonT`, degree 6 with 3 extra muls, the
-/// cheapest that verifies, 337,557 gas on fibonacci-square) or blake3 (degree 5 and 4, the fewest a
-/// 2^24 ptau holds).
+/// cheapest that verifies, 337,557 gas on fibonacci-square) or blake3 (degree 4, below the 5 of the
+/// canonical split under the node selector, so the quotient is of degree 3 with 2 im pols; 5 extra
+/// muls, the fewest a 2^24 ptau holds at degree 4).
 pub fn wrap_knobs(hash: HashFamily) -> Result<WrapKnobs> {
     match hash {
         HashFamily::Poseidon1 => Ok(WrapKnobs { max_constraint_degree: 6, extra_muls: 3 }),
-        HashFamily::Blake3 => Ok(WrapKnobs { max_constraint_degree: 5, extra_muls: 4 }),
+        HashFamily::Blake3 => Ok(WrapKnobs { max_constraint_degree: 4, extra_muls: 5 }),
         HashFamily::Poseidon2 => {
             bail!("plonk2pil: there is no BN128 wrap of {hash}: Poseidon1's wraps every Poseidon key")
         }

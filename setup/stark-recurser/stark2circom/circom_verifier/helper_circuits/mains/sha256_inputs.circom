@@ -1,7 +1,7 @@
 pragma circom 2.1.0;
 pragma custom_templates;
 
-include "sha256/sha256.circom";
+include "sha256_plonk.circom";
 include "bitify.circom";
 
 /*
@@ -33,7 +33,7 @@ template GetSha256Inputs(nPublics, nDefs, DEFS) {
         assert(DEFS[6 * d + 4] == 0 || (DEFS[6 * d + 5] == 1 && DEFS[6 * d + 2] == 1));
     }
 
-    component publicsHasher = Sha256(totalBits);
+    component publicsHasher = Sha256Plonk(totalBits);
     component words[nWords > 0 ? nWords : 1];
 
     var off = 0;
