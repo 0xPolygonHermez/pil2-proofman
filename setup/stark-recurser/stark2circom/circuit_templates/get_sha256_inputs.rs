@@ -197,12 +197,12 @@ mod tests {
         });
         let out = run(publics);
         assert!(out.contains("include \"lessthangl.circom\";"));
-        assert!(out.contains("include \"sha256/sha256.circom\";"));
+        assert!(out.contains("include \"sha256_plonk.circom\";"));
         assert!(out.contains("include \"bitify.circom\";"));
         assert!(out.contains("template getSha256Inputs()"));
         // total = 1*1*64 + 1*1*64 + 256 = 384
         assert!(out.contains("var totalBits = 384;"));
-        assert!(out.contains("component publicsHasher = Sha256(totalBits);"));
+        assert!(out.contains("component publicsHasher = Sha256Plonk(totalBits);"));
         // bits offsets: a at 0, b at 64, rootCVadcopFinal at 128
         assert!(out.contains("var aBitsOffset = 0;"));
         assert!(out.contains("var bBitsOffset = 64;"));
