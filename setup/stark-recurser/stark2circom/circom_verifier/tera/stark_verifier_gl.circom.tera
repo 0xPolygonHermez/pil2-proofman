@@ -74,7 +74,7 @@ template {{ transcript_name }}() {
 {% for r in stir_rounds %}{% if r.has_quotient %}    signal input ansCoeffs{{ r.i }}[{{ r.n_g_max }}][3];
     signal input shakeCoeffs{{ r.i }}[{{ r.n_g_max }}][3];
 {% endif %}{% endfor %}{% else %}{% for step in fri_steps_info %}{% if step.s > 0 %}    signal input s{{ step.s }}_root[4]; // Root of a polynomial of degree lower than 2^{{ step.log_degree }}, evaluated over 2^{{ step.prev_bits }} points
-{% endif %}{% endfor %}    signal input finalPol[{{ final_pol_size }}][3]; // Evaluations over 2^{{ n_last_bits }} points of a polynomial of degree lower than 2^{{ final_log_degree }}
+{% endif %}{% endfor %}    signal input finalPol[{{ final_pol_size }}][3]; // Coefficients of a polynomial of degree lower than 2^{{ final_log_degree }}
 {% if pow_bits > 0 %}    signal input nonce;
 {% endif %}{% endif %}    signal input {binary} enable;
 
@@ -120,14 +120,39 @@ template {{ transcript_name }}() {
 {% if not is_stir %}/*
     Verify that FRI polynomials are built properly
 */
-template {{ verify_fri_name }}(nBitsExt, prevStepBits, currStepBits, nextStepBits, e0) {
+/*
+    The final polynomial, by its nCoefs coefficients over the final domain's subgroup, at the
+    query's point w^idx of that 2^nBits domain, idx = sum keys[i] 2^i.
+*/
+template {{ final_pol_value_name }}(nBits, nCoefs) {
+    signal input {binary} keys[nBits];
+    signal input finalPol[nCoefs][3];
+    signal output out[3];
+
+    if (nCoefs == 1) {
+        out <== finalPol[0];
+    } else {
+        signal pw[nBits];
+        pw[0] <== keys[0] * (roots(nBits) - 1) + 1;
+        for (var i = 1; i < nBits; i++) {
+            pw[i] <== pw[i - 1] * (keys[i] * (roots(nBits - i) - 1) + 1);
+        }
+        out <== EvalPol(nCoefs)(finalPol, [pw[nBits - 1], 0, 0]);
+    }
+}
+
+/*
+    On the last step (nFinalCoefs > 0) the next values are the final polynomial's coefficients.
+*/
+template {{ verify_fri_name }}(nBitsExt, prevStepBits, currStepBits, nextStepBits, e0, nFinalCoefs) {
     var nextStep = currStepBits - nextStepBits; 
     var step = prevStepBits - currStepBits;
+    var nNext = nFinalCoefs > 0 ? nFinalCoefs : 1 << nextStep;
 
     signal input {binary} queriesL0[currStepBits];
     signal input friChallenge[3];
     signal input s_vals_curr[1<< step][3];
-    signal input s_vals_next[1<< nextStep][3];
+    signal input s_vals_next[nNext][3];
     signal input {binary} enable;
 
     signal sx[currStepBits];
@@ -142,9 +167,14 @@ template {{ verify_fri_name }}(nBitsExt, prevStepBits, currStepBits, nextStepBit
     signal evalXprime[3] <== [friChallenge[0] *  sx[currStepBits - 1], friChallenge[1] * sx[currStepBits - 1], friChallenge[2] *  sx[currStepBits - 1]];
     signal evalPol[3] <== EvalPol(1 << step)(coefs, evalXprime);
 
-    signal {binary} keys_lowValues[nextStep];
-    for (var i = 0; i < nextStep; i++) { keys_lowValues[i] <== queriesL0[i + nextStepBits]; } 
-    signal lowValues[3] <== TreeSelector(nextStep, 3)(s_vals_next, keys_lowValues);
+    signal lowValues[3];
+    if (nFinalCoefs > 0) {
+        lowValues <== {{ final_pol_value_name }}(currStepBits, nFinalCoefs)(queriesL0, s_vals_next);
+    } else {
+        signal {binary} keys_lowValues[nextStep];
+        for (var i = 0; i < nextStep; i++) { keys_lowValues[i] <== queriesL0[i + nextStepBits]; }
+        lowValues <== TreeSelector(nextStep, 3)(s_vals_next, keys_lowValues);
+    }
 
     enable * (lowValues[0] - evalPol[0]) === 0;
     enable * (lowValues[1] - evalPol[1]) === 0;
@@ -330,8 +360,9 @@ template parallel {{ verify_evaluations_name }}() {
     bits above nextStepBits. The three equalities at the end are the join between the STARK
     part of the proof and the low-degree test.
 */
-template {{ verify_query_name }}(currStepBits, nextStepBits) {
+template {{ verify_query_name }}(currStepBits, nextStepBits, nFinalCoefs) {
     var nextStep = currStepBits - nextStepBits; 
+    var nNext = nFinalCoefs > 0 ? nFinalCoefs : 1 << nextStep;
     signal input {binary} queriesL0[{{ step0_bits }}];
     signal input challengeOut[3];
     signal input friConsts[{{ n_fri_consts }}][3];
@@ -341,7 +372,7 @@ template {{ verify_query_name }}(currStepBits, nextStepBits) {
     signal input consts[{{ n_constants }}];
 {% for cc in custom_commits %}    signal input custom_{{ cc.name }}_0[{{ cc.section_len_0 }}];
 {% endfor %}
-    signal input s1_vals[1 << nextStep][3];
+    signal input s1_vals[nNext][3];
     signal input {binary} enable;
 
     signal xacc[{{ step0_bits }}];
@@ -368,16 +399,20 @@ template {{ verify_query_name }}(currStepBits, nextStepBits) {
     queryVals[1] <== tmp_{{ last_dest_id_q }}[1];
     queryVals[2] <== tmp_{{ last_dest_id_q }}[2];
 
-    signal {binary} s0_keys_lowValues[nextStep];
-    for (var i = 0; i < nextStep; i++) {
-        s0_keys_lowValues[i] <== queriesL0[i + nextStepBits];
-    }
-
     for (var i = 0; i < nextStepBits; i++) {
         _ <== queriesL0[i];
     }
-   
-    signal lowValues[3] <== TreeSelector(nextStep, 3)(s1_vals, s0_keys_lowValues);
+
+    signal lowValues[3];
+    if (nFinalCoefs > 0) {
+        lowValues <== {{ final_pol_value_name }}(currStepBits, nFinalCoefs)(queriesL0, s1_vals);
+    } else {
+        signal {binary} s0_keys_lowValues[nextStep];
+        for (var i = 0; i < nextStep; i++) {
+            s0_keys_lowValues[i] <== queriesL0[i + nextStepBits];
+        }
+        lowValues <== TreeSelector(nextStep, 3)(s1_vals, s0_keys_lowValues);
+    }
 
     enable * (lowValues[0] - queryVals[0]) === 0;
     enable * (lowValues[1] - queryVals[1]) === 0;
@@ -408,35 +443,6 @@ template {{ map_values_name }}() {
 {% for stage_pols in cm_pols_by_stage %}{% for pol in stage_pols.pols %}{% if pol.dim == 1 %}    cm{{ stage_pols.stage }}_{{ pol.idx }} <== vals{{ stage_pols.stage }}[{{ pol.stage_pos }}];
 {% else %}    cm{{ stage_pols.stage }}_{{ pol.idx }} <== [vals{{ stage_pols.stage }}[{{ pol.stage_pos }}], vals{{ stage_pols.stage }}[{{ pol.stage_pos + 1 }}], vals{{ stage_pols.stage }}[{{ pol.stage_pos + 2 }}]];
 {% endif %}{% endfor %}{% endfor %}}
-
-{% if not is_stir %}/*
-    The degree of FRI's last oracle. `finalPol` is sent as evaluations over the last folded
-    domain, so its degree bound has to be checked explicitly: one IFFT, shared by all queries,
-    and every coefficient above the bound is pinned to zero.
-*/
-template {{ verify_final_pol_name }}() {
-    ///////
-    // Check Degree last pol
-    ///////
-    signal input finalPol[{{ final_pol_size }}][3];
-    signal input {binary} enable;
-    
-    // Calculate the IFFT to get the coefficients of finalPol 
-    signal lastIFFT[{{ final_pol_size }}][3] <== FFT({{ n_last_bits }}, 3, 1)(finalPol);
-
-    // Check that the degree of the final polynomial is bounded by the degree defined in the last step of the folding
-    for (var k = {{ max_deg_size }}; k < {{ final_pol_size }}; k++) {
-        for (var e = 0; e < 3; e++) {
-            enable * lastIFFT[k][e] === 0;
-        }
-    }
-    
-    // The coefficients of lower degree can have any value
-    for (var k = 0; k < {{ max_deg_size }}; k++) {
-        _ <== lastIFFT[k];
-    }
-}
-{% endif %}
 
 /*
     Everything one query x in L_0 needs.
@@ -536,7 +542,7 @@ template {{ verify_single_query_name }}() {
 {% endif %}{% else %}    VerifyMerkleHash(3, {{ r0.coset_size }}, {{ arity }}, {{ r0.merkle_levels + last_level_verification }})(s1_vals_p, s1_siblings, s1_keys_merkle_bits, s1_root, enable);
 {% endif %}    // The DEEP cross-check: the recomputed f₀ value must equal member raw / nLeaves of the
     // opened coset (the high bits select the member, exactly VerifyQuery's hand-off).
-    {{ verify_query_name }}({{ step0_bits }}, {{ next_step0_bits }})(queriesL0, challengeOut, friConsts, evals, {{ query_vals_joined }}, {{ next_vals_pol_0 }}, enable);
+    {{ verify_query_name }}({{ step0_bits }}, {{ next_step0_bits }}, {{ query_final_coefs }})(queriesL0, challengeOut, friConsts, evals, {{ query_vals_joined }}, {{ next_vals_pol_0 }}, enable);
 
     signal {binary} s1_leaf_bits[{{ r0.log_leaves }}];
     for (var i = 0; i < {{ r0.log_leaves }}; i++) { s1_leaf_bits[i] <== queriesL0[i]; }
@@ -556,11 +562,11 @@ template {{ verify_single_query_name }}() {
 {% else %}    VerifyMerkleHashUntilLevel(3, {{ step.exponent }}, {{ arity }}, {{ step.merkle_levels }}, {{ last_level_verification }}, {{ step.mt_size }})(s{{ step.s }}_vals_p, s{{ step.s }}_siblings, s{{ step.s }}_keys_merkle_bits, s{{ step.s }}_last_mt_levels, enable);
 {% endif %}{% else %}    VerifyMerkleHash(3, {{ step.exponent }}, {{ arity }}, {{ step.merkle_levels + last_level_verification }})(s{{ step.s }}_vals_p, s{{ step.s }}_siblings, s{{ step.s }}_keys_merkle_bits, s{{ step.s }}_root, enable);
 {% endif %}{% endif %}{% endfor %}
-    {{ verify_query_name }}({{ step0_bits }}, {{ next_step0_bits }})(queriesL0, challengeOut, friConsts, evals, {{ query_vals_joined }}, {{ next_vals_pol_0 }}, enable);
+    {{ verify_query_name }}({{ step0_bits }}, {{ next_step0_bits }}, {{ query_final_coefs }})(queriesL0, challengeOut, friConsts, evals, {{ query_vals_joined }}, {{ next_vals_pol_0 }}, enable);
 
 {% for step in fri_steps_info %}{% if step.s > 0 %}    signal {binary} s{{ step.s }}_queriesL0[{{ step.n_bits }}];
     for (var i = 0; i < {{ step.n_bits }}; i++) { s{{ step.s }}_queriesL0[i] <== queriesL0[i]; }
-    {{ verify_fri_name }}({{ n_bits_ext }}, {{ step.prev_bits }}, {{ step.n_bits }}, {{ step.next_bits }}, {{ step.e0 }})(s{{ step.s }}_queriesL0, rFold[{{ step.fold_idx }}], s{{ step.s }}_vals_p, {% if step.is_last %}finalPol{% else %}s{{ step.s + 1 }}_vals_p{% endif %}, enable);
+    {{ verify_fri_name }}({{ n_bits_ext }}, {{ step.prev_bits }}, {{ step.n_bits }}, {{ step.next_bits }}, {{ step.e0 }}, {% if step.is_last %}{{ final_pol_size }}{% else %}0{% endif %})(s{{ step.s }}_queriesL0, rFold[{{ step.fold_idx }}], s{{ step.s }}_vals_p, {% if step.is_last %}finalPol{% else %}s{{ step.s + 1 }}_vals_p{% endif %}, enable);
 {% endif %}{% endfor %}}{% endif %}
 
 /*
@@ -749,8 +755,8 @@ template {{ verifier_name }}() {
     signal input s{{ step.s }}_siblings[{{ n_queries }}][{{ step.merkle_levels }}][{{ siblings_width }}];
 {% if last_level_verification_gt0 %}    signal input s{{ step.s }}_last_mt_levels[{{ step.last_mt_size }}][4];
 {% endif %}{% endif %}{% endfor %}
-    // The final polynomial is sent in clear as evaluations over the last folded domain.
-    signal input finalPol[{{ final_pol_size }}][3]; // Evaluations over 2^{{ n_last_bits }} points of a polynomial of degree lower than 2^{{ final_log_degree }}
+    // The final polynomial is sent in clear in coefficient form.
+    signal input finalPol[{{ final_pol_size }}][3]; // Coefficients of a polynomial of degree lower than 2^{{ final_log_degree }}
 
 {% if pow_bits > 0 %}    // The grinding nonce.
     signal input nonce;
@@ -1368,13 +1374,7 @@ template {{ verifier_name }}() {
 {% if is_stir %}{% for r in stir_rounds %}    VerifyMerkleRoot({{ last_level_verification }}, {{ arity }}, {{ r.mt_size }})(s{{ r.tree }}_last_levels, s{{ r.tree }}_root, enabled);
 {% endfor %}{% else %}{% for step in fri_steps_info %}{% if step.s > 0 %}    VerifyMerkleRoot({{ last_level_verification }}, {{ arity }}, {{ step.mt_size }})(s{{ step.s }}_last_mt_levels, s{{ step.s }}_root, enabled);
 {% endif %}{% endfor %}{% endif %}{% endif %}
-{% if not is_stir %}
-    ///////////
-    // Check the degree of the final polynomial
-    ///////////
-
-    {{ verify_final_pol_name }}()(finalPol, enabled);
-{% endif %}}
+}
 {% if not skip_main %}
 component main {% if n_publics > 0 %}{public [publics]}{% endif %}= {{ verifier_name }}();
 {% endif %}

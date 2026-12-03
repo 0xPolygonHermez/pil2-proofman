@@ -266,7 +266,7 @@ json pointer2json(uint64_t *pointer, StarkInfo& starkInfo) {
     }
 
     j["finalPol"] = json::array();
-    for (uint64_t i = 0; i < uint64_t (1 << (starkInfo.starkStruct.logDomainSizes[starkInfo.starkStruct.logDomainSizes.size() - 1])); i++)
+    for (uint64_t i = 0; i < starkInfo.starkStruct.friFinalPolSize(); i++)
     {
         j["finalPol"][i] = json::array();
         for(uint64_t l = 0; l < FIELD_EXTENSION; l++) {

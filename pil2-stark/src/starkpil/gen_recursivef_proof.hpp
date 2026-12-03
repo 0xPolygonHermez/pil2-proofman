@@ -209,7 +209,9 @@ void *genRecursiveProofBN128(SetupCtx& setupCtx, uint64_t airgroupId, uint64_t a
     TimerStart(STARK_FRI_FOLDING);
     uint64_t nBitsExt =  setupCtx.starkInfo.starkStruct.logDomainSizes[0];
     // Commit f_0 (the DEEP polynomial), then for step = 1..M draw r^fold_{step-1}, fold f_{step-1}
-    // into f_step and commit it; f_M is sent in clear. A last squeeze seeds the query phase.
+    // into f_step and commit it; f_M is sent as its coefficients. A last squeeze seeds the query phase.
+    uint64_t nFinalCoefs = setupCtx.starkInfo.starkStruct.friFinalPolSize();
+    std::vector<Goldilocks::Element> finalPolCoefs(nFinalCoefs * FIELD_EXTENSION);
     for (uint64_t step = 0; step < setupCtx.starkInfo.starkStruct.logDomainSizes.size(); step++)
     {
         uint64_t currentBits = setupCtx.starkInfo.starkStruct.logDomainSizes[step];
@@ -225,14 +227,14 @@ void *genRecursiveProofBN128(SetupCtx& setupCtx, uint64_t airgroupId, uint64_t a
         }
         else
         {
+            FRI<RawFr::Element>::finalPolCoefficients(finalPolCoefs.data(), deepPol, setupCtx.starkInfo.starkStruct.logDomainSizes[step], nFinalCoefs);
             if(!setupCtx.starkInfo.starkStruct.hashCommits) {
-                starks.addTranscriptGL(transcript, deepPol, (1 << setupCtx.starkInfo.starkStruct.logDomainSizes[step]) * FIELD_EXTENSION);
+                starks.addTranscriptGL(transcript, finalPolCoefs.data(), nFinalCoefs * FIELD_EXTENSION);
             } else {
                 RawFr::Element hash[nFieldElements];
-                starks.calculateHash(hash, deepPol, (1 << setupCtx.starkInfo.starkStruct.logDomainSizes[step]) * FIELD_EXTENSION);
+                starks.calculateHash(hash, finalPolCoefs.data(), nFinalCoefs * FIELD_EXTENSION);
                 starks.addTranscript(transcript, hash, nFieldElements);
-            } 
-            
+            }
         }
     }
     starks.getChallenge(transcript, *challenge); // seeds the query phase
@@ -266,7 +268,7 @@ void *genRecursiveProofBN128(SetupCtx& setupCtx, uint64_t airgroupId, uint64_t a
         FRI<RawFr::Element>::proveFRIQueries(queriesL0, setupCtx.starkInfo.starkStruct.nQueries, step, setupCtx.starkInfo.starkStruct.logDomainSizes[step], proof, starks.treesFRI[step - 1]);
     }
 
-    FRI<RawFr::Element>::setFinalPol(proof, deepPol, setupCtx.starkInfo.starkStruct.logDomainSizes[setupCtx.starkInfo.starkStruct.logDomainSizes.size() - 1]);
+    proof.proof.fri.setPol(finalPolCoefs.data(), nFinalCoefs);
     TimerStopAndLog(STARK_FRI_QUERIES);
 
     TimerStopAndLog(STARK_STEP_FRI);
