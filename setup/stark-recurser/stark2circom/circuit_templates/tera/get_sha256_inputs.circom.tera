@@ -1,5 +1,5 @@
 include "{% if custom_templates %}custom/{% endif %}lessthangl.circom";
-include "sha256/sha256.circom";
+include "sha256_plonk.circom";
 include "bitify.circom";
 
 template getSha256Inputs() {
@@ -15,7 +15,7 @@ template getSha256Inputs() {
 
     var totalBits = {{ total_bits }};
 
-    component publicsHasher = Sha256(totalBits);
+    component publicsHasher = Sha256Plonk(totalBits);
 
 {% for d in defs %}
     var {{ d.name }}Pos = {{ d.initial_pos }};

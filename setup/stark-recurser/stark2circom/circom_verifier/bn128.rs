@@ -892,7 +892,7 @@ mod tests {
         let vi = minimal_verifier_info();
         let opts = Pil2CircomOptions::default();
         let out = gen_stark_verifier_bn128(None, &si, &vi, &opts).unwrap();
-        assert!(out.contains("sha256/sha256.circom"), "out:\n{out}");
+        assert!(out.contains("sha256_plonk.circom"), "out:\n{out}");
     }
 
     #[test]
