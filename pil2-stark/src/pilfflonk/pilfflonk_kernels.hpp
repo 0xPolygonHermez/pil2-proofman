@@ -52,6 +52,9 @@ void pilfflonk_gpu_blind_q_boundaries(void *base, uint64_t slot, uint64_t qStrid
 void pilfflonk_gpu_count_coefficients(uint64_t *counts, const void *base, const uint64_t *offsets, uint64_t nPolys,
                                       uint64_t length);
 
+// *sum, on the device: a checksum of the n 64-bit words at `words` (imageSum), on `stream`.
+void pilfflonk_gpu_image_sum(uint64_t *sum, const void *words, uint64_t n, void *stream);
+
 // The current device's free and total memory, in bytes (cudaMemGetInfo), and its number of
 // multiprocessors.
 void pilfflonk_gpu_memory(uint64_t *freeBytes, uint64_t *totalBytes);
@@ -96,7 +99,8 @@ void gpu_plonk_precompute_omega_tables_async(void *dBases, void *dTid, const voi
 void gpu_plonk_prefix_scan_multiply(void *dData, uint64_t N, void *dWork);
 void gpu_plonk_compute_div_zerofier(void *dCoefs, uint64_t length, const void *invBetaPtr, const void *y0Ptr,
                                     void *dPairWork);
-void msm_bn128_gpu_dev_ptr(void *out, const void *d_points, const void *d_scalars, size_t npoints, bool mont);
+void msm_bn128_gpu_dev_ptr_window(void *out, const void *d_points, const void *d_scalars, size_t npoints, bool mont,
+                                  size_t window_points);
 void ntt_bn128_gpu_dev_ptr(void *d_data, uint32_t lg_n);
 void intt_bn128_gpu_dev_ptr(void *d_data, uint32_t lg_n);
 bool cuda_available();

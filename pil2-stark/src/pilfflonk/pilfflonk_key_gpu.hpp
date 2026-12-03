@@ -40,8 +40,8 @@ class ProofCall;      // below
 struct DevicePool {
     uint8_t *base = nullptr;
     uint64_t size = 0;
-    uint64_t bottom = 0; // taken from the start
-    uint64_t top = 0;    // the arena's start
+    uint64_t bottom = 0; // the arena's end: it is taken from the start
+    uint64_t top = 0;    // the key's start: its buffers are taken from the end
 };
 
 // While it lives, the DeviceBuffers this thread makes are views of `pool` (none if null).
@@ -95,8 +95,9 @@ public:
     Staging(const Staging &) = delete;
     Staging &operator=(const Staging &) = delete;
 
-    // `bytes` bytes from host `src` to device `dst`. Returns once src may change.
-    void toDevice(void *dst, const void *src, uint64_t bytes);
+    // `bytes` bytes from host `src` to device `dst`, copied on `threads` host threads (0: every
+    // OpenMP thread). Returns once src may change.
+    void toDevice(void *dst, const void *src, uint64_t bytes, uint64_t threads = 0);
     // Writes `n` bytes of the source, from byte `at` of it, into the pinned half `half`.
     using Fill = std::function<void(uint8_t *half, uint64_t at, uint64_t n)>;
     // toDevice of `bytes` bytes that `fill` writes a half at a time, while the other half's copy to
@@ -104,6 +105,9 @@ public:
     void toDeviceFrom(void *dst, uint64_t bytes, const Fill &fill);
     // `bytes` bytes from device `src` to host `dst`. Returns once they are there.
     void toHost(void *dst, const void *src, uint64_t bytes);
+    // The checksum of the `bytes` bytes at device `src`, a multiple of 8 (pilfflonk_gpu_image_sum),
+    // with `word` a 64-bit word of device scratch, after the default stream's work.
+    uint64_t sum(const void *src, uint64_t bytes, uint64_t *word);
 
 private:
     // Makes the copy stream wait for the work the default stream has so far.
@@ -311,8 +315,9 @@ public:
     uint64_t arenaSize() const { return arenaGiven() ? options.arenaBytes : arenaBytes; }
     // Whether the arena is given (GpuKeyOptions::arena), not its own.
     bool arenaGiven() const { return options.arena != nullptr && !options.exclusive; }
-    // With GpuKeyOptions::restorable: once its AIRs are loaded, a pinned host copy of what it holds in
-    // the buffer; and that copy written back, before a proof, once others used the buffer.
+    // With GpuKeyOptions::restorable: once its AIRs are loaded, snapshot keeps a host copy of the
+    // key's image in the buffer and its checksum on the device; restore, before a proof, writes the
+    // copy back if the checksum changed (others wrote over it).
     void snapshot() const;
     void restore() const;
     // The pool of an exclusive buffer (GpuKeyOptions::exclusive), null otherwise.
@@ -384,14 +389,19 @@ private:
         void operator()(uint8_t *bytes) const;
     };
     mutable std::unique_ptr<uint8_t, ImageFree> image;
+    mutable uint64_t imageStart = 0; // the image is [imageStart, imageStart + imageBytes) of the buffer
     mutable uint64_t imageBytes = 0;
+    mutable uint64_t imageSum = 0;
+    uint64_t imageEnd = 0; // of an exclusive buffer: at the snapshot, the image is [pool.top, imageEnd), below the scratch
     std::unique_ptr<Gpu> powers;
     uint64_t srsSerial = 0; // of the Srs it copied
-    DeviceBuffer tables;    // h^(256·b), h^t, then a 64-bit 0 (an offset) and a 64-bit count
+    DeviceBuffer tables;    // h^(256·b), h^t, then a 64-bit 0 (an offset)
+    DeviceBuffer scratch;   // a 64-bit count and the image's checksum's word, which device work writes
     const void *hBlocks = nullptr;
     const void *hPowers = nullptr;
     uint64_t *zeroOffset = nullptr;
     uint64_t *count = nullptr;
+    uint64_t *sumWord = nullptr;
     std::map<uint64_t, G1Point> shiftSums;
     DeviceBuffer owned;
     uint64_t arenaBytes = 0;
