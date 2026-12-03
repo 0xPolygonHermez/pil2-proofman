@@ -502,6 +502,15 @@ fn catch_witness_panic(instance_id: usize, step: impl FnOnce() -> ProofmanResult
     })
 }
 
+/// How the witness phase takes the instances it computes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WitnessDispatch {
+    /// Each instance as soon as it is ready, several at a time, through the witness handler.
+    WhenReady,
+    /// The instances of the list, started one after the other in schedule order.
+    InOrder,
+}
+
 struct WitnessGuard {
     witness_tx: Sender<usize>,
     handler: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
@@ -1555,8 +1564,13 @@ where
 
         let witness_done = Arc::new(Counter::new());
 
-        let (witness_handler, witness_handles) =
-            self.calc_witness_handler(witness_done.clone(), self.memory_handler.clone(), false, None, true);
+        let (witness_handler, witness_handles) = self.calc_witness_handler(
+            witness_done.clone(),
+            self.memory_handler.clone(),
+            WitnessDispatch::WhenReady,
+            None,
+            true,
+        );
 
         let _witness_guard = WitnessGuard {
             witness_tx: self.witness_tx.clone(),
@@ -1573,7 +1587,7 @@ where
             &my_instances_no_tables,
             self.memory_handler.clone(),
             witness_done.clone(),
-            false,
+            WitnessDispatch::WhenReady,
             true,
             false,
         )?;
@@ -1858,8 +1872,6 @@ where
 
         self.pctx.set_proof_tx(Some(self.contributions_tx.clone()));
 
-        let minimal_memory = true;
-
         let my_instances = self.pctx.dctx_get_process_instances();
         // Indexed by local index: instances skipped during the run keep their (empty) slot.
         let airgroup_values_air_instances =
@@ -1924,8 +1936,13 @@ where
             self.handle_contributions.lock().unwrap().push(contribution_handle);
         }
 
-        let (witness_handler, witness_handles) =
-            self.calc_witness_handler(witness_done.clone(), self.memory_handler.clone(), minimal_memory, None, false);
+        let (witness_handler, witness_handles) = self.calc_witness_handler(
+            witness_done.clone(),
+            self.memory_handler.clone(),
+            WitnessDispatch::InOrder,
+            None,
+            false,
+        );
 
         let _witness_guard = WitnessGuard {
             witness_tx: self.witness_tx.clone(),
@@ -1943,7 +1960,7 @@ where
             &my_instances_no_tables,
             self.memory_handler.clone(),
             witness_done.clone(),
-            minimal_memory,
+            WitnessDispatch::InOrder,
             false,
             false,
         )?;
@@ -3577,10 +3594,11 @@ where
                 self.handle_contributions.lock().unwrap().push(contribution_handle);
             }
 
+            let dispatch = if self.pctx.gpu { WitnessDispatch::WhenReady } else { WitnessDispatch::InOrder };
             let (witness_handler, witness_handles) = self.calc_witness_handler(
                 witness_done.clone(),
                 self.memory_handler.clone(),
-                false,
+                dispatch,
                 Some(witness_start_time.clone()),
                 false,
             );
@@ -3620,7 +3638,7 @@ where
                 &my_instances_no_tables,
                 self.memory_handler.clone(),
                 witness_done.clone(),
-                false,
+                dispatch,
                 false,
                 false,
             )?;
@@ -4614,8 +4632,13 @@ where
 
         let witness_done = Arc::new(Counter::new());
 
-        let (witness_handler, witness_handles) =
-            self.calc_witness_handler(witness_done.clone(), self.memory_handler.clone(), true, None, false);
+        let (witness_handler, witness_handles) = self.calc_witness_handler(
+            witness_done.clone(),
+            self.memory_handler.clone(),
+            WitnessDispatch::InOrder,
+            None,
+            false,
+        );
 
         let _witness_guard = WitnessGuard {
             witness_tx: self.witness_tx.clone(),
@@ -4628,7 +4651,7 @@ where
             &instances_to_be_calculated,
             self.memory_handler.clone(),
             witness_done.clone(),
-            true,
+            WitnessDispatch::InOrder,
             false,
             true,
         )?;
@@ -5788,7 +5811,7 @@ where
         &self,
         witness_done: Arc<Counter>,
         memory_handler: Arc<MemoryHandler<F>>,
-        minimal_memory: bool,
+        dispatch: WitnessDispatch,
         witness_start_time: Option<Arc<RwLock<Option<std::time::Instant>>>>,
         stats: bool,
     ) -> (Arc<Mutex<Option<std::thread::JoinHandle<()>>>>, Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>) {
@@ -5814,7 +5837,7 @@ where
         });
         let class_sizes = self.pctx.basic_stream_sizes.clone();
         let n_classes = class_sizes.len();
-        let witness_handler = if !minimal_memory && (self.pctx.gpu || stats) {
+        let witness_handler = if dispatch == WitnessDispatch::WhenReady {
             // One pool of ready-but-not-yet-admitted instances per band, in band order (arrival
             // order within a band); pooling is what lets `witness_slot_cap` hold an air back.
             // Bucketed once on arrival so admission never re-reads a band under `in_flight`.
@@ -6047,20 +6070,19 @@ where
         instances: &[usize],
         memory_handler: Arc<MemoryHandler<F>>,
         witness_done: Arc<Counter>,
-        minimal_memory: bool,
+        dispatch: WitnessDispatch,
         stats: bool,
         release_tokens_after_collect: bool,
     ) -> ProofmanResult<()> {
         // Once the tokens go back after the collect they no longer pace the spawning: one slot per
         // trace buffer does, since a witness past its collect holds its inputs until it gets one.
         let in_flight = release_tokens_after_collect.then(|| Arc::new(ThreadBudget::new(memory_handler.n_buffers())));
-        let witness_minimal_memory_handles: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>> =
-            Arc::new(Mutex::new(Vec::new()));
-        let _join_guard = JoinAllGuard::new(witness_minimal_memory_handles.clone());
+        let witness_threads: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>> = Arc::new(Mutex::new(Vec::new()));
+        let _join_guard = JoinAllGuard::new(witness_threads.clone());
         // Skipped instances never increment, so exclude them from the wait target, else witness_done
         // can't reach it and the wait stalls with no cancellation.
         let mut expected = instances.len();
-        if !minimal_memory && (self.pctx.gpu || stats) {
+        if dispatch == WitnessDispatch::WhenReady {
             // What `Last` waits on, published before anything can announce.
             let non_last =
                 instances.iter().filter(|&&id| self.pctx.dctx_instance_priority(id) != WitnessPriority::Last).count();
@@ -6088,7 +6110,7 @@ where
                 // `Last` is a barrier: it is at the back now, but the threads ahead of it may
                 // still be running, and a barrier means waiting for them.
                 if self.pctx.dctx_instance_priority(instance_id) == WitnessPriority::Last {
-                    let outstanding: Vec<_> = witness_minimal_memory_handles.lock().unwrap().drain(..).collect();
+                    let outstanding: Vec<_> = witness_threads.lock().unwrap().drain(..).collect();
                     for handle in outstanding {
                         handle.join().unwrap();
                     }
@@ -6197,7 +6219,7 @@ where
                 if !stats && !self.pctx.gpu {
                     handle.join().unwrap();
                 } else {
-                    witness_minimal_memory_handles.lock().unwrap().push(handle);
+                    witness_threads.lock().unwrap().push(handle);
                 }
             }
         }
@@ -6228,7 +6250,7 @@ where
             self.cancel_memory_handlers();
         }
 
-        let handles_to_join: Vec<_> = witness_minimal_memory_handles.lock().unwrap().drain(..).collect();
+        let handles_to_join: Vec<_> = witness_threads.lock().unwrap().drain(..).collect();
         for handle in handles_to_join {
             handle.join().unwrap();
         }
