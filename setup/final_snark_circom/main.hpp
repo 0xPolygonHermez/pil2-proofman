@@ -29,6 +29,9 @@ bool loadJsonImpl(Circom_CalcWit *ctx, json &j);
 bool check_valid_number(std::string &s, uint base);
 
 extern "C" __attribute__((visibility("default"))) uint64_t getSizeWitness();
+extern "C" __attribute__((visibility("default"))) int64_t initWitness(char* datFile);
+extern "C" __attribute__((visibility("default"))) void prefaultWitness();
+extern "C" __attribute__((visibility("default"))) void freeWitness();
 extern "C" __attribute__((visibility("default"))) int64_t getWitness(void *zkin, char* datFile, void* pWitness, uint64_t nMutexes = NMUTEXES);
 
 #endif
