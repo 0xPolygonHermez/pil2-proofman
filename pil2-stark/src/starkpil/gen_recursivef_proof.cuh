@@ -271,10 +271,13 @@ void *genRecursiveProofBN128_gpu(SetupCtx& setupCtx, uint64_t airgroupId, uint64
         }
         else
         {
+            // f_M is sent as its coefficients, which overwrite its values at d_deepPol.
+            uint64_t nFinalCoefs = setupCtx.starkInfo.starkStruct.friFinalPolSize();
+            friFinalPolCoefficientsGPU((gl64_t *)d_deepPol, currentBits, nFinalCoefs, stream);
             if(!setupCtx.starkInfo.starkStruct.hashCommits) {
-                d_transcript.put((Goldilocks::Element *)d_deepPol, (1 << setupCtx.starkInfo.starkStruct.logDomainSizes[step]) * FIELD_EXTENSION, stream, &timer);
+                d_transcript.put((Goldilocks::Element *)d_deepPol, nFinalCoefs * FIELD_EXTENSION, stream, &timer);
             } else {
-                calculateHashBN128_gpu(&d_transcript_helper, d_hash_gpu, setupCtx, (Goldilocks::Element *)d_deepPol, (1 << setupCtx.starkInfo.starkStruct.logDomainSizes[step]) * FIELD_EXTENSION, stream);
+                calculateHashBN128_gpu(&d_transcript_helper, d_hash_gpu, setupCtx, (Goldilocks::Element *)d_deepPol, nFinalCoefs * FIELD_EXTENSION, stream);
                 d_transcript.put(d_hash_gpu, nFieldElements, stream, &timer);
             }
         }

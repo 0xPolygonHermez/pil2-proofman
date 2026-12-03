@@ -186,7 +186,7 @@ fn prepare_verifier_rust(
     // verifier_info function
     lines.push("#[rustfmt::skip]".to_string());
     match (&stark_info.stark_struct.low_degree_test, &layout.ldt) {
-        (LowDegreeTest::Fri(fri), LowDegreeLayout::Fri { steps, n_queries }) => {
+        (LowDegreeTest::Fri(fri), LowDegreeLayout::Fri { steps, n_queries, .. }) => {
             lines.push("fn verifier_info() -> VerifierInfo {".to_string());
             lines.push("    VerifierInfo {".to_string());
             lines.push(format!("        n_stages: {},", stark_info.n_stages));

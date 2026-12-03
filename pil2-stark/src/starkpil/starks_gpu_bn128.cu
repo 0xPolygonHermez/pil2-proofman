@@ -525,10 +525,11 @@ void setProof_bn128_gpu(
     }
 
     // ============ Copy FRI final polynomial ============
-    uint64_t finalPolDegree = 1 << setupCtx.starkInfo.starkStruct.logDomainSizes[nFRISteps];
+    // The FRI loop left f_M's coefficients at the start of d_deepPol.
+    uint64_t finalPolDegree = setupCtx.starkInfo.starkStruct.friFinalPolSize();
     Goldilocks::Element *h_deepPol = new Goldilocks::Element[finalPolDegree * FIELD_EXTENSION];
     cudaMemcpy(h_deepPol, d_deepPol, finalPolDegree * FIELD_EXTENSION * sizeof(Goldilocks::Element), cudaMemcpyDeviceToHost);
-    FRI<RawFr::Element>::setFinalPol(proof, h_deepPol, setupCtx.starkInfo.starkStruct.logDomainSizes[nFRISteps]);
+    proof.proof.fri.setPol(h_deepPol, finalPolDegree);
     delete[] h_deepPol;
 
     // ============ Copy nonce ============
