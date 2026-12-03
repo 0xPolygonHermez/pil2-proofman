@@ -170,6 +170,8 @@ pub(crate) fn blocks_of(
                 1
             };
             let mut blk = WrapBlock { kind, flags: flags as u32, cv: BLAKE3_IV, ..Default::default() };
+            // The block's denominators, inverted together once it is read.
+            let mut inverses = Vec::with_capacity(12);
             if node {
                 (blk.block_len, blk.counter_lo) = (64, 0);
             } else {
@@ -199,7 +201,8 @@ pub(crate) fn blocks_of(
                     // The canonical split's 1/(hi - (2^32 - 1)), at lo = 0 a don't-care.
                     if blk.m[2 * t] != 0 {
                         let d = Bn128::from_int(u64::from(blk.m[2 * t + 1])) - Bn128::from_int(0xFFFF_FFFFu64);
-                        blk.dinv[t] = d.try_inverse().expect("canonical: hi < 2^32 - 1 or lo = 0").to_le_bytes();
+                        assert!(!d.is_zero(), "canonical: hi < 2^32 - 1 or lo = 0");
+                        inverses.push((Inverse::Word(t), d));
                     }
                 }
             }
@@ -219,7 +222,8 @@ pub(crate) fn blocks_of(
                         None
                     };
                     if let Some(d) = d {
-                        blk.dinv_ff[k] = d.try_inverse().expect("canonical: C0 != 0, or C1 < 2^32 - 1").to_le_bytes();
+                        assert!(!d.is_zero(), "canonical: C0 != 0, or C1 < 2^32 - 1");
+                        inverses.push((Inverse::Digest(k), d));
                     }
                     vec![(0, packed)]
                 } else {
@@ -235,29 +239,75 @@ pub(crate) fn blocks_of(
                     }
                 }
             }
+            write_inverses(&inverses, &mut blk);
             Ok(blk)
         })
         .collect::<WrapWitnessResult<Vec<_>>>()?;
 
-    // The range-check rows' chunk cells, every one, the zeros past a use's chunks too.
-    let mut range_counts = vec![0u32; 1 << RANGE_CHECK_CHUNK_BITS];
-    for &row in &bands.range_rows {
-        for slot in 0..BLAKE3_WRAP_RANGE_CHECK_SLOTS {
-            for k in 1..BLAKE3_WRAP_RANGE_CHECK_CELLS {
-                let col = BLAKE3_WRAP_RANGE_CHECK_CELLS * slot + k;
-                match cell(row, col)? {
-                    v if v < 1 << RANGE_CHECK_CHUNK_BITS => range_counts[v as usize] += 1,
-                    v => {
-                        return mismatch(format!(
-                            "the chunk of the range check at row {row}, column {col}, is {v}, not below \
-                             2^{RANGE_CHECK_CHUNK_BITS}: the circuit's witness does not satisfy its Num2Bytes"
-                        ))
+    // The range-check rows' chunk cells, every one, the zeros past a use's chunks too: counted by
+    // runs of rows on several threads, then summed.
+    let empty = || vec![0u32; 1 << RANGE_CHECK_CHUNK_BITS];
+    let range_counts = bands
+        .range_rows
+        .par_chunks(RANGE_ROWS_PER_TASK)
+        .try_fold(empty, |mut counts, rows| {
+            for &row in rows {
+                for slot in 0..BLAKE3_WRAP_RANGE_CHECK_SLOTS {
+                    for k in 1..BLAKE3_WRAP_RANGE_CHECK_CELLS {
+                        let col = BLAKE3_WRAP_RANGE_CHECK_CELLS * slot + k;
+                        match cell(row, col)? {
+                            v if v < 1 << RANGE_CHECK_CHUNK_BITS => counts[v as usize] += 1,
+                            v => {
+                                return mismatch(format!(
+                                    "the chunk of the range check at row {row}, column {col}, is {v}, not below \
+                                     2^{RANGE_CHECK_CHUNK_BITS}: the circuit's witness does not satisfy its Num2Bytes"
+                                ))
+                            }
+                        }
                     }
                 }
             }
-        }
-    }
+            Ok(counts)
+        })
+        .try_reduce(empty, |mut counts, more| {
+            counts.iter_mut().zip(more).for_each(|(c, m)| *c += m);
+            Ok(counts)
+        })?;
     Ok((blocks, range_counts))
+}
+
+/// Range-check rows a task counts: enough that its table of counts costs little beside them.
+const RANGE_ROWS_PER_TASK: usize = 4096;
+
+/// Where an inverse of a block goes: the canonical split's of its word `t`, or its digest's word `k`.
+#[derive(Clone, Copy)]
+enum Inverse {
+    Word(usize),
+    Digest(usize),
+}
+
+/// Writes the inverses of a block's denominators, none zero, with one inversion (Montgomery's
+/// trick): a block has up to 12, and an inversion costs some 380 multiplications.
+fn write_inverses(inverses: &[(Inverse, Bn128)], blk: &mut WrapBlock) {
+    if inverses.is_empty() {
+        return;
+    }
+    // prefix[i] = d_0 ⋯ d_{i-1}; then, from the last, 1/d_i = prefix[i] · 1/(d_0 ⋯ d_i).
+    let mut prefix = Vec::with_capacity(inverses.len());
+    let mut product = Bn128::ONE;
+    for &(_, d) in inverses {
+        prefix.push(product);
+        product *= d;
+    }
+    let mut inverse = product.try_inverse().expect("no denominator is zero");
+    for (&(at, d), p) in inverses.iter().zip(prefix).rev() {
+        let value = (inverse * p).to_le_bytes();
+        match at {
+            Inverse::Word(t) => blk.dinv[t] = value,
+            Inverse::Digest(k) => blk.dinv_ff[k] = value,
+        }
+        inverse *= d;
+    }
 }
 
 fn mismatch<T>(e: String) -> WrapWitnessResult<T> {
