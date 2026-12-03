@@ -1,5 +1,8 @@
 #include "main.hpp"
 
+// Threads of the witness's copy out: past these the copy is bound by memory, not the reductions.
+constexpr uint64_t COPY_OUT_THREADS = 16;
+
 
 #define handle_error(msg) \
            do { perror(msg); exit(EXIT_FAILURE); } while (0)
@@ -288,24 +291,145 @@ void freeCircuit(Circom_Circuit *circuit)
 }
 
 
+namespace {
+
+// What the library keeps between witnesses, as the Goldilocks witness libraries do: the circuit of
+// its .dat, loaded once, and the buffers of the last witness (~400 MB for the blake3 wrap), so that
+// a witness neither loads the .dat nor faults in and frees its buffers. One library computes one
+// circuit, so it has one .dat. The library is loaded once per process however many load it: its
+// users (initWitness, freeWitness) share this, and the last to go frees it.
+class WitnessCache {
+public:
+  ~WitnessCache() { clear(); }
+
+  void join() {
+    std::lock_guard<std::mutex> lk(m);
+    users++;
+  }
+
+  // Frees what it keeps once its last user is gone, under the lock, so that no user who joins
+  // meanwhile gets what is being freed.
+  void leave() {
+    std::lock_guard<std::mutex> lk(m);
+    if (users > 0 && --users > 0) {
+      return;
+    }
+    clearLocked();
+  }
+
+  // The circuit of `dat`, loaded on the first call; null if it cannot be loaded, or if `dat` is not
+  // the .dat the library was first given.
+  Circom_Circuit *circuitOf(const std::string &dat) {
+    std::lock_guard<std::mutex> lk(m);
+    if (circuit == nullptr) {
+      circuit = loadCircuit(dat);
+      datFile = dat;
+    } else if (dat != datFile) {
+      std::cerr << "getWitness: the library computes with \"" << datFile << "\", not \"" << dat << "\"" << std::endl;
+      return nullptr;
+    }
+    return circuit;
+  }
+
+  // The kept buffers, now the caller's; null ones when there are none (a first witness, or one
+  // beside another).
+  Circom_Buffers take() {
+    std::lock_guard<std::mutex> lk(m);
+    Circom_Buffers buffers = idle;
+    idle = {};
+    return buffers;
+  }
+
+  // Keeps `buffers` for the next witness, or frees them if buffers are already kept.
+  void keep(Circom_Buffers buffers) {
+    {
+      std::lock_guard<std::mutex> lk(m);
+      if (idle.signalValues == nullptr) {
+        idle = buffers;
+        return;
+      }
+    }
+    freeBuffers(buffers);
+  }
+
+  // Kept buffers, allocating and faulting them in if there are none.
+  void prefault() {
+    Circom_Buffers buffers = take();
+    if (buffers.signalValues == nullptr) {
+      buffers.signalValues = new FrElement[get_total_signal_no()];
+      memset((void *)buffers.signalValues, 0, get_total_signal_no() * sizeof(FrElement));
+      buffers.componentMemory = new Circom_Component[get_number_of_components()];
+    }
+    keep(buffers);
+  }
+
+  void clear() {
+    std::lock_guard<std::mutex> lk(m);
+    clearLocked();
+  }
+
+private:
+  void clearLocked() {
+    freeBuffers(idle);
+    idle = {};
+    if (circuit) {
+      freeCircuit(circuit);
+    }
+    circuit = nullptr;
+    datFile.clear();
+  }
+
+  std::mutex m;
+  uint64_t users = 0;
+  std::string datFile;
+  Circom_Circuit *circuit = nullptr;
+  Circom_Buffers idle;
+};
+
+WitnessCache witnessCache;
+
+}
+
 extern "C" __attribute__((visibility("default"))) uint64_t getSizeWitness()  {
   return get_size_of_witness();
+}
+
+// Loads the circuit of `datFile`, so that getWitness does not: for a user of the library, until its
+// freeWitness. 0 on success; on a failure the caller is no user.
+extern "C" __attribute__((visibility("default"))) int64_t initWitness(char* datFile)  {
+    witnessCache.join();
+    if (!witnessCache.circuitOf(string(datFile))) {
+      witnessCache.leave();
+      return -1;
+    }
+    return 0;
+}
+
+// Faults in the buffers of a witness, so that the next getWitness does not: for a user that keeps the
+// library for several witnesses.
+extern "C" __attribute__((visibility("default"))) void prefaultWitness()  {
+    witnessCache.prefault();
+}
+
+// The end of a user of initWitness: the last one frees what the library keeps between witnesses.
+// Its unloading may not: a C++ library is often never unloaded.
+extern "C" __attribute__((visibility("default"))) void freeWitness()  {
+    witnessCache.leave();
 }
 
 extern "C" __attribute__((visibility("default"))) int64_t getWitness(void *zkin, char* datFile, void* pWitness, uint64_t nMutexes)  {
     //-------------------------------------------
     // Verifier stark proof
     //-------------------------------------------
-    Circom_Circuit *circuit = loadCircuit(string(datFile));
+    Circom_Circuit *circuit = witnessCache.circuitOf(string(datFile));
     if (!circuit) {
       return -1;
     }
 
-    Circom_CalcWit *ctx = new Circom_CalcWit(circuit, nMutexes);
+    // A failed solve's buffers are not kept: its components may still hold memory.
+    std::unique_ptr<Circom_CalcWit> ctx(new Circom_CalcWit(circuit, nMutexes, witnessCache.take()));
 
-    if (!loadJsonImpl(ctx, *(json*) zkin)) {
-      delete ctx;
-      freeCircuit(circuit);
+    if (!loadJsonImpl(ctx.get(), *(json*) zkin)) {
       return -1;
     }
 
@@ -314,33 +438,29 @@ extern "C" __attribute__((visibility("default"))) int64_t getWitness(void *zkin,
       std::cerr << "getWitness: not all inputs have been set: only "
                 << (get_main_input_signal_no() - ctx->getRemaingInputsToBeSet())
                 << " out of " << get_main_input_signal_no() << std::endl;
-      delete ctx;
-      freeCircuit(circuit);
       return -1;
     }
 
     if (ctx->errorOccurred) {
       std::cerr << "getWitness: witness generation failed (assert failed)" << std::endl;
-      delete ctx;
-      freeCircuit(circuit);
       return -1;
     }
 
     //-------------------------------------------
     // Compute witness
     //-------------------------------------------
-    uint64_t sizeWitness = get_size_of_witness();
+    // A Montgomery reduction per value, millions of them: on several threads.
+    const uint64_t sizeWitness = get_size_of_witness();
     uint8_t* witness = (uint8_t *)pWitness;
-    FrElement v;
-    for (uint64_t i = 0; i < sizeWitness; i++)
-    {
+#pragma omp parallel for num_threads(COPY_OUT_THREADS) schedule(static)
+    for (uint64_t i = 0; i < sizeWitness; i++) {
+      FrElement v;
       ctx->getWitness(i, &v);
       Fr_toLongNormal(&v, &v);
       memcpy(witness + i * 32, &v.longVal, sizeof(v.longVal));
     }
 
-    delete ctx;
-    freeCircuit(circuit);
+    witnessCache.keep(ctx->release());
     return 0;
 }
 

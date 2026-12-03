@@ -70,6 +70,8 @@ impl WrapWitness {
             FinalWitnessLibrary::load(&artifacts.witness_calculator, &artifacts.dat).map_err(|source| {
                 WrapWitnessError::Calculator { path: artifacts.witness_calculator.clone(), zkin: None, source }
             })?;
+        // Kept for the prover's witnesses: their buffers faulted in with the key's load.
+        calculator.prefault();
         // With the key's load, rather than in the first proof.
         let device = match bands {
             Some(Bands::Blake3(_)) => Some(ExecParts::of(&exec)?),
