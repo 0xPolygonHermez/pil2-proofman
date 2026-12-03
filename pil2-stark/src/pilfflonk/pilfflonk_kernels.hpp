@@ -96,7 +96,8 @@ void gpu_plonk_precompute_omega_tables_async(void *dBases, void *dTid, const voi
 void gpu_plonk_prefix_scan_multiply(void *dData, uint64_t N, void *dWork);
 void gpu_plonk_compute_div_zerofier(void *dCoefs, uint64_t length, const void *invBetaPtr, const void *y0Ptr,
                                     void *dPairWork);
-void msm_bn128_gpu_dev_ptr(void *out, const void *d_points, const void *d_scalars, size_t npoints, bool mont);
+void msm_bn128_gpu_dev_ptr_window(void *out, const void *d_points, const void *d_scalars, size_t npoints, bool mont,
+                                  size_t window_points);
 void ntt_bn128_gpu_dev_ptr(void *d_data, uint32_t lg_n);
 void intt_bn128_gpu_dev_ptr(void *d_data, uint32_t lg_n);
 bool cuda_available();
