@@ -97,6 +97,25 @@ void StarkInfo::load(json j)
         // so it can only be read after the lowDegreeTest dispatch.
         starkStruct.grindingBitsQueries =
             j["starkStruct"].contains("grindingBitsQueries") ? j["starkStruct"]["grindingBitsQueries"].get<uint64_t>() : 0;
+        // f_M travels as its |L_M| / blowup coefficients (friFinalPolSize), which the GPU computes in
+        // one block: at most 2^10 of them, from a final domain of at most 2^16.
+        const uint64_t blowup = starkStruct.nBitsExt - starkStruct.nBits;
+        const uint64_t last = starkStruct.logDomainSizes.empty() ? 0 : starkStruct.logDomainSizes.back();
+        if (starkStruct.logDomainSizes.empty() || last < blowup || last > 16 || last - blowup > 10) {
+            zklog.error("StarkInfo::load() invalid FRI schedule: the final domain 2^" + to_string(last) +
+                        " must hold the blowup 2^" + to_string(blowup) +
+                        ", and be at most 2^16 with at most 2^10 final coefficients");
+            exitProcess();
+        }
+        // The setup's degree bounds keep the rate constant: the final one, the final polynomial's size,
+        // is last − blowup.
+        const json &logDegrees = j["starkStruct"].value("logDegrees", json::array());
+        if (!logDegrees.is_array() || logDegrees.size() != starkStruct.logDomainSizes.size() ||
+            logDegrees.back().get<uint64_t>() != last - blowup) {
+            zklog.error("StarkInfo::load() invalid FRI schedule: logDegrees must have an entry per domain and end at "
+                        "the final domain minus the blowup");
+            exitProcess();
+        }
     } else {
         zklog.error("StarkInfo::load() unknown lowDegreeTest: " + lowDegreeTest);
         exitProcess();
@@ -472,7 +491,7 @@ void StarkInfo::getProofSize() {
         proofSize += starkStruct.nQueries * nSiblings * nSiblingsPerLevel;
     }
 
-    proofSize += (1 << starkStruct.logDomainSizes[starkStruct.logDomainSizes.size()-1]) * FIELD_EXTENSION;
+    proofSize += starkStruct.friFinalPolSize() * FIELD_EXTENSION;
     proofSize += 1; // Nonce
 }
 
@@ -528,8 +547,7 @@ uint64_t StarkInfo::getPinnedProofSize() {
     if(stirTest) {
         pinnedProofSize += stirLayout().proofSize; // the device proof block, copied as one
     } else {
-        uint64_t finalPolDegree = 1 << starkStruct.logDomainSizes[starkStruct.logDomainSizes.size() - 1];
-        pinnedProofSize += finalPolDegree * FIELD_EXTENSION; // Final polynomial values
+        pinnedProofSize += starkStruct.friFinalPolSize() * FIELD_EXTENSION; // Final polynomial coefficients
         pinnedProofSize += 1; // Nonce
     }
     return pinnedProofSize;

@@ -108,7 +108,9 @@ pub fn gl_proof_zkin(stark_info: &Value, proof: &[u64], publics: &[u64]) -> Wrap
             zkin.insert(format!("s{step}_last_mt_levels"), many(last_nodes, 4, &mut take)?);
         }
     }
-    zkin.insert("finalPol".into(), many(1 << steps[steps.len() - 1], 3, &mut take)?);
+    // The final polynomial's coefficients: 2^(its log degree) of them.
+    let final_bits = ss["logDegrees"].as_array().and_then(|d| d.last()).and_then(|d| d.as_u64()).unwrap_or(0);
+    zkin.insert("finalPol".into(), many(1 << final_bits, 3, &mut take)?);
     let nonce = take(1)?;
     if ss["grindingBitsQueries"].as_u64().unwrap_or(0) > 0 {
         zkin.insert("nonce".into(), nonce[0].clone());

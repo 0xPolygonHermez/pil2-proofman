@@ -139,12 +139,12 @@ fn build_tera_context(
     let n_steps = if is_stir { 0 } else { steps.len() };
     let step0_bits = steps.first().copied().unwrap_or(0) as usize;
     let last_step_bits = steps.last().copied().unwrap_or(0);
-    // For STIR the final polynomial travels as its d_M coefficients, so its degree bound is
-    // structural; for FRI it is the evaluations over the last folded domain.
-    let final_pol_size: u64 =
-        if is_stir { 1 << stir_log_degrees.last().copied().unwrap_or(0) } else { 1 << last_step_bits };
+    // The final polynomial travels as its coefficients, so its degree bound is structural: STIR's
+    // d_M, FRI's 2^(last step - blowup) over the last folded domain's subgroup.
     let n_last_bits = last_step_bits;
     let max_deg_bits = n_last_bits.saturating_sub((n_bits_ext - n_bits) as u64);
+    let final_pol_size: u64 =
+        if is_stir { 1 << stir_log_degrees.last().copied().unwrap_or(0) } else { 1 << max_deg_bits };
     let n_publics = si["nPublics"].as_u64().unwrap_or(0);
     let n_constants = si["nConstants"].as_u64().unwrap_or(0);
     let ev_map_len = si["evMap"].as_array().map_or(0, |a| a.len());
@@ -939,6 +939,7 @@ fn build_tera_context(
     ctx.insert("n_air_values", &n_air_values);
     ctx.insert("n_proof_values", &n_proof_values);
     ctx.insert("final_pol_size", &final_pol_size);
+    ctx.insert("query_final_coefs", &(if !is_stir && n_steps == 1 { final_pol_size } else { 0 }));
     ctx.insert("n_last_bits", &n_last_bits);
     ctx.insert("max_deg_bits", &max_deg_bits);
     let max_deg_size: u64 = 1u64 << max_deg_bits;
@@ -1001,7 +1002,7 @@ fn build_tera_context(
     ctx.insert("verify_evaluations_name", &mk("VerifyEvaluations"));
     ctx.insert("map_values_name", &mk("MapValues"));
     ctx.insert("verify_query_name", &mk("VerifyQuery"));
-    ctx.insert("verify_final_pol_name", &mk("VerifyFinalPol"));
+    ctx.insert("final_pol_value_name", &mk("FinalPolValue"));
     ctx.insert("verify_single_query_name", &mk("VerifySingleQuery"));
     ctx.insert("verify_queries_batch_name", &mk("VerifyQueriesBatch"));
     ctx.insert("verifier_name", &mk("StarkVerifier"));

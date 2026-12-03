@@ -256,7 +256,8 @@ pub fn geometry_for_family(
                 sec.grinding_bits_query as u64,
                 fri_struct.log_domain_sizes.iter().map(|&b| b as u64).collect::<Vec<_>>(),
                 vec![],
-                1u64 << fri_struct.log_domain_sizes.last().copied().unwrap_or(0),
+                // The final polynomial's coefficients: its degree bound.
+                1u64 << fri_struct.log_degrees.last().copied().unwrap_or(0),
             )
         }
         LowDegreeTest::Stir(stir_struct) => {
@@ -338,7 +339,7 @@ pub fn geometry_from_stark_info(si: &proofman_common::StarkInfo) -> VerifierGeom
             fri.grinding_bits_queries,
             fri.log_domain_sizes.clone(),
             vec![],
-            1u64 << fri.log_domain_sizes.last().copied().unwrap_or(0).min(63),
+            1u64 << fri.log_degrees.last().copied().unwrap_or(0).min(63),
         ),
         Ldt::Stir(stir) => {
             let rounds: Vec<StirRoundGeometry> = (0..stir.num_iterations())
@@ -413,7 +414,7 @@ pub fn geometry_from_starkinfo(si: &serde_json::Value) -> anyhow::Result<Verifie
                 fri.grinding_bits_queries as u64,
                 fri.log_domain_sizes.iter().map(|&b| b as u64).collect::<Vec<_>>(),
                 vec![],
-                1u64 << fri.log_domain_sizes.last().copied().unwrap_or(0),
+                1u64 << fri.log_degrees.last().copied().unwrap_or(0),
             )
         }
         LowDegreeTest::Stir(stir) => (
@@ -985,7 +986,8 @@ mod starkinfo_geometry_tests {
         // Stages 2..=nStages+1, so stage-1 values and every null are excluded.
         assert_eq!(g.stage_challenges, vec![2, 1]);
         assert_eq!(g.stage_air_values, vec![1, 0]);
-        assert_eq!(g.final_pol_size, 1 << 5);
+        // Its coefficients: 2^logDegrees.last().
+        assert_eq!(g.final_pol_size, 1 << 4);
     }
 
     /// Without these the count is silently near-zero rather than wrong-looking.
@@ -1004,7 +1006,8 @@ mod starkinfo_geometry_tests {
         assert!(geometry_from_starkinfo(&v).is_err(), "nStages must be required");
     }
 
-    /// Pinned to fibonacci's recursive1 PIL (34644 measured); the constant gap is the wrapper's publics.
+    /// Pinned to fibonacci's recursive1 PIL (34644 measured with the final polynomial in values, 34587
+    /// modelled; 6 fewer with its 16 coefficients); the constant gap is the wrapper's publics.
     #[test]
     fn reproduces_the_measured_fibonacci_recursive1_hash_counts() {
         let mut v = si();
@@ -1023,6 +1026,6 @@ mod starkinfo_geometry_tests {
         v["starkStruct"]["logDegrees"] = serde_json::json!([22, 18, 14, 10, 7, 4]);
         v["starkStruct"]["logDomainSizes"] = serde_json::json!([23, 19, 15, 11, 8, 5]);
         let g = geometry_from_starkinfo(&v).unwrap();
-        assert_eq!(verifier_hashes(&g, "blake3").total(), 34587, "FibonacciSquare's measured figure");
+        assert_eq!(verifier_hashes(&g, "blake3").total(), 34581, "FibonacciSquare's measured figure");
     }
 }

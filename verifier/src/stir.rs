@@ -279,7 +279,7 @@ fn parse_stir_section_impl(proof: &[u64], p: &mut usize, params: &StirParams, wi
 // ---------------------------------------------------------------------------------------------
 
 /// Horner at a base-field point: each step is three base products, not an extension product.
-fn eval_pol_base(coeffs: &[E3], x: Goldilocks) -> E3 {
+pub(crate) fn eval_pol_base(coeffs: &[E3], x: Goldilocks) -> E3 {
     let mut out = e3_zero();
     for c in coeffs.iter().rev() {
         out = out * x + *c;
