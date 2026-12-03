@@ -6,6 +6,8 @@
 /// crate. Skips when circom or a C++ toolchain is unavailable.
 #[cfg(test)]
 mod blake3_equiv_tests;
+#[cfg(test)]
+mod sha256_plonk_tests;
 
 /// Circuit-level generators.
 pub mod circuit_templates;
