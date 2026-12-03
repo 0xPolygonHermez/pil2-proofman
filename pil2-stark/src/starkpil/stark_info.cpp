@@ -107,10 +107,13 @@ void StarkInfo::load(json j)
                         ", and be at most 2^16 with at most 2^10 final coefficients");
             exitProcess();
         }
-        // The setup's degree bounds keep the rate constant: the final one is last − blowup.
-        if (j["starkStruct"].contains("logDegrees") &&
-            j["starkStruct"]["logDegrees"].back().get<uint64_t>() != last - blowup) {
-            zklog.error("StarkInfo::load() invalid FRI schedule: logDegrees does not end at the final domain minus the blowup");
+        // The setup's degree bounds keep the rate constant: the final one, the final polynomial's size,
+        // is last − blowup.
+        const json &logDegrees = j["starkStruct"].value("logDegrees", json::array());
+        if (!logDegrees.is_array() || logDegrees.size() != starkStruct.logDomainSizes.size() ||
+            logDegrees.back().get<uint64_t>() != last - blowup) {
+            zklog.error("StarkInfo::load() invalid FRI schedule: logDegrees must have an entry per domain and end at "
+                        "the final domain minus the blowup");
             exitProcess();
         }
     } else {
