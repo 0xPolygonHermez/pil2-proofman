@@ -18,7 +18,8 @@ template FinalSnark(nSha, nDefs, vkPos) {
     signal input publics[nPub];
     signal input proof[key_proofSize(0)];
 
-    component sV = StarkVerifierBN128(0);
+    // On a thread of its own while Main hashes the publics: only the witness code changes.
+    component sV = parallel StarkVerifierBN128(0);
     sV.proof <== proof;
     sV.publics <== publics;
 
