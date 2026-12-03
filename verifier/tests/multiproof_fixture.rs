@@ -20,7 +20,6 @@ fn layout(ldt: LowDegreeLayout) -> ProofLayout {
         num_vals: vec![128, 36, 21],
         arity: 2,
         last_level_verification: 0,
-        hash_commits: true,
         ldt,
     }
 }
@@ -34,7 +33,6 @@ fn stir() -> ProofLayout {
         grinding_bits_queries: vec![27, 26, 23],
         arity: 2,
         last_level_verification: 0,
-        hash_commits: true,
     }))
 }
 

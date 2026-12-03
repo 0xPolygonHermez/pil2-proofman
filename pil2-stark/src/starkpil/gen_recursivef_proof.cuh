@@ -72,8 +72,8 @@ void *genRecursiveProofBN128_gpu(SetupCtx& setupCtx, uint64_t airgroupId, uint64
     StepsParams *params_pinned = d_buffers->params_pinned;
     Goldilocks::Element *pinned_exps_params = d_buffers->pinned_exps_params;
     Goldilocks::Element *pinned_exps_args = d_buffers->pinned_exps_args;
-    TranscriptBN128_GPU d_transcript(setupCtx.starkInfo.starkStruct.merkleTreeArity, setupCtx.starkInfo.starkStruct.merkleTreeCustom, stream);
-    TranscriptBN128_GPU d_transcript_helper(setupCtx.starkInfo.starkStruct.merkleTreeArity, setupCtx.starkInfo.starkStruct.merkleTreeCustom, stream);
+    TranscriptBN128_GPU d_transcript(setupCtx.starkInfo.starkStruct.transcriptArity, stream);
+    TranscriptBN128_GPU d_transcript_helper(setupCtx.starkInfo.starkStruct.transcriptArity, stream);
 
     StepsParams *d_params = d_buffers->d_params;
     ExpsArguments *d_expsArgs = d_buffers->d_expsArgs;
@@ -134,9 +134,7 @@ void *genRecursiveProofBN128_gpu(SetupCtx& setupCtx, uint64_t airgroupId, uint64
     uint64_t nTreesFRI = setupCtx.starkInfo.starkStruct.logDomainSizes.size() - 1;
 
     gl64_t *d_queries_buff = (gl64_t *)d_aux_trace + offsetProofQueries;
-    
-    // Use input_hash_nonce buffer as temporary storage for BN128 hash output
-    PoseidonBN128GPU::FrElement * d_hash_gpu = (PoseidonBN128GPU::FrElement *)((Goldilocks::Element *)d_aux_trace + offsetInputHashNonce);
+
 
     d_transcript.reset(stream);
 
@@ -144,15 +142,7 @@ void *genRecursiveProofBN128_gpu(SetupCtx& setupCtx, uint64_t airgroupId, uint64
     d_transcript.put((PoseidonBN128GPU::FrElement *)d_buffers->d_verkey, 1, stream, &timer);
     if (setupCtx.starkInfo.nPublics > 0)
     {
-        if (!setupCtx.starkInfo.starkStruct.hashCommits)
-        {
-            d_transcript.put(h_params.publicInputs, setupCtx.starkInfo.nPublics, stream, &timer);
-        }
-        else
-        {
-            calculateHashBN128_gpu(&d_transcript_helper, d_hash_gpu, setupCtx, h_params.publicInputs, setupCtx.starkInfo.nPublics, stream);
-            d_transcript.put(d_hash_gpu, nFieldElements, stream, &timer);
-        }
+        d_transcript.put(h_params.publicInputs, setupCtx.starkInfo.nPublics, stream, &timer);
     }
     TimerStopGPU(timer, STARK_STEP_0);
     
@@ -224,12 +214,7 @@ void *genRecursiveProofBN128_gpu(SetupCtx& setupCtx, uint64_t airgroupId, uint64
     TimerStopCategoryGPU(timer, EVALS);
     computeLEv_inplace(d_xiChallenge, setupCtx.starkInfo.starkStruct.nBits, setupCtx.starkInfo.starkStruct.nBitsExt, (gl64_t*) d_aux_trace + setupCtx.starkInfo.mapOffsets[std::make_pair("lev_helper", false)], d_LEv, timer, stream);
     evmap_inplace(setupCtx, h_params, air_instance_info, (Goldilocks::Element*)d_LEv, timer, stream);
-    if(!setupCtx.starkInfo.starkStruct.hashCommits) {
-        d_transcript.put(h_params.evals, setupCtx.starkInfo.evMap.size() * FIELD_EXTENSION, stream, &timer);
-    } else {
-        calculateHashBN128_gpu(&d_transcript_helper, d_hash_gpu, setupCtx, h_params.evals, setupCtx.starkInfo.evMap.size() * FIELD_EXTENSION, stream);
-        d_transcript.put(d_hash_gpu, nFieldElements, stream, &timer);
-    }
+    d_transcript.put(h_params.evals, setupCtx.starkInfo.evMap.size() * FIELD_EXTENSION, stream, &timer);
     
     TimerStopGPU(timer, STARK_STEP_EVALS);
     //--------------------------------
@@ -268,12 +253,7 @@ void *genRecursiveProofBN128_gpu(SetupCtx& setupCtx, uint64_t airgroupId, uint64
         }
         else
         {
-            if(!setupCtx.starkInfo.starkStruct.hashCommits) {
-                d_transcript.put((Goldilocks::Element *)d_deepPol, (1 << setupCtx.starkInfo.starkStruct.logDomainSizes[step]) * FIELD_EXTENSION, stream, &timer);
-            } else {
-                calculateHashBN128_gpu(&d_transcript_helper, d_hash_gpu, setupCtx, (Goldilocks::Element *)d_deepPol, (1 << setupCtx.starkInfo.starkStruct.logDomainSizes[step]) * FIELD_EXTENSION, stream);
-                d_transcript.put(d_hash_gpu, nFieldElements, stream, &timer);
-            }
+            d_transcript.put((Goldilocks::Element *)d_deepPol, (1 << setupCtx.starkInfo.starkStruct.logDomainSizes[step]) * FIELD_EXTENSION, stream, &timer);
         }
         d_transcript.getField((uint64_t *)h_params.challenges, stream);
     }

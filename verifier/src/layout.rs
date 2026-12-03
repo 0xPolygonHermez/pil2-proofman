@@ -31,7 +31,6 @@ pub struct ProofLayout {
     pub num_vals: Vec<u64>,
     pub arity: u64,
     pub last_level_verification: u64,
-    pub hash_commits: bool,
     pub ldt: LowDegreeLayout,
 }
 
@@ -45,7 +44,6 @@ impl VerifierInfo {
             num_vals: self.num_vals.clone(),
             arity: self.arity,
             last_level_verification: self.last_level_verification,
-            hash_commits: self.hash_commits,
             ldt: LowDegreeLayout::Fri { steps: self.fri_steps.clone(), n_queries: self.n_fri_queries },
         }
     }
@@ -61,7 +59,6 @@ impl StirVerifierInfo {
             num_vals: self.num_vals.clone(),
             arity: self.stir.arity,
             last_level_verification: self.stir.last_level_verification,
-            hash_commits: self.stir.hash_commits,
             ldt: LowDegreeLayout::Stir(self.stir.clone()),
         }
     }

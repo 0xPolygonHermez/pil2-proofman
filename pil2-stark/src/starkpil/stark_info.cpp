@@ -35,35 +35,10 @@ void StarkInfo::load(json j)
     starkStruct.nBits = j["starkStruct"]["nBits"];
     starkStruct.nBitsExt = j["starkStruct"]["nBitsExt"];
     starkStruct.verificationHashType = j["starkStruct"]["verificationHashType"];
-    if(starkStruct.verificationHashType == "BN128") {
-        if(j["starkStruct"].contains("merkleTreeArity")) {
-            starkStruct.merkleTreeArity = j["starkStruct"]["merkleTreeArity"];
-            starkStruct.transcriptArity = j["starkStruct"]["transcriptArity"];
-        } else {
-            starkStruct.merkleTreeArity = 16;
-            starkStruct.transcriptArity = 16;
-        }
-        if(j["starkStruct"].contains("merkleTreeCustom")) {
-            starkStruct.merkleTreeCustom = j["starkStruct"]["merkleTreeCustom"];
-        } else {
-            starkStruct.merkleTreeCustom = false;
-        }
-        if(j["starkStruct"].contains("lastLevelVerification")) {
-            starkStruct.lastLevelVerification = j["starkStruct"]["lastLevelVerification"];
-        } else {
-            starkStruct.lastLevelVerification = 0;
-        }
-    } else {
-        starkStruct.merkleTreeArity = j["starkStruct"]["merkleTreeArity"];
-        starkStruct.transcriptArity = j["starkStruct"]["transcriptArity"];
-        starkStruct.merkleTreeCustom = j["starkStruct"]["merkleTreeCustom"];
-        starkStruct.lastLevelVerification = j["starkStruct"]["lastLevelVerification"];
-    }
-    if(j["starkStruct"].contains("hashCommits")) {
-        starkStruct.hashCommits = j["starkStruct"]["hashCommits"];
-    } else {
-        starkStruct.hashCommits = false;
-    }
+    starkStruct.merkleTreeArity = j["starkStruct"]["merkleTreeArity"];
+    starkStruct.transcriptArity = j["starkStruct"]["transcriptArity"];
+    starkStruct.merkleTreeCustom = j["starkStruct"]["merkleTreeCustom"];
+    starkStruct.lastLevelVerification = j["starkStruct"]["lastLevelVerification"];
 
     std::string lowDegreeTest = j["starkStruct"].contains("lowDegreeTest") ? j["starkStruct"]["lowDegreeTest"].get<std::string>() : "FRI";
     if (lowDegreeTest == "STIR") {

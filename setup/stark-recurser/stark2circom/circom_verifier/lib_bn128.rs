@@ -110,8 +110,8 @@ pub(crate) mod tests {
             "keyVersion": proofman_common::KEY_VERSION,
             "starkStruct": {
                 "verificationHashType": "BN128", "numQueries": 4, "nBits": 6, "nBitsExt": 10, "grindingBitsQueries": 0,
-                "merkleTreeArity": 4, "merkleTreeCustom": custom, "lastLevelVerification": ll, "hashCommits": false,
-                "transcriptArity": 4, "foldingFactors": [4], "logDegrees": [6, 2], "logDomainSizes": [10, 6]
+                "merkleTreeArity": 4, "merkleTreeCustom": custom, "lastLevelVerification": ll,
+                "transcriptArity": if custom { 4 } else { 16 }, "foldingFactors": [4], "logDegrees": [6, 2], "logDomainSizes": [10, 6]
             },
             "nStages": 2, "qDim": 3, "cExpId": 0, "security": {"regime": "test"}, "nPublics": 2, "nConstants": 2,
             "evMap": [{"type": "const", "id": 0, "prime": 0, "openingPos": 0}, {"type": "cm", "id": 0, "prime": 0, "openingPos": 0}],

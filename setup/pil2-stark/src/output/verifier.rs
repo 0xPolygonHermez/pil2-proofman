@@ -149,7 +149,6 @@ fn prepare_verifier_rust(stark_info: &StarkInfo, verifier_info: &VerifierInfo, h
 
             lines.push(format!("        fri_steps: vec![{}],", vec_str(steps)));
 
-            lines.push(format!("        hash_commits: {},", layout.hash_commits));
             lines.push(format!("        last_level_verification: {},", layout.last_level_verification));
             lines.push(format!("        pow_bits: {},", fri.grinding_bits_queries));
             lines.push(fri_ev_groups_str.clone());
@@ -190,7 +189,6 @@ fn prepare_verifier_rust(stark_info: &StarkInfo, verifier_info: &VerifierInfo, h
             lines.push(format!("            grinding_bits_queries: vec![{}],", vec_str(&stir.grinding_bits_queries)));
             lines.push(format!("            arity: {},", stir.arity));
             lines.push(format!("            last_level_verification: {},", stir.last_level_verification));
-            lines.push(format!("            hash_commits: {},", stir.hash_commits));
             lines.push("        },".to_string());
 
             lines.push("    }".to_string());

@@ -563,7 +563,7 @@ mod batch_fit_tests {
             "starkStruct": {
                 "nBits": 8, "nBitsExt": 9, "merkleTreeArity": 2, "transcriptArity": 2,
                 "merkleTreeCustom": false, "verificationHashType": "GL",
-                "lastLevelVerification": 4, "hashCommits": true,
+                "lastLevelVerification": 4,
                 "foldingFactors": [4], "logDegrees": [8, 4], "logDomainSizes": [9, 5],
                 "numQueries": n_queries, "grindingBitsQueries": 24
             }

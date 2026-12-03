@@ -22,15 +22,11 @@ fn put<T: TranscriptLike<Goldilocks>>(t: &mut T, vals: &[Goldilocks]) {
     }
 }
 
-/// Absorb `vals`, or with `hash_commits` the first four words of their own transcript's state.
-fn put_committed<T: TranscriptLike<Goldilocks>>(t: &mut T, vals: &[Goldilocks], hash_commits: bool) {
-    if !hash_commits {
-        put(t, vals);
-    } else {
-        let mut inner = T::new_transcript();
-        inner.put(vals);
-        t.put(&inner.get_state()[0..4]);
-    }
+/// Absorb the first four words of `vals`' own transcript state.
+fn put_committed<T: TranscriptLike<Goldilocks>>(t: &mut T, vals: &[Goldilocks]) {
+    let mut inner = T::new_transcript();
+    inner.put(vals);
+    t.put(&inner.get_state()[0..4]);
 }
 
 fn flatten(e3s: &[E3]) -> Vec<Goldilocks> {
@@ -52,12 +48,11 @@ pub(crate) fn prefix_transcript<T: TranscriptLike<Goldilocks>>(
     publics: &[Goldilocks],
     roots: &[[Goldilocks; 4]; 3],
     evals: &[E3],
-    hash_commits: bool,
 ) -> (T, [E3; 6]) {
     let mut t = T::new_transcript();
     t.put(root_c);
     if !publics.is_empty() {
-        put_committed(&mut t, publics, hash_commits);
+        put_committed(&mut t, publics);
     }
     t.put(&roots[0]);
     let c0 = squeeze(&mut t);
@@ -66,7 +61,7 @@ pub(crate) fn prefix_transcript<T: TranscriptLike<Goldilocks>>(
     let c2 = squeeze(&mut t);
     t.put(&roots[2]);
     let c3 = squeeze(&mut t);
-    put_committed(&mut t, &flatten(evals), hash_commits);
+    put_committed(&mut t, &flatten(evals));
     let c4 = squeeze(&mut t);
     let c5 = squeeze(&mut t);
     (t, [c0, c1, c2, c3, c4, c5])
@@ -88,14 +83,13 @@ pub(crate) fn fri_transcript<T: TranscriptLike<Goldilocks>>(
     nonce: Goldilocks,
     steps: &[u64],
     n_queries: u64,
-    hash_commits: bool,
 ) -> FriTranscript {
     let mut folds = Vec::with_capacity(roots.len());
     for root in roots {
         t.put(root);
         folds.push(squeeze(t));
     }
-    put_committed(t, &flatten(final_pol), hash_commits);
+    put_committed(t, &flatten(final_pol));
     let (query, queries) = draw_queries(t, nonce, n_queries, steps[0]);
     FriTranscript { folds, query, queries }
 }
@@ -147,7 +141,7 @@ pub(crate) fn stir_transcript<T: TranscriptLike<Goldilocks>>(
         let rho = squeeze(t);
         rounds.push(StirRound { r_out, r_fold, r_comb, query, queries, rho });
     }
-    put_committed(t, &flatten(final_pol), params.hash_commits);
+    put_committed(t, &flatten(final_pol));
     let (final_query, final_queries) =
         draw_queries(t, Goldilocks::new(nonces[m - 1]), params.num_queries[m - 1], params.log_domain_sizes[m - 1]);
     StirTranscript { r_fold0, rounds, final_query, final_queries }

@@ -28,7 +28,6 @@ pub struct VerifierInfo {
     pub vf2_idx: u64,
     pub n_challenges_total: u64,
     pub fri_steps: Vec<u64>,
-    pub hash_commits: bool,
     pub num_vals: Vec<u64>,
     pub opening_points: Vec<i64>,
     pub q_deg: u64,
@@ -441,13 +440,8 @@ where
         verifier_info.n_challenges_total as usize
     ];
 
-    let (mut transcript, prefix) = prefix_transcript::<TranscriptT>(
-        &root_c,
-        &publics,
-        &[roots[0], roots[1], roots[2]],
-        &evals,
-        verifier_info.hash_commits,
-    );
+    let (mut transcript, prefix) =
+        prefix_transcript::<TranscriptT>(&root_c, &publics, &[roots[0], roots[1], roots[2]], &evals);
     let fri = fri_transcript(
         &mut transcript,
         &roots_fri,
@@ -455,7 +449,6 @@ where
         nonce,
         &verifier_info.fri_steps,
         verifier_info.n_fri_queries,
-        verifier_info.hash_commits,
     );
 
     // Every declared slot is written (6 stage challenges, the folds, the query challenge): an unwritten
@@ -770,7 +763,6 @@ mod tests {
             vf2_idx: 5,
             n_challenges_total: 12,
             fri_steps: vec![],
-            hash_commits: true,
             num_vals: vec![],
             opening_points: vec![],
             q_deg: 0,

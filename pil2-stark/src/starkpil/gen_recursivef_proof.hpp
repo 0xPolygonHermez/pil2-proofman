@@ -59,7 +59,7 @@ void *genRecursiveProofBN128(SetupCtx& setupCtx, uint64_t airgroupId, uint64_t a
 
     uint64_t nFieldElements = 1;
 
-    TranscriptBN128 transcript(setupCtx.starkInfo.starkStruct.merkleTreeArity, setupCtx.starkInfo.starkStruct.merkleTreeCustom);
+    TranscriptBN128 transcript(setupCtx.starkInfo.starkStruct.transcriptArity);
 
     Goldilocks::Element evals[setupCtx.starkInfo.evMap.size() * FIELD_EXTENSION];
     Goldilocks::Element challenges[setupCtx.starkInfo.challengesMap.size() * FIELD_EXTENSION];
@@ -89,13 +89,7 @@ void *genRecursiveProofBN128(SetupCtx& setupCtx, uint64_t airgroupId, uint64_t a
 
     starks.addTranscript(transcript, &verkey[0], nFieldElements);
     if(setupCtx.starkInfo.nPublics > 0) {
-        if(!setupCtx.starkInfo.starkStruct.hashCommits) {
-            starks.addTranscriptGL(transcript, &publicInputs[0], setupCtx.starkInfo.nPublics);
-        } else {
-            RawFr::Element hash[nFieldElements];
-            starks.calculateHash(hash, &publicInputs[0], setupCtx.starkInfo.nPublics);
-            starks.addTranscript(transcript, hash, nFieldElements);
-        }
+        starks.addTranscriptGL(transcript, &publicInputs[0], setupCtx.starkInfo.nPublics);
     }
 
     TimerStopAndLog(STARK_STEP_0);
@@ -173,13 +167,7 @@ void *genRecursiveProofBN128(SetupCtx& setupCtx, uint64_t airgroupId, uint64_t a
     starks.computeLEv(xiChallenge, LEv, ntt);
     starks.computeEvals(params ,LEv, proof);
 
-    if(!setupCtx.starkInfo.starkStruct.hashCommits) {
-        starks.addTranscriptGL(transcript, evals, setupCtx.starkInfo.evMap.size() * FIELD_EXTENSION);
-    } else {
-        RawFr::Element hash[nFieldElements];
-        starks.calculateHash(hash, evals, setupCtx.starkInfo.evMap.size() * FIELD_EXTENSION);
-        starks.addTranscript(transcript, hash, nFieldElements);
-    }
+    starks.addTranscriptGL(transcript, evals, setupCtx.starkInfo.evMap.size() * FIELD_EXTENSION);
 
     // Challenges for the DEEP polynomial
     for (uint64_t i = 0; i < setupCtx.starkInfo.challengesMap.size(); i++)
@@ -222,13 +210,7 @@ void *genRecursiveProofBN128(SetupCtx& setupCtx, uint64_t airgroupId, uint64_t a
         }
         else
         {
-            if(!setupCtx.starkInfo.starkStruct.hashCommits) {
-                starks.addTranscriptGL(transcript, deepPol, (1 << setupCtx.starkInfo.starkStruct.logDomainSizes[step]) * FIELD_EXTENSION);
-            } else {
-                RawFr::Element hash[nFieldElements];
-                starks.calculateHash(hash, deepPol, (1 << setupCtx.starkInfo.starkStruct.logDomainSizes[step]) * FIELD_EXTENSION);
-                starks.addTranscript(transcript, hash, nFieldElements);
-            } 
+            starks.addTranscriptGL(transcript, deepPol, (1 << setupCtx.starkInfo.starkStruct.logDomainSizes[step]) * FIELD_EXTENSION);
             
         }
     }
@@ -252,7 +234,7 @@ void *genRecursiveProofBN128(SetupCtx& setupCtx, uint64_t airgroupId, uint64_t a
     p.grinding(nonce, challengeRawFr, setupCtx.starkInfo.starkStruct.grindingBitsQueries);
     TimerStopAndLog(STARK_NONCE_GRINDING);
     TimerStart(STARK_FRI_QUERIES);
-    TranscriptBN128 transcriptPermutation(setupCtx.starkInfo.starkStruct.merkleTreeArity, setupCtx.starkInfo.starkStruct.merkleTreeCustom);
+    TranscriptBN128 transcriptPermutation(setupCtx.starkInfo.starkStruct.transcriptArity);
     starks.addTranscriptGL(transcriptPermutation, challenge, FIELD_EXTENSION);
     starks.addTranscriptGL(transcriptPermutation, (Goldilocks::Element *)&nonce, 1);
     transcriptPermutation.getPermutations(queriesL0, setupCtx.starkInfo.starkStruct.nQueries, setupCtx.starkInfo.starkStruct.logDomainSizes[0]);

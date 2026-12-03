@@ -177,7 +177,7 @@ mod tests {
     fn stark_info(ldt: serde_json::Value) -> StarkInfo {
         let mut ss = json!({
             "verificationHashType": "GL", "nBits": 8, "nBitsExt": 10, "merkleTreeArity": 4, "transcriptArity": 4,
-            "merkleTreeCustom": false, "lastLevelVerification": 1, "hashCommits": false
+            "merkleTreeCustom": false, "lastLevelVerification": 1
         });
         ss.as_object_mut().unwrap().extend(ldt.as_object().unwrap().clone());
         StarkInfo::try_from_value(&json!({

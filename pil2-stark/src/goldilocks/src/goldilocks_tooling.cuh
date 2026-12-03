@@ -566,13 +566,9 @@ struct StreamData{
         graph_cache = std::make_unique<CudaGraphCache>();
     #endif
 
-        transcript = new TranscriptGL_GPU(merkleTreeArity,
-                                    true,
-                                    stream);
+        transcript = new TranscriptGL_GPU(merkleTreeArity, stream);
 
-        transcript_helper = new TranscriptGL_GPU(merkleTreeArity,
-                                           true,
-                                           stream);
+        transcript_helper = new TranscriptGL_GPU(merkleTreeArity, stream);
 
         CHECKCUDAERR(cudaMalloc(&params, sizeof(StepsParams)));
         CHECKCUDAERR(cudaMalloc(&d_destParams, 2 * sizeof(DestParamsGPU)));

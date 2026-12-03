@@ -357,7 +357,7 @@ GpuRun proveOnGpu(const StirParams &p, const std::vector<FE> &f0)
     uint32_t gpuId = (uint32_t)dev;
     TranscriptGL_GPU::init_const(&gpuId, 1, p.transcriptArity);
     Poseidon2GoldilocksGPUGrinding::initConstants(&gpuId, 1);   // also loads the Merkle widths
-    TranscriptGL_GPU t(p.transcriptArity, p.merkleTreeCustom, 0), h(p.transcriptArity, p.merkleTreeCustom, 0);
+    TranscriptGL_GPU t(p.transcriptArity, 0), h(p.transcriptArity, 0);
     DevBuf seed(4); seed.up(std::vector<FE>(SEED, SEED + 4));
     t.put((Goldilocks::Element *)seed.p, 4, 0);
     TimerGPU timer;
@@ -407,7 +407,7 @@ void gpuMatchesCpuAndVerifies(const StirParams &p, uint64_t seed)
 } // namespace
 
 TEST_F(StirGpuTest, driver_matches_cpu_default_params) { gpuMatchesCpuAndVerifies(testParams(), 7); }
-TEST_F(StirGpuTest, hashed_final_pol_and_last_levels) { gpuMatchesCpuAndVerifies(testParams(true, 2), 8); }
+TEST_F(StirGpuTest, last_levels) { gpuMatchesCpuAndVerifies(testParams(2), 8); }
 TEST_F(StirGpuTest, single_iteration)
 {
     StirParams p = testParams();
@@ -535,13 +535,13 @@ void checkPermutations(bool parallel)
     TranscriptGL_GPU::init_const(&gpuId, 1, 4);
     // nBits 20/22/17/13 do not divide 63, so queries straddle field boundaries.
     for (auto [n, nBits] : std::vector<std::pair<uint64_t, uint64_t>>{{211, 20}, {53, 22}, {7, 17}, {300, 13}, {1, 21}}) {
-        TranscriptGL cpu(4, true);
+        TranscriptGL cpu(4);
         cpu.put((Goldilocks::Element *)SEED, 4);
         std::vector<uint64_t> want(n);
         cpu.getPermutations(want.data(), n, nBits);
         uint64_t wantNext[3]; cpu.getField(wantNext);
 
-        TranscriptGL_GPU gpu(4, true, 0, parallel);
+        TranscriptGL_GPU gpu(4, 0, parallel);
         DevBuf seed(4), res(n), scratch((n * nBits + 62) / 63 + 1), next(3);
         seed.up(std::vector<FE>(SEED, SEED + 4));
         gpu.put((Goldilocks::Element *)seed.p, 4, 0);

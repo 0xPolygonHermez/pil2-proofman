@@ -65,8 +65,6 @@ pub struct StirParams {
     pub grinding_bits_queries: Vec<u64>,
     pub arity: u64,
     pub last_level_verification: u64,
-    /// Absorb hash(p) instead of p into the transcript.
-    pub hash_commits: bool,
 }
 
 impl StirParams {
@@ -1017,13 +1015,8 @@ where
     let (prefix, stir_challenges) = if let Some(p) = proven {
         (p.prefix, &p.stir)
     } else {
-        let (mut transcript, prefix) = prefix_transcript::<TranscriptT>(
-            &root_c,
-            &publics,
-            &[roots[0], roots[1], roots[2]],
-            &evals,
-            params.hash_commits,
-        );
+        let (mut transcript, prefix) =
+            prefix_transcript::<TranscriptT>(&root_c, &publics, &[roots[0], roots[1], roots[2]], &evals);
         replayed = stir_transcript(
             &mut transcript,
             params,
@@ -1323,7 +1316,6 @@ mod tests {
             grinding_bits_queries: vec![2, 2, 2],
             arity: 4,
             last_level_verification: 0,
-            hash_commits: false,
         };
         assert!(params.validate());
 

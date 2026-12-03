@@ -49,7 +49,7 @@ mod tests {
             "keyVersion": proofman_common::KEY_VERSION,
             "starkStruct": {
                 "verificationHashType": "GL", "numQueries": 2, "nBits": 3, "nBitsExt": 4, "grindingBitsQueries": 0,
-                "merkleTreeArity": 2, "merkleTreeCustom": true, "lastLevelVerification": 2, "hashCommits": false,
+                "merkleTreeArity": 2, "merkleTreeCustom": true, "lastLevelVerification": 2,
                 "transcriptArity": 4, "foldingFactors": [1], "logDegrees": [3, 2], "logDomainSizes": [4, 3]
             },
             "nStages": 2, "nPublics": 5, "nConstants": 1, "qDim": 3, "cExpId": 0, "security": {"regime": "test"},

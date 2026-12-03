@@ -372,9 +372,9 @@ __global__ void __getPermutationsBN128(uint64_t *res, uint64_t n, uint64_t nBits
 }
 
 // Constructor
-TranscriptBN128_GPU::TranscriptBN128_GPU(uint64_t arity, bool custom, cudaStream_t stream)
+TranscriptBN128_GPU::TranscriptBN128_GPU(uint64_t arity, cudaStream_t stream)
 {
-    this->arity = custom ? arity : 16;
+    this->arity = arity;
     
     CHECKCUDAERR(cudaMalloc((void**)&state, sizeof(PoseidonBN128GPU::FrElement)));
     CHECKCUDAERR(cudaMalloc((void**)&pending, this->arity * sizeof(PoseidonBN128GPU::FrElement)));

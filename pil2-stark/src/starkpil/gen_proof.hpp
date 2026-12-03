@@ -84,7 +84,7 @@ void genProof(SetupCtx& setupCtx, uint64_t airgroupId, uint64_t airId, uint64_t 
     
     ExpressionsPack expressionsCtx(setupCtx, &proverHelpers);
 
-    TranscriptGL transcript(setupCtx.starkInfo.starkStruct.transcriptArity, setupCtx.starkInfo.starkStruct.merkleTreeCustom);
+    TranscriptGL transcript(setupCtx.starkInfo.starkStruct.transcriptArity);
 
     // The NTT scratch is a property of the setup, not of the transcript mode: a recursion air
     // reserves no buff_helper, while a wide basic air must not malloc one per stage instead.
@@ -109,13 +109,9 @@ void genProof(SetupCtx& setupCtx, uint64_t airgroupId, uint64_t airId, uint64_t 
         starks.treesGL[setupCtx.starkInfo.nStages + 1]->getRoot(verkey);
         starks.addTranscript(transcript, &verkey[0], HASH_SIZE);
         if(setupCtx.starkInfo.nPublics > 0) {
-            if(!setupCtx.starkInfo.starkStruct.hashCommits) {
-                starks.addTranscriptGL(transcript, &params.publicInputs[0], setupCtx.starkInfo.nPublics);
-            } else {
-                Goldilocks::Element hash[HASH_SIZE];
-                starks.calculateHash(hash, &params.publicInputs[0], setupCtx.starkInfo.nPublics);
-                starks.addTranscript(transcript, hash, HASH_SIZE);
-            }
+            Goldilocks::Element hash[HASH_SIZE];
+            starks.calculateHash(hash, &params.publicInputs[0], setupCtx.starkInfo.nPublics);
+            starks.addTranscript(transcript, hash, HASH_SIZE);
         }
     } else {
         if (!setupCtx.starkInfo.hasCircuitType || setupCtx.starkInfo.nStages < 2) {
@@ -230,13 +226,9 @@ void genProof(SetupCtx& setupCtx, uint64_t airgroupId, uint64_t airId, uint64_t 
     starks.computeEvals(params ,LEv, proof);
     
 
-    if(!setupCtx.starkInfo.starkStruct.hashCommits) {
-        starks.addTranscriptGL(transcript, params.evals, setupCtx.starkInfo.evMap.size() * FIELD_EXTENSION);
-    } else {
-        Goldilocks::Element hash[HASH_SIZE];
-        starks.calculateHash(hash, params.evals, setupCtx.starkInfo.evMap.size() * FIELD_EXTENSION);
-        starks.addTranscript(transcript, hash, HASH_SIZE);
-    }
+    Goldilocks::Element hash[HASH_SIZE];
+    starks.calculateHash(hash, params.evals, setupCtx.starkInfo.evMap.size() * FIELD_EXTENSION);
+    starks.addTranscript(transcript, hash, HASH_SIZE);
     // Challenges for the DEEP polynomial
     for (uint64_t i = 0; i < setupCtx.starkInfo.challengesMap.size(); i++)
     {
@@ -296,13 +288,9 @@ void genProof(SetupCtx& setupCtx, uint64_t airgroupId, uint64_t airId, uint64_t 
             }
             else
             {
-                if(!setupCtx.starkInfo.starkStruct.hashCommits) {
-                    starks.addTranscriptGL(transcript, deepPol, (1 << setupCtx.starkInfo.starkStruct.logDomainSizes[step]) * FIELD_EXTENSION);
-                } else {
-                    Goldilocks::Element hash[HASH_SIZE];
-                    starks.calculateHash(hash, deepPol, (1 << setupCtx.starkInfo.starkStruct.logDomainSizes[step]) * FIELD_EXTENSION);
-                    starks.addTranscript(transcript, hash, HASH_SIZE);
-                } 
+                Goldilocks::Element hash[HASH_SIZE];
+                starks.calculateHash(hash, deepPol, (1 << setupCtx.starkInfo.starkStruct.logDomainSizes[step]) * FIELD_EXTENSION);
+                starks.addTranscript(transcript, hash, HASH_SIZE);
                 
             }
         }
@@ -314,7 +302,7 @@ void genProof(SetupCtx& setupCtx, uint64_t airgroupId, uint64_t airId, uint64_t 
 
         runGrinding(nonce, (uint64_t *)challenge, setupCtx.starkInfo.starkStruct.grindingBitsQueries);
 
-        TranscriptGL transcriptPermutation(setupCtx.starkInfo.starkStruct.transcriptArity, setupCtx.starkInfo.starkStruct.merkleTreeCustom);
+        TranscriptGL transcriptPermutation(setupCtx.starkInfo.starkStruct.transcriptArity);
         starks.addTranscriptGL(transcriptPermutation, challenge, FIELD_EXTENSION);
         starks.addTranscriptGL(transcriptPermutation, (Goldilocks::Element *)&nonce, 1);
         transcriptPermutation.getPermutations(queriesL0, setupCtx.starkInfo.starkStruct.nQueries, setupCtx.starkInfo.starkStruct.logDomainSizes[0]);

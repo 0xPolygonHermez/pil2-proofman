@@ -247,15 +247,8 @@ void genProof_gpu(SetupCtx& setupCtx, gl64_t *d_aux_trace, gl64_t *d_const_pols,
         d_transcript->put(air_instance_info->verkeyRoot, HASH_SIZE, stream);
         if (setupCtx.starkInfo.nPublics > 0)
         {
-            if (!setupCtx.starkInfo.starkStruct.hashCommits)
-            {
-                d_transcript->put(h_params.publicInputs, setupCtx.starkInfo.nPublics, stream);
-            }
-            else
-            {
-                calculateHash(d_transcript_helper, h_params.challenges, setupCtx, h_params.publicInputs, setupCtx.starkInfo.nPublics, stream);
-                d_transcript->put(h_params.challenges, HASH_SIZE, stream);
-            }
+            calculateHash(d_transcript_helper, h_params.challenges, setupCtx, h_params.publicInputs, setupCtx.starkInfo.nPublics, stream);
+            d_transcript->put(h_params.challenges, HASH_SIZE, stream);
         }
     } else {
        if (air_instance_info->d_circuitType == nullptr || setupCtx.starkInfo.nStages < 2) {
@@ -413,12 +406,8 @@ void genProof_gpu(SetupCtx& setupCtx, gl64_t *d_aux_trace, gl64_t *d_const_pols,
     evmap_inplace(setupCtx, h_params, air_instance_info, (Goldilocks::Element*)d_LEv, timer, stream);
     
     TimerStartCategoryGPU(timer, TRANSCRIPT);
-    if(!setupCtx.starkInfo.starkStruct.hashCommits) {
-        d_transcript->put(h_params.evals, setupCtx.starkInfo.evMap.size() * FIELD_EXTENSION, stream);
-    } else {
-        calculateHash(d_transcript_helper, d_challenge, setupCtx, h_params.evals, setupCtx.starkInfo.evMap.size() * FIELD_EXTENSION, stream);
-        d_transcript->put(d_challenge, HASH_SIZE, stream);
-    }
+    calculateHash(d_transcript_helper, d_challenge, setupCtx, h_params.evals, setupCtx.starkInfo.evMap.size() * FIELD_EXTENSION, stream);
+    d_transcript->put(d_challenge, HASH_SIZE, stream);
 
     // Challenges for the DEEP polynomial
     for (uint64_t i = 0; i < setupCtx.starkInfo.challengesMap.size(); i++)
@@ -492,12 +481,8 @@ void genProof_gpu(SetupCtx& setupCtx, gl64_t *d_aux_trace, gl64_t *d_const_pols,
                 }
                 else
                 {
-                    if(!setupCtx.starkInfo.starkStruct.hashCommits) {
-                        d_transcript->put((Goldilocks::Element *)d_deepPol, (1 << setupCtx.starkInfo.starkStruct.logDomainSizes[step]) * FIELD_EXTENSION, stream);
-                    } else {
-                        calculateHash(d_transcript_helper, d_challenge, setupCtx, (Goldilocks::Element *)d_deepPol, (1 << setupCtx.starkInfo.starkStruct.logDomainSizes[step]) * FIELD_EXTENSION, stream);
-                        d_transcript->put(d_challenge, HASH_SIZE, stream);
-                    }
+                    calculateHash(d_transcript_helper, d_challenge, setupCtx, (Goldilocks::Element *)d_deepPol, (1 << setupCtx.starkInfo.starkStruct.logDomainSizes[step]) * FIELD_EXTENSION, stream);
+                    d_transcript->put(d_challenge, HASH_SIZE, stream);
                 }
                 d_transcript->getField((uint64_t *)d_challenge, stream);
             });

@@ -105,7 +105,6 @@ pub fn expected_key_data(si: &StarkInfo, u: &KeyUse) -> Result<Vec<(&'static str
         ("nBitsExt", int(ss.n_bits_ext)),
         ("arity", int(ss.merkle_tree_arity)),
         ("lastLevels", int(ss.last_level_verification)),
-        ("hashCommits", int(u64::from(ss.hash_commits))),
         ("nQueries", int(n_queries)),
         ("powBits", int(pow_bits)),
         ("qDeg", int(si.q_deg)),

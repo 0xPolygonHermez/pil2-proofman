@@ -474,7 +474,7 @@ __global__ void __getPermutationFieldsWarp(uint64_t n, uint64_t nBits, Goldilock
 }
 
 
-TranscriptGL_GPU::TranscriptGL_GPU(uint64_t arity, bool custom, cudaStream_t stream, bool parallel){
+TranscriptGL_GPU::TranscriptGL_GPU(uint64_t arity, cudaStream_t stream, bool parallel){
 
         this->arity = arity;
         this->parallel = parallel;

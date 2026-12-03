@@ -67,7 +67,7 @@ pub(crate) mod tests {
             "starkStruct": {
                 "verificationHashType": "GL", "numQueries": 10, "nBits": 16, "nBitsExt": 17,
                 "grindingBitsQueries": 8, "merkleTreeArity": 4, "transcriptArity": 4, "merkleTreeCustom": false,
-                "lastLevelVerification": 1, "splitLinearHash": false, "hashCommits": false,
+                "lastLevelVerification": 1, "splitLinearHash": false,
                 "foldingFactors": [], "logDegrees": [], "logDomainSizes": [17, 14, 11]
             },
             "security": {"regime": "test"},
@@ -187,13 +187,11 @@ pub(crate) mod tests {
     fn data_carries_the_protocol_flags() {
         let mut si = stark_info();
         si["circuitType"] = json!(37);
-        si["starkStruct"]["hashCommits"] = json!(true);
         let o = Pil2CircomOptions { input_challenges: true, verkey_input: true, ..opts(HashFamily::Blake3) };
         let out = render(&si, &o);
         has_all(
             &out,
             &[
-                "function key_hashCommits(k) { return 1; }",
                 "function key_circuitType(k) { return 37; }",
                 "function key_verkeyInput(k) { return 1; }",
                 "include \"verifier/family_blake3.circom\";",

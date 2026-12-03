@@ -41,7 +41,6 @@ pub struct VerifierGeometry {
     pub last_level_verification: u64,
     pub n_queries: u64,
     pub pow_bits: u64,
-    pub hash_commits: bool,
     /// Width of each committed tree, `cm1..cm{nStages+1}`.
     pub stage_widths: Vec<u64>,
     /// Width of the constant tree.
@@ -262,7 +261,6 @@ pub fn geometry_from_stark_info(si: &proofman_common::StarkInfo) -> VerifierGeom
         last_level_verification: ss.last_level_verification,
         n_queries,
         pow_bits,
-        hash_commits: ss.hash_commits,
         stage_widths: (1..=n_stages + 1).map(|s| width(&format!("cm{s}"))).collect(),
         n_constants: si.n_constants,
         custom_commit_widths: si.custom_commits.iter().map(|c| width(&format!("{}0", c.name))).collect(),
@@ -338,7 +336,6 @@ pub fn geometry_from_starkinfo(si: &serde_json::Value) -> anyhow::Result<Verifie
         last_level_verification: ss.get("lastLevelVerification").and_then(|v| v.as_u64()).unwrap_or(0),
         n_queries,
         pow_bits,
-        hash_commits: ss.get("hashCommits").and_then(|v| v.as_bool()).unwrap_or(false),
         stage_widths: (1..=n_stages + 1).map(|s| width(&format!("cm{s}"))).collect(),
         n_constants: si.get("nConstants").and_then(|v| v.as_u64()).unwrap_or(0),
         custom_commit_widths: si
@@ -421,15 +418,11 @@ fn transcript_hashes(geom: &VerifierGeometry, family: HashFamily) -> u64 {
     // A hashed commit absorbs a digest of the values rather than the values, and computing that
     // digest costs a sponge of its own (`transcriptHash.getState`).
     let put_values = |t: &mut TranscriptSim, n: u64| {
-        if geom.hash_commits {
-            let mut inner = TranscriptSim::new(family, geom.transcript_arity);
-            inner.put(n);
-            inner.get_state();
-            t.hashes += inner.hashes;
-            t.put(DIGEST_SIZE);
-        } else {
-            t.put(n);
-        }
+        let mut inner = TranscriptSim::new(family, geom.transcript_arity);
+        inner.put(n);
+        inner.get_state();
+        t.hashes += inner.hashes;
+        t.put(DIGEST_SIZE);
     };
 
     t.put(DIGEST_SIZE); // verkey
@@ -717,7 +710,6 @@ mod tests {
             last_level_verification: 2,
             n_queries: 114,
             pow_bits: 16,
-            hash_commits: true,
             stage_widths: vec![214, 174, 6],
             n_constants: 8,
             custom_commit_widths: vec![],
@@ -757,7 +749,6 @@ mod tests {
             last_level_verification: 2,
             n_queries: 114,
             pow_bits: 16,
-            hash_commits: true,
             stage_widths: vec![214, 174, 6],
             n_constants: 8,
             custom_commit_widths: vec![],
@@ -848,7 +839,7 @@ mod starkinfo_geometry_tests {
             "starkStruct": {
                 "nBits": 10, "nBitsExt": 11, "merkleTreeArity": 2, "transcriptArity": 2,
                 "merkleTreeCustom": false, "verificationHashType": "GL",
-                "lastLevelVerification": 4, "hashCommits": true,
+                "lastLevelVerification": 4,
                 "foldingFactors": [6], "logDegrees": [10, 4], "logDomainSizes": [11, 5],
                 "numQueries": 40, "grindingBitsQueries": 24
             }
@@ -861,7 +852,7 @@ mod starkinfo_geometry_tests {
         assert_eq!(g.n_bits_ext, 11);
         assert_eq!((g.arity, g.transcript_arity), (2, 2));
         assert_eq!(g.last_level_verification, 4);
-        assert_eq!((g.n_queries, g.pow_bits, g.hash_commits), (40, 24, true));
+        assert_eq!((g.n_queries, g.pow_bits), (40, 24));
         // cm1..cm{nStages+1}; the quotient stage is the last.
         assert_eq!(g.stage_widths, vec![5, 9, 3]);
         assert_eq!(g.n_constants, 7);

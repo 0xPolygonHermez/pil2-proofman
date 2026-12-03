@@ -17,8 +17,6 @@ pub struct StarkSettings {
     #[serde(default)]
     pub last_level_verification: Option<usize>,
     #[serde(default)]
-    pub hash_commits: Option<bool>,
-    #[serde(default)]
     pub low_degree_test: Option<LowDegreeTestKind>,
     #[serde(default)]
     pub initial_blowup_factor: Option<usize>,
@@ -120,9 +118,6 @@ impl StarkStructsConfig {
         if s.verification_hash_type.is_some() {
             fixed.push("verificationHashType");
         }
-        if s.hash_commits.is_some() {
-            fixed.push("hashCommits");
-        }
         if s.has_compressor.is_some() {
             fixed.push("hasCompressor");
         }
@@ -182,7 +177,6 @@ pub struct StarkStruct {
     pub merkle_tree_arity: usize,
     pub transcript_arity: usize,
     pub merkle_tree_custom: bool,
-    pub hash_commits: bool,
     pub verification_hash_type: String,
     pub last_level_verification: usize,
     #[serde(flatten)]
@@ -557,13 +551,14 @@ pub fn generate_stark_struct(settings: &StarkSettings, n_bits: usize, hash: Hash
     let final_degree =
         settings.final_degree.unwrap_or_else(|| if is_stir { hash_family::fri_terminal_degree(hash) } else { 5 });
 
-    let (merkle_tree_arity, transcript_arity, merkle_tree_custom, hash_commits, last_level_verification, pow_bits) =
+    let (merkle_tree_arity, transcript_arity, merkle_tree_custom, last_level_verification, pow_bits) =
         if verification_hash_type == "BN128" {
             let mta = settings.merkle_tree_arity.unwrap_or(16);
             let mtc = settings.merkle_tree_custom.unwrap_or(false);
             let pb = settings.grinding_bits.unwrap_or(BN128_DEFAULT_POW_BITS);
             let llv = settings.last_level_verification.unwrap_or(0);
-            (mta, mta, mtc, false, llv, pb)
+            // The circomlib sponge (plonk/fflonk) is PoseidonEx(16, 17) whatever the tree arity.
+            (mta, if mtc { mta } else { 16 }, mtc, llv, pb)
         } else {
             let family_arity = hash_family::merkle_tree_arity(hash) as usize;
             let mta = if hash_family::has_forced_tree_geometry(hash) {
@@ -584,7 +579,7 @@ pub fn generate_stark_struct(settings: &StarkSettings, n_bits: usize, hash: Hash
             let llv = settings
                 .last_level_verification
                 .unwrap_or_else(|| default_last_level_verification(mta, n_bits + initial_blowup_factor));
-            (mta, hash_family::transcript_arity(hash) as usize, true, true, llv, pb)
+            (mta, hash_family::transcript_arity(hash) as usize, true, llv, pb)
         };
 
     let n_bits_ext = n_bits + initial_blowup_factor;
@@ -662,7 +657,6 @@ pub fn generate_stark_struct(settings: &StarkSettings, n_bits: usize, hash: Hash
         merkle_tree_arity,
         transcript_arity,
         merkle_tree_custom,
-        hash_commits,
         verification_hash_type,
         last_level_verification,
         low_degree_test,
@@ -759,7 +753,6 @@ mod tests {
         assert_eq!(ss.merkle_tree_arity, 4); // Poseidon family default
         assert_eq!(ss.transcript_arity, 4);
         assert!(ss.merkle_tree_custom);
-        assert!(ss.hash_commits);
         // Grinding is per family: Poseidon spends 16 bits, blake3 24 (see hash_family).
         assert_eq!(ss.low_degree_test.expect_fri("test").grinding_bits_queries, 16);
         // Poseidon is arity 4, so a 16-node bottom level is 2 levels.
@@ -788,7 +781,6 @@ mod tests {
         assert_eq!(ss.merkle_tree_arity, 16);
         assert_eq!(ss.transcript_arity, 16);
         assert!(!ss.merkle_tree_custom);
-        assert!(!ss.hash_commits);
         // BN128 has no hash_family entry, so it keeps the grinding `resolve` used to fill in.
         assert_eq!(ss.low_degree_test.expect_fri("test").grinding_bits_queries, BN128_DEFAULT_POW_BITS);
         assert_eq!(ss.last_level_verification, 0);

@@ -76,7 +76,6 @@ class StarkStruct
 public:
     uint64_t nBits;
     uint64_t nBitsExt;
-    bool hashCommits;
     string verificationHashType;
     uint64_t lastLevelVerification;
     uint64_t merkleTreeArity;

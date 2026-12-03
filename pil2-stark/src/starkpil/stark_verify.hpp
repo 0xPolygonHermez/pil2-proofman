@@ -108,6 +108,9 @@ bool starkVerify(json jproof, StarkInfo& starkInfo, const ConstraintDag& dag, st
 
     using MerkleTreeType = std::conditional_t<std::is_same<ElementType, Goldilocks::Element>::value, MerkleTreeGL, MerkleTreeBN128>;
 
+    // GL absorbs publics, evals and the final polynomial as a hash; BN128 absorbs them in the clear.
+    constexpr bool hashCommits = std::is_same<ElementType, Goldilocks::Element>::value;
+
     uint64_t nFieldElements = starkInfo.starkStruct.verificationHashType == std::string("BN128") ? 1 : HASH_SIZE;
 
     ElementType verkey[nFieldElements];
@@ -154,15 +157,15 @@ bool starkVerify(json jproof, StarkInfo& starkInfo, const ConstraintDag& dag, st
     // Stage challenges, then for FRI one r^fold per fold (M = domains − 1) and the query seed.
     Goldilocks::Element challenges[(starkInfo.challengesMap.size() + starkInfo.starkStruct.logDomainSizes.size()) * FIELD_EXTENSION];
 
-    TranscriptType transcript(starkInfo.starkStruct.transcriptArity, starkInfo.starkStruct.merkleTreeCustom);
+    TranscriptType transcript(starkInfo.starkStruct.transcriptArity);
     if(!challengesVadcop) {
         transcript.put(&verkey[0], nFieldElements);
         if(starkInfo.nPublics > 0) {
-            if(!starkInfo.starkStruct.hashCommits) {
+            if constexpr (!hashCommits) {
                 transcript.put(&publics[0], starkInfo.nPublics);
             } else {
                 ElementType hash[nFieldElements];
-                TranscriptType transcriptHash(starkInfo.starkStruct.transcriptArity, starkInfo.starkStruct.merkleTreeCustom);
+                TranscriptType transcriptHash(starkInfo.starkStruct.transcriptArity);
                 transcriptHash.put(&publics[0], starkInfo.nPublics);
                 transcriptHash.getState(hash);
                 transcript.put(hash, nFieldElements);
@@ -248,11 +251,11 @@ bool starkVerify(json jproof, StarkInfo& starkInfo, const ConstraintDag& dag, st
     transcript.getField((uint64_t *)&challenges[c*FIELD_EXTENSION]);
     c++;
 
-    if(!starkInfo.starkStruct.hashCommits) {
+    if constexpr (!hashCommits) {
         transcript.put(&evals[0], starkInfo.evMap.size()  * FIELD_EXTENSION);
     } else {
         ElementType hash[nFieldElements];
-        TranscriptType transcriptHash(starkInfo.starkStruct.transcriptArity, starkInfo.starkStruct.merkleTreeCustom);
+        TranscriptType transcriptHash(starkInfo.starkStruct.transcriptArity);
         transcriptHash.put(&evals[0], starkInfo.evMap.size()  * FIELD_EXTENSION);
         transcriptHash.getState(hash);
         transcript.put(hash, nFieldElements);
@@ -333,11 +336,11 @@ bool starkVerify(json jproof, StarkInfo& starkInfo, const ConstraintDag& dag, st
                 }
             }
 
-            if(!starkInfo.starkStruct.hashCommits) {
+            if constexpr (!hashCommits) {
                 transcript.put(&finalPol[0],finalPolSize*FIELD_EXTENSION);
             } else {
                 ElementType hash[nFieldElements];
-                TranscriptType transcriptHash(starkInfo.starkStruct.transcriptArity, starkInfo.starkStruct.merkleTreeCustom);
+                TranscriptType transcriptHash(starkInfo.starkStruct.transcriptArity);
                 transcriptHash.put(&finalPol[0], finalPolSize*FIELD_EXTENSION);
                 transcriptHash.getState(hash);
                 transcript.put(hash, nFieldElements);
@@ -381,7 +384,7 @@ bool starkVerify(json jproof, StarkInfo& starkInfo, const ConstraintDag& dag, st
         }
     }
 
-    TranscriptType transcriptPermutation(starkInfo.starkStruct.transcriptArity, starkInfo.starkStruct.merkleTreeCustom);
+    TranscriptType transcriptPermutation(starkInfo.starkStruct.transcriptArity);
     transcriptPermutation.put(challenge, FIELD_EXTENSION);    
     transcriptPermutation.put(&nonce, 1);
     transcriptPermutation.getPermutations(queriesL0, starkInfo.starkStruct.nQueries, starkInfo.starkStruct.logDomainSizes[0]);

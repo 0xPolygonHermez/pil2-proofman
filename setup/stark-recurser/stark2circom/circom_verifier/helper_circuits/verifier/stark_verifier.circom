@@ -244,7 +244,7 @@ template StarkVerifierGL(k) {
         stirHints <== [[0, 0, 0]];
     }
 
-    component transcript = StarkVerifierTranscript(nStages, nPublics, nAirValues, nAirgroupValues, nEvals, key_nChallenges(k), nSteps, STEPS, stir, stirM, key_stirFinalBits(k), STIR_NUM_QUERIES, key_hashCommits(k), circuitType, nQueries, key_powBits(k), key_CHALLENGES_PER_STAGE(k), key_AIR_VALUE_STAGE(k), key_AIRGROUP_VALUE_STAGE(k));
+    component transcript = StarkVerifierTranscript(nStages, nPublics, nAirValues, nAirgroupValues, nEvals, key_nChallenges(k), nSteps, STEPS, stir, stirM, key_stirFinalBits(k), STIR_NUM_QUERIES, 1, circuitType, nQueries, key_powBits(k), key_CHALLENGES_PER_STAGE(k), key_AIR_VALUE_STAGE(k), key_AIRGROUP_VALUE_STAGE(k));
     if (inCh == 1) { transcript.globalChallenge <== globalChallenge; } else { transcript.globalChallenge <== [0, 0, 0]; }
     if (nPublics > 0) { transcript.publics <== publics; } else { transcript.publics <== [0]; }
     transcript.rootC <== rootC;

@@ -237,8 +237,7 @@ pub(super) mod tests {
                 "merkleTreeArity": 4,
                 "merkleTreeCustom": merkle_tree_custom,
                 "lastLevelVerification": 0,
-                "hashCommits": false,
-                "transcriptArity": 4,
+                "transcriptArity": if merkle_tree_custom { 4 } else { 16 },
                 "foldingFactors": [4],
                 "logDegrees": [6, 2],
                 "logDomainSizes": [10, 6]

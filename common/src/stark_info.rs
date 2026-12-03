@@ -18,8 +18,6 @@ pub struct StarkStruct {
     pub n_bits: u64,
     #[serde(rename = "nBitsExt")]
     pub n_bits_ext: u64,
-    #[serde(rename = "hashCommits")]
-    pub hash_commits: bool,
     #[serde(rename = "verificationHashType")]
     pub verification_hash_type: String,
     #[serde(rename = "merkleTreeArity")]
@@ -361,7 +359,6 @@ impl StarkInfo {
                 grinding_bits_queries: stir.grinding_bits_queries.clone(),
                 arity: ss.merkle_tree_arity,
                 last_level_verification: ss.last_level_verification,
-                hash_commits: ss.hash_commits,
             }),
             LowDegreeTest::Fri(fri) => {
                 LowDegreeLayout::Fri { steps: fri.log_domain_sizes.clone(), n_queries: fri.num_queries }
@@ -377,7 +374,6 @@ impl StarkInfo {
                 .collect(),
             arity: ss.merkle_tree_arity,
             last_level_verification: ss.last_level_verification,
-            hash_commits: ss.hash_commits,
             ldt,
         }
     }
@@ -388,7 +384,7 @@ mod tests {
     use super::*;
 
     const COMMON: &str = r#""nBits": 17, "merkleTreeArity": 2, "transcriptArity": 2, "merkleTreeCustom": true,
-        "lastLevelVerification": 4, "hashCommits": true, "nBitsExt": 19, "verificationHashType": "GL""#;
+        "lastLevelVerification": 4, "nBitsExt": 19, "verificationHashType": "GL""#;
 
     /// A FRI stark struct is what it always was: flat `steps` + `nQueries`, no marker.
     #[test]

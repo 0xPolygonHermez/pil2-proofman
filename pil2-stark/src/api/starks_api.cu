@@ -2755,7 +2755,7 @@ void *gen_device_buffers_recursivef_gpu(void *pSetupCtx_, uint64_t proverBufferS
 
     // Initialize BN128 Poseidon GPU constants for merkletree and transcript
     PoseidonBN128GPU::initGPUConstants(&gpuId, 1);
-    uint64_t transcriptArity = setupCtx->starkInfo.starkStruct.merkleTreeCustom ? setupCtx->starkInfo.starkStruct.merkleTreeArity : 16;
+    uint64_t transcriptArity = setupCtx->starkInfo.starkStruct.transcriptArity;
     TranscriptBN128_GPU::init_const(&gpuId, 1, transcriptArity);
 
     uint64_t sizeConstTree = get_const_tree_size((void *)&setupCtx->starkInfo) * sizeof(Goldilocks::Element);

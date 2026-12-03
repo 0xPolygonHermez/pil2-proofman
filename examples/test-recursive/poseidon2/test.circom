@@ -21,7 +21,6 @@ function key_nAirgroupValues(k) { return 0; }
 function key_nProofValues(k) { return 0; }
 function key_nStages(k) { return 2; }
 function key_nChallenges(k) { return 6; }
-function key_hashCommits(k) { return 1; }
 function key_circuitType(k) { return 0; }
 function key_nRoots(k) { return 553; }
 function key_firstRootDim(k) { return 3; }

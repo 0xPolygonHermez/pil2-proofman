@@ -223,7 +223,6 @@ impl StarkInfo {
         let stark_struct = StarkStruct {
             n_bits: cs.n_bits as usize,
             n_bits_ext: cs.n_bits_ext as usize,
-            hash_commits: cs.hash_commits,
             last_level_verification: cs.last_level_verification as usize,
             merkle_tree_arity: cs.merkle_tree_arity as usize,
             transcript_arity: cs.transcript_arity as usize,
