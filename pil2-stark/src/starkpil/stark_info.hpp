@@ -2,6 +2,7 @@
 #define STARK_INFO_HPP
 
 #include <nlohmann/json.hpp>
+#include <cassert>
 #include <cmath>
 #include <string>
 #include <vector>
@@ -89,6 +90,16 @@ public:
     uint64_t nQueries = 0;
     vector<uint64_t> logDomainSizes;
     StirStruct stir;
+
+    /// FRI's final polynomial f_M travels as its coefficients over the final domain's subgroup (the
+    /// INTT of its values there), as STIR's: d_M = |L_M| / blowup of them. StarkInfo::load bounds
+    /// the schedule.
+    uint64_t friFinalPolSize() const {
+        uint64_t last = logDomainSizes.back();
+        uint64_t blowup = nBitsExt - nBits;
+        assert(last >= blowup);
+        return uint64_t(1) << (last - blowup);
+    }
 };
 
 /// Merkle path levels one query publishes: the tree's depth less the levels the published last

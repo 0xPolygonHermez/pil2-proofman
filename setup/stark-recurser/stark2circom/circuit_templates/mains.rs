@@ -333,7 +333,7 @@ pub(super) mod tests {
                 "s1_vals[4][48];",
                 "s1_siblings[4][2][4];",
                 "s1_last_levels[4];",
-                "finalPol[64][3];",
+                "finalPol[4][3];",
                 "nonce;",
             ]
         );

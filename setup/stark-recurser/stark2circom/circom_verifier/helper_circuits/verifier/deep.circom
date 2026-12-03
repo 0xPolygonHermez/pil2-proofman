@@ -93,7 +93,7 @@ template DeepConstants(nOpenings, nPols, nEvals, OPENING_NUM_EVALS, EVAL_COLUMN)
     (s0_vals, already checked against their Merkle roots), matched against the member of fold tree
     1's opened coset that x corresponds to (selected by the query bits above nextStepBits).
 */
-template DeepQuery(nOpenings, nPols, nColumnGroups, nPrefixSums, bits0, nextBits, s0Width, OPENING_ROOT, PREFIX_SUMS, COLUMN_GROUPS) {
+template DeepQuery(nOpenings, nPols, nColumnGroups, nPrefixSums, bits0, nextBits, s0Width, nFinalCoefs, OPENING_ROOT, PREFIX_SUMS, COLUMN_GROUPS) {
     var n = nOpenings;
     var nextStep = bits0 - nextBits;
 
@@ -101,7 +101,7 @@ template DeepQuery(nOpenings, nPols, nColumnGroups, nPrefixSums, bits0, nextBits
     signal input xi[3];
     signal input friConsts[2 + nPols + 2 * n][3];
     signal input s0_vals[s0Width];
-    signal input s1_vals[1 << nextStep][3];
+    signal input s1_vals[nFinalCoefs > 0 ? nFinalCoefs : 1 << nextStep][3];
     signal input {binary} enable;
 
     // The query's point of L_0.
@@ -217,9 +217,14 @@ template DeepQuery(nOpenings, nPols, nColumnGroups, nPrefixSums, bits0, nextBits
         for (var e = 0; e < 3; e++) { res[e] = kSub[r][e]; }
     }
 
-    signal {binary} keysLow[nextStep];
-    for (var i = 0; i < nextStep; i++) { keysLow[i] <== queriesL0[i + nextBits]; }
-    signal lowValues[3] <== TreeSelector(nextStep, 3)(s1_vals, keysLow);
+    signal lowValues[3];
+    if (nFinalCoefs > 0) {
+        lowValues <== FinalPolValue(bits0, nFinalCoefs, bits0)(queriesL0, s1_vals);
+    } else {
+        signal {binary} keysLow[nextStep];
+        for (var i = 0; i < nextStep; i++) { keysLow[i] <== queriesL0[i + nextBits]; }
+        lowValues <== TreeSelector(nextStep, 3)(s1_vals, keysLow);
+    }
 
     enable * (lowValues[0] - res[0]) === 0;
     enable * (lowValues[1] - res[1]) === 0;

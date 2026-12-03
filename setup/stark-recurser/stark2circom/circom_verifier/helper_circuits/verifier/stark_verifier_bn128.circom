@@ -16,7 +16,6 @@ include "transcript.circom";
         DeepConstantsBN128
         VerifySingleQueryBN128: per query the Merkle openings (BN128Open, bn128_open_<family>.circom),
                                 DeepQueryBN128, VerifyFRIBN128
-        VerifyFinalPolBN128
 */
 
 // A constant's bound is at least 1: the GL ops size their quotients from `maxNum - 1`, which a bound
@@ -235,7 +234,7 @@ template DeepConstantsBN128(nOpenings, nPols, nEvals, OPENING_NUM_EVALS, EVAL_CO
     x from repeated GLMul as the former templated verifier did, the same grouped sum
     (lib_params.rs: OPENING_EXPONENT, PREFIX_SUMS, COLUMN_GROUPS), a base-field leaf lifted with GLC3 where it meets an extension.
 */
-template DeepQueryBN128(nOpenings, nPols, nColumnGroups, nPrefixSums, bits0, nextBits, s0Width, nBits, OPENING_EXPONENT, PREFIX_SUMS, COLUMN_GROUPS) {
+template DeepQueryBN128(nOpenings, nPols, nColumnGroups, nPrefixSums, bits0, nextBits, s0Width, nBits, nFinalCoefs, OPENING_EXPONENT, PREFIX_SUMS, COLUMN_GROUPS) {
     var n = nOpenings;
     var nextStep = bits0 - nextBits;
 
@@ -243,7 +242,7 @@ template DeepQueryBN128(nOpenings, nPols, nColumnGroups, nPrefixSums, bits0, nex
     signal input {maxNum} xi[3];
     signal input {maxNum} friConsts[2 + nPols + 2 * n][3];
     signal input {maxNum} leaves[s0Width];
-    signal input {maxNum} s1_vals[1 << nextStep][3];
+    signal input {maxNum} s1_vals[nFinalCoefs > 0 ? nFinalCoefs : 1 << nextStep][3];
     signal input {binary} enable;
 
     // x = shift * w^i from the query bits.
@@ -392,9 +391,15 @@ template DeepQueryBN128(nOpenings, nPols, nColumnGroups, nPrefixSums, bits0, nex
     // Reduced once on its own (as the former templated verifier did), then against the next oracle's member.
     signal queryVals[3] <== GLCNorm()(kSub[n - 1].out);
 
-    signal {binary} keysLow[nextStep];
-    for (var i = 0; i < nextStep; i++) { keysLow[i] <== queriesL0[i + nextBits]; }
-    signal {maxNum} lowValues[3] <== TreeSelector(nextStep, 3)(s1_vals, keysLow);
+    signal {maxNum} lowValues[3];
+    lowValues.maxNum = max64();
+    if (nFinalCoefs > 0) {
+        lowValues <== FinalPolValueBN128(bits0, nFinalCoefs, bits0)(queriesL0, s1_vals);
+    } else {
+        signal {binary} keysLow[nextStep];
+        for (var i = 0; i < nextStep; i++) { keysLow[i] <== queriesL0[i + nextBits]; }
+        lowValues <== TreeSelector(nextStep, 3)(s1_vals, keysLow);
+    }
 
     signal {maxNum} valsDiff[3] <== GLCSub()(kSub[n - 1].out, lowValues);
     signal {maxNum} normDiff[3] <== GLCNorm()(valsDiff);
@@ -404,8 +409,32 @@ template DeepQueryBN128(nOpenings, nPols, nColumnGroups, nPrefixSums, bits0, nex
     enable * normDiff[2] === 0;
 }
 
+// The final polynomial at the query's point (query_point.circom's FinalPolValue, emulated).
+template FinalPolValueBN128(nBits, nCoefs, nIn) {
+    signal input {binary} bits[nIn];
+    signal input {maxNum} finalPol[nCoefs][3];
+    signal output {maxNum} out[3];
+
+    if (nCoefs == 1) {
+        out <== finalPol[0];
+    } else {
+        signal {maxNum} f[nBits];
+        f.maxNum = max64();
+        signal {maxNum} pw[nBits];
+        pw.maxNum = max64();
+        for (var i = 0; i < nBits; i++) {
+            f[i] <== bits[i] * (roots(nBits - i) - 1) + 1;
+            if (i == 0) { pw[i] <== f[i]; } else { pw[i] <== GLMul()(pw[i - 1], f[i]); }
+        }
+        signal {maxNum} x[3];
+        x.maxNum = max64();
+        x <== [pw[nBits - 1], 0, 0];
+        out <== EvalPol(nCoefs)(finalPol, x);
+    }
+}
+
 // One FRI folding step (fri.circom's VerifyFRIFold, emulated); FFTFold is the family's (fft.circom).
-template VerifyFRIBN128(prevStepBits, currStepBits, nextStepBits, nBitsExt, nIn) {
+template VerifyFRIBN128(prevStepBits, currStepBits, nextStepBits, nBitsExt, nIn, nFinalCoefs) {
     var nextStep = currStepBits - nextStepBits;
     var step = prevStepBits - currStepBits;
     var e0 = bn_e0(nBitsExt, prevStepBits);
@@ -414,7 +443,7 @@ template VerifyFRIBN128(prevStepBits, currStepBits, nextStepBits, nBitsExt, nIn)
     signal input {binary} queriesL0[nIn];
     signal input {maxNum} challengeFRIStep[3];
     signal input {maxNum} s_vals_curr[1 << step][3];
-    signal input {maxNum} s_vals_next[1 << nextStep][3];
+    signal input {maxNum} s_vals_next[nFinalCoefs > 0 ? nFinalCoefs : 1 << nextStep][3];
     signal input {binary} enable;
 
     signal {maxNum} s_X[3];
@@ -450,9 +479,15 @@ template VerifyFRIBN128(prevStepBits, currStepBits, nextStepBits, nBitsExt, nIn)
     signal {maxNum} evalXprime[3] <== GLCMul()(challengeFRIStep, s_X);
     signal {maxNum} evalPol[3] <== EvalPol(1 << step)(coefs, evalXprime);
 
-    signal {binary} s_keys_lowValues[nextStep];
-    for (var i = 0; i < nextStep; i++) { s_keys_lowValues[i] <== queriesL0[i + nextStepBits]; }
-    signal {maxNum} lowValues[3] <== TreeSelector(nextStep, 3)(s_vals_next, s_keys_lowValues);
+    signal {maxNum} lowValues[3];
+    lowValues.maxNum = max64();
+    if (nFinalCoefs > 0) {
+        lowValues <== FinalPolValueBN128(currStepBits, nFinalCoefs, nIn)(queriesL0, s_vals_next);
+    } else {
+        signal {binary} s_keys_lowValues[nextStep];
+        for (var i = 0; i < nextStep; i++) { s_keys_lowValues[i] <== queriesL0[i + nextStepBits]; }
+        lowValues <== TreeSelector(nextStep, 3)(s_vals_next, s_keys_lowValues);
+    }
 
     signal {maxNum} vals[3] <== GLCSub()(evalPol, lowValues);
     signal {maxNum} normC[3] <== GLCNorm()(vals);
@@ -460,23 +495,6 @@ template VerifyFRIBN128(prevStepBits, currStepBits, nextStepBits, nBitsExt, nIn)
     enable * normC[0] === 0;
     enable * normC[1] === 0;
     enable * normC[2] === 0;
-}
-
-// finalPol is sent as evaluations: its coefficients above the degree bound must vanish.
-template VerifyFinalPolBN128(nLastBits, maxDegSize) {
-    signal input {maxNum} finalPol[1 << nLastBits][3];
-    signal input {binary} enable;
-
-    signal lastIFFT[1 << nLastBits][3] <== FFT(nLastBits, 1)(finalPol);
-
-    for (var k = maxDegSize; k < 1 << nLastBits; k++) {
-        for (var e = 0; e < 3; e++) {
-            enable * lastIFFT[k][e] === 0;
-        }
-    }
-    for (var k = 0; k < maxDegSize; k++) {
-        _ <== lastIFFT[k];
-    }
 }
 
 /*
@@ -516,7 +534,7 @@ template StarkVerifierBN128(k) {
     var sw = bn_sibW(arity);
     var L0 = l0PathLength(arity, lastLevels, STEPS);
     var lastSize = clearLevelNodes(arity, lastLevels);
-    var FS = lastDomainSize(nSteps, STEPS);
+    var FS = finalPolSize(key_finalPolBits(k));
     var zeroRoot[1][rw];
     for (var i = 0; i < rw; i++) { zeroRoot[0][i] = 0; }
 
@@ -569,7 +587,7 @@ template StarkVerifierBN128(k) {
     signal {maxNum} finalPolGL[FS][3] <== GLVals3(FS)(finalPol);
 
     // The GL verifier's transcript over this key's engine; its challenges reduced Goldilocks values.
-    component transcript = StarkVerifierTranscript(nStages, nPublics, 0, 0, nEvals, nChallenges, nSteps, STEPS, 0, 0, 0, [0], bn_hashCommits(), 0, nQueries, key_powBits(k), key_CHALLENGES_PER_STAGE(k), [0], [0]);
+    component transcript = StarkVerifierTranscript(nStages, nPublics, 0, 0, nEvals, nChallenges, nSteps, STEPS, 0, 0, key_finalPolBits(k), [0], bn_hashCommits(), 0, nQueries, key_powBits(k), key_CHALLENGES_PER_STAGE(k), [0], [0]);
     transcript.globalChallenge <== [0, 0, 0];
     if (nPublics > 0) { transcript.publics <== publicsGL; } else { transcript.publics <== [0]; }
     transcript.rootC <== rootC;
@@ -646,7 +664,6 @@ template StarkVerifierBN128(k) {
         for (var t = 0; t < nTrees; t++) { BN128RootCheck(lastLevels, arity, STEPS[0])(treeLast[t], treeRoot[t], enabled); }
         for (var f = 0; f < nFoldTrees; f++) { BN128RootCheck(lastLevels, arity, STEPS[f + 1])(foldLast[f], foldRoot[f], enabled); }
     }
-    VerifyFinalPolBN128(STEPS[nSteps - 1], finalPolDegreeBound(nBits, nBitsExt, nSteps, STEPS))(finalPolGL, enabled);
 }
 
 /*
@@ -674,7 +691,7 @@ template parallel VerifySingleQueryBN128(k) {
     signal input {maxNum} xi[3];
     signal input {maxNum} friConsts[2 + nPols + 2 * nOpenings][3];
     signal input {maxNum} rFold[nonEmpty(nFoldTrees)][3];
-    signal input {maxNum} finalPol[lastDomainSize(nSteps, STEPS)][3];
+    signal input {maxNum} finalPol[finalPolSize(key_finalPolBits(k))][3];
     signal input {binary} enable;
     signal input treeLast[nTrees][lastSize][rw];
     signal input treeRoot[nTrees][rw];
@@ -712,9 +729,9 @@ template parallel VerifySingleQueryBN128(k) {
         signal {maxNum} firstCoset[foldCosetSize(STEPS, 1)][3];
         firstCoset.maxNum = cosets.maxNum;
         for (var c = 0; c < foldCosetSize(STEPS, 1); c++) { firstCoset[c] <== cosets[c]; }
-        DeepQueryBN128(nOpenings, nPols, key_nColumnGroups(k), key_nPrefixSums(k), STEPS[0], STEPS[1], L0_TREE_START[nTrees], key_nBits(k), key_OPENING_EXPONENT(k), key_PREFIX_SUMS(k), key_COLUMN_GROUPS(k))(queriesL0, xi, friConsts, leaves, firstCoset, enable);
+        DeepQueryBN128(nOpenings, nPols, key_nColumnGroups(k), key_nPrefixSums(k), STEPS[0], STEPS[1], L0_TREE_START[nTrees], key_nBits(k), 0, key_OPENING_EXPONENT(k), key_PREFIX_SUMS(k), key_COLUMN_GROUPS(k))(queriesL0, xi, friConsts, leaves, firstCoset, enable);
     } else {
-        DeepQueryBN128(nOpenings, nPols, key_nColumnGroups(k), key_nPrefixSums(k), STEPS[0], 0, L0_TREE_START[nTrees], key_nBits(k), key_OPENING_EXPONENT(k), key_PREFIX_SUMS(k), key_COLUMN_GROUPS(k))(queriesL0, xi, friConsts, leaves, finalPol, enable);
+        DeepQueryBN128(nOpenings, nPols, key_nColumnGroups(k), key_nPrefixSums(k), STEPS[0], 0, L0_TREE_START[nTrees], key_nBits(k), finalPolSize(key_finalPolBits(k)), key_OPENING_EXPONENT(k), key_PREFIX_SUMS(k), key_COLUMN_GROUPS(k))(queriesL0, xi, friConsts, leaves, finalPol, enable);
     }
 
     component foldStep[nonEmpty(nFoldTrees)];
@@ -752,8 +769,8 @@ template QueryFoldStepBN128(k, s) {
     var cosetSize = foldCosetSize(STEPS, s);
     var pathLevels = foldPathLength(arity, lastLevels, STEPS, s);
     var nextBits = nextFoldDomainBits(STEPS, nSteps, s);
-    var nextCosetSize = 1 << (STEPS[s] - nextBits);
     var foldsIntoFinalPol = s == nFoldTrees ? 1 : 0;
+    var nextCosetSize = foldsIntoFinalPol == 1 ? finalPolSize(key_finalPolBits(k)) : 1 << (STEPS[s] - nextBits);
 
     signal input {binary} queriesL0[STEPS[0]];
     signal input {maxNum} cosets[foldCosetStart(STEPS, nFoldTrees)][3];
@@ -761,7 +778,7 @@ template QueryFoldStepBN128(k, s) {
     signal input last[clearLevelNodes(arity, lastLevels)][rw];
     signal input root[rw];
     signal input {maxNum} rFold[3];
-    signal input {maxNum} finalPol[lastDomainSize(nSteps, STEPS)][3];
+    signal input {maxNum} finalPol[finalPolSize(key_finalPolBits(k))][3];
     signal input {binary} enable;
 
     signal {maxNum} coset[cosetSize][3];
@@ -786,5 +803,5 @@ template QueryFoldStepBN128(k, s) {
         nextCoset.maxNum = cosets.maxNum;
         for (var c = 0; c < nextCosetSize; c++) { nextCoset[c] <== cosets[foldCosetStart(STEPS, s) + c]; }
     }
-    VerifyFRIBN128(STEPS[s - 1], STEPS[s], nextBits, key_nBitsExt(k), STEPS[0])(queriesL0, rFold, coset, nextCoset, enable);
+    VerifyFRIBN128(STEPS[s - 1], STEPS[s], nextBits, key_nBitsExt(k), STEPS[0], foldsIntoFinalPol == 1 ? nextCosetSize : 0)(queriesL0, rFold, coset, nextCoset, enable);
 }

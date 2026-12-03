@@ -144,7 +144,7 @@ template StarkVerifierGL(k) {
     var L0 = l0PathLength(arity, lastLevels, STEPS);
     var wordsPerLevel = siblingWords(arity);
     var lastSize = clearLevelNodes(arity, lastLevels);
-    var F = finalPolSize(stir, nSteps, STEPS, key_stirFinalBits(k));
+    var F = finalPolSize(key_finalPolBits(k));
     var inCh = circuitType > 0 ? 1 : 0;
     var nQueryFoldTrees = nQueryFoldTrees(nSteps);
 
@@ -244,7 +244,7 @@ template StarkVerifierGL(k) {
         stirHints <== [[0, 0, 0]];
     }
 
-    component transcript = StarkVerifierTranscript(nStages, nPublics, nAirValues, nAirgroupValues, nEvals, key_nChallenges(k), nSteps, STEPS, stir, stirM, key_stirFinalBits(k), STIR_NUM_QUERIES, 1, circuitType, nQueries, key_powBits(k), key_CHALLENGES_PER_STAGE(k), key_AIR_VALUE_STAGE(k), key_AIRGROUP_VALUE_STAGE(k));
+    component transcript = StarkVerifierTranscript(nStages, nPublics, nAirValues, nAirgroupValues, nEvals, key_nChallenges(k), nSteps, STEPS, stir, stirM, key_finalPolBits(k), STIR_NUM_QUERIES, 1, circuitType, nQueries, key_powBits(k), key_CHALLENGES_PER_STAGE(k), key_AIR_VALUE_STAGE(k), key_AIRGROUP_VALUE_STAGE(k));
     if (inCh == 1) { transcript.globalChallenge <== globalChallenge; } else { transcript.globalChallenge <== [0, 0, 0]; }
     if (nPublics > 0) { transcript.publics <== publics; } else { transcript.publics <== [0]; }
     transcript.rootC <== rootC;
@@ -336,7 +336,7 @@ template StarkVerifierGL(k) {
         }
     }
 
-    // Once per proof: the levels sent in clear hash to the committed roots, finalPol's degree.
+    // Once per proof: the levels sent in clear hash to the committed roots.
     if (lastLevels > 0) {
         for (var t = 0; t < nTrees; t++) { VerifyMerkleRoot(lastLevels, arity, 1 << nBitsExt)(treeLast[t], treeRoot[t], enabled); }
         for (var f = 0; f < nQueryFoldTrees; f++) { VerifyMerkleRoot(lastLevels, arity, 1 << STEPS[f + 1])(foldLast[f], foldRoot[f], enabled); }
@@ -365,7 +365,7 @@ template StarkVerifierGL(k) {
         }
         if (stir_sibOff(arity, lastLevels, STIR_LOG_DOMAIN_SIZES, STIR_FOLDING_FACTORS, STIR_NUM_QUERIES, stirM) == 0) { for (var i = 0; i < wordsPerLevel; i++) { stirSibs[0][i] <== 0; } }
 
-        component rounds = StirVerifyRounds(arity, lastLevels, stirM, STIR_LOG_DOMAIN_SIZES, STIR_FOLDING_FACTORS, STIR_NUM_QUERIES, key_STIR_GRINDING_BITS(k), key_stirFinalBits(k));
+        component rounds = StirVerifyRounds(arity, lastLevels, stirM, STIR_LOG_DOMAIN_SIZES, STIR_FOLDING_FACTORS, STIR_NUM_QUERIES, key_STIR_GRINDING_BITS(k), key_finalPolBits(k));
         rounds.queriesL0 <== transcript.queriesL0;
         rounds.ldt <== transcript.ldt;
         for (var r = 0; r < stirM; r++) { rounds.nonces[r] <== proof[offNonces + r]; }
@@ -383,8 +383,6 @@ template StarkVerifierGL(k) {
         }
         rounds.finalPol <== finalPol;
         rounds.enable <== enabled;
-    } else {
-        VerifyFinalPol(STEPS[nSteps - 1], finalPolDegreeBound(nBits, nBitsExt, nSteps, STEPS))(finalPol, enabled);
     }
 }
 
@@ -419,7 +417,7 @@ template parallel QueryBatchGL(k, n) {
     signal input foldLast[nQueryFoldTrees][lastSize][4];
     signal input foldRoot[nQueryFoldTrees][4];
     signal input rFold[nQueryFoldTrees * fri][3];
-    signal input finalPol[fri * lastDomainSize(nSteps, STEPS)][3];
+    signal input finalPol[fri * finalPolSize(key_finalPolBits(k))][3];
     signal input {binary} enable;
 
     signal input l0Values[n][L0_TREE_START[nTrees]];
@@ -445,7 +443,7 @@ template parallel QueryBatchGL(k, n) {
             l0Opening[q][t].enable <== enable;
         }
 
-        deep[q] = DeepQuery(nOpenings, nPols, key_nColumnGroups(k), key_nPrefixSums(k), STEPS[0], nextFoldDomainBits(STEPS, nSteps, 0), L0_TREE_START[nTrees], key_OPENING_ROOT(k), key_PREFIX_SUMS(k), key_COLUMN_GROUPS(k));
+        deep[q] = DeepQuery(nOpenings, nPols, key_nColumnGroups(k), key_nPrefixSums(k), STEPS[0], nextFoldDomainBits(STEPS, nSteps, 0), L0_TREE_START[nTrees], fri == 1 && nQueryFoldTrees == 0 ? finalPolSize(key_finalPolBits(k)) : 0, key_OPENING_ROOT(k), key_PREFIX_SUMS(k), key_COLUMN_GROUPS(k));
         deep[q].queriesL0 <== queriesL0[q];
         deep[q].xi <== xi;
         deep[q].friConsts <== friConsts;
@@ -526,7 +524,7 @@ template QueryFoldStep(k, s) {
     signal input last[clearLevelNodes(arity, lastLevels)][4];
     signal input root[4];
     signal input rFold[fri][3];
-    signal input finalPol[fri * lastDomainSize(nSteps, STEPS)][3];
+    signal input finalPol[fri * finalPolSize(key_finalPolBits(k))][3];
     signal input {binary} enable;
 
     signal coset[cosetSize][3];
@@ -544,12 +542,12 @@ template QueryFoldStep(k, s) {
     }
 
     if (fri == 1) {
-        signal nextCoset[1 << (STEPS[s] - nextBits)][3];
+        signal nextCoset[foldsIntoFinalPol == 1 ? finalPolSize(key_finalPolBits(k)) : 1 << (STEPS[s] - nextBits)][3];
         if (foldsIntoFinalPol == 1) {
             nextCoset <== finalPol;
         } else {
             for (var c = 0; c < 1 << (STEPS[s] - nextBits); c++) { nextCoset[c] <== foldCosets[foldCosetStart(STEPS, s) + c]; }
         }
-        VerifyFRIFold(STEPS[s - 1], STEPS[s], nextBits, foldCosetShiftInv(key_nBitsExt(k), STEPS, s), STEPS[0])(queriesL0, rFold[0], coset, nextCoset, enable);
+        VerifyFRIFold(STEPS[s - 1], STEPS[s], nextBits, foldCosetShiftInv(key_nBitsExt(k), STEPS, s), STEPS[0], foldsIntoFinalPol == 1 ? finalPolSize(key_finalPolBits(k)) : 0)(queriesL0, rFold[0], coset, nextCoset, enable);
     }
 }

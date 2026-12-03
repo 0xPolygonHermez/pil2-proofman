@@ -13,9 +13,11 @@ use crate::verifier::VerifierInfo;
 #[derive(Clone, Debug)]
 pub enum LowDegreeLayout {
     /// `steps`: log₂ of each FRI domain, f₀'s first.
+    /// `final_pol_bits`: log₂ of the final polynomial's coefficients, its degree bound.
     Fri {
         steps: Vec<u64>,
         n_queries: u64,
+        final_pol_bits: u64,
     },
     Stir(StirParams),
 }
@@ -35,6 +37,12 @@ pub struct ProofLayout {
 }
 
 impl VerifierInfo {
+    /// The bits of f_M's coefficient count, `log₂|L_M| - blowup`; none when the terminal domain is
+    /// smaller than the blowup.
+    pub fn fri_final_pol_bits(&self) -> Option<u64> {
+        self.fri_steps.last()?.checked_sub(self.n_bits_ext - self.n_bits)
+    }
+
     pub fn proof_layout(&self) -> ProofLayout {
         ProofLayout {
             n_stages: self.n_stages,
@@ -44,7 +52,11 @@ impl VerifierInfo {
             num_vals: self.num_vals.clone(),
             arity: self.arity,
             last_level_verification: self.last_level_verification,
-            ldt: LowDegreeLayout::Fri { steps: self.fri_steps.clone(), n_queries: self.n_fri_queries },
+            ldt: LowDegreeLayout::Fri {
+                steps: self.fri_steps.clone(),
+                n_queries: self.n_fri_queries,
+                final_pol_bits: self.fri_final_pol_bits().unwrap_or(0),
+            },
         }
     }
 }
@@ -160,15 +172,15 @@ impl ProofLayout {
             segs.push(Segment::Data(last_level));
         }
         match &self.ldt {
-            LowDegreeLayout::Fri { steps, n_queries } => {
+            LowDegreeLayout::Fri { steps, n_queries, final_pol_bits } => {
                 let n = steps.len();
                 segs.push(Segment::Data(4 * (n - 1)));
                 for i in 1..n {
                     segs.push(tree((1 << (steps[i - 1] - steps[i])) * 3, *n_queries, steps[i]));
                     segs.push(Segment::Data(last_level));
                 }
-                // The final polynomial, then the grinding nonce.
-                segs.push(Segment::Data(3 * (1usize << steps[n - 1]) + 1));
+                // The final polynomial's coefficients, then the grinding nonce.
+                segs.push(Segment::Data(3 * (1usize << final_pol_bits) + 1));
             }
             LowDegreeLayout::Stir(stir) => stir_segments(stir, &mut segs),
         }

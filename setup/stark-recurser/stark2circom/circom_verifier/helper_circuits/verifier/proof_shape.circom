@@ -34,15 +34,6 @@ function merklePathLength(arity, lastLevels, bits) {
 // Path length of an L_0 tree below the levels sent in clear.
 function l0PathLength(arity, lastLevels, STEPS) { return merkleHeight(arity, STEPS[0]) - lastLevels; }
 
-function lastDomainSize(nSteps, STEPS) { return 1 << STEPS[nSteps - 1]; }
-
-// Coefficients of finalPol below the degree bound.
-function finalPolDegreeBound(nBits, nBitsExt, nSteps, STEPS) {
-    var blowup = nBitsExt - nBits;
-    var fb = STEPS[nSteps - 1];
-    return 1 << (fb > blowup ? fb - blowup : 0);
-}
-
 // Fold step s >= 1: coset size of tree s (f_{s-1} grouped by 2^{k_{s-1}}).
 function foldCosetSize(STEPS, s) { return 1 << (STEPS[s - 1] - STEPS[s]); }
 
@@ -59,8 +50,8 @@ function foldCosetShiftInv(nBitsExt, STEPS, s) {
 // Committed oracles after f_0's: FRI's fold trees, STIR's T_0..T_{M-1}.
 function nFoldTrees(stir, nSteps, stirM) { return stir == 1 ? stirM : nSteps - 1; }
 
-// finalPol rows in the proof: FRI's evaluations over the last domain, STIR's coefficients.
-function finalPolSize(stir, nSteps, STEPS, stirFinalBits) { return stir == 1 ? 1 << stirFinalBits : lastDomainSize(nSteps, STEPS); }
+// finalPol rows in the proof: its coefficients, FRI and STIR alike.
+function finalPolSize(finalPolBits) { return 1 << finalPolBits; }
 
 // The low-degree test's squeezes in draw order (transcript output ldt). FRI: rFold[0..nFoldTrees), the query
 // challenge. STIR: rFold[0], then per iteration i >= 1: rOut, rFold[i], rComb, query challenge of round

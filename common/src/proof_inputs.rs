@@ -131,7 +131,9 @@ pub fn proof_inputs(si: &StarkInfo) -> Result<Vec<ProofInput>, String> {
             for f in 1..steps.len() {
                 v.tree(&format!("s{f}_"), "", 3 << (steps[f - 1] - steps[f]), nq, steps[f], Origin::Proof);
             }
-            v.push("finalPol".into(), vec![1 << steps[steps.len() - 1], 3], Origin::Proof);
+            // the final polynomial's coefficients: 2^(its log degree)
+            let final_bits = fri.log_degrees.last().copied().unwrap_or(0);
+            v.push("finalPol".into(), vec![1 << final_bits, 3], Origin::Proof);
             let nonce = if fri.grinding_bits_queries > 0 { Origin::Proof } else { Origin::Unread };
             v.push("nonce".into(), vec![], nonce);
         }
@@ -209,7 +211,7 @@ mod tests {
         use proofman_verifier::{parse_stir_section, stir_section_size_words, LowDegreeLayout};
 
         let fri = stark_info(json!({
-            "numQueries": 5, "grindingBitsQueries": 0, "foldingFactors": [], "logDegrees": [], "logDomainSizes": [10, 7, 4]
+            "numQueries": 5, "grindingBitsQueries": 0, "foldingFactors": [], "logDegrees": [8, 5, 2], "logDomainSizes": [10, 7, 4]
         }));
         let layout = fri.proof_layout();
         let n = layout.flat_proof_words();
@@ -219,9 +221,12 @@ mod tests {
         assert_eq!(unread, ["s0_siblings2", "s0_last_levels2", "nonce"]);
         // Roots, evals, the stage trees (a FRI of no folds: they, the final polynomial and the nonce), the folds.
         assert_eq!(offset(&fri, "evals"), 4 * (layout.n_stages as usize + 1));
-        let no_folds = ProofLayout { ldt: LowDegreeLayout::Fri { steps: vec![10], n_queries: 5 }, ..layout.clone() };
-        assert_eq!(offset(&fri, "s1_root"), no_folds.flat_proof_words() - (3 << 10) - 1);
-        assert_eq!((offset(&fri, "finalPol"), offset(&fri, "nonce")), (n - (3 << 4) - 1, n - 1));
+        let no_folds = ProofLayout {
+            ldt: LowDegreeLayout::Fri { steps: vec![10], n_queries: 5, final_pol_bits: 8 },
+            ..layout.clone()
+        };
+        assert_eq!(offset(&fri, "s1_root"), no_folds.flat_proof_words() - (3 << 8) - 1);
+        assert_eq!((offset(&fri, "finalPol"), offset(&fri, "nonce")), (n - (3 << 2) - 1, n - 1));
 
         let stir = stark_info(json!({
             "lowDegreeTest": "STIR", "foldingFactors": [2, 2], "logDegrees": [8, 6, 4], "logDomainSizes": [10, 9, 8],

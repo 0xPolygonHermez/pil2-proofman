@@ -68,7 +68,7 @@ pub(crate) mod tests {
                 "verificationHashType": "GL", "numQueries": 10, "nBits": 16, "nBitsExt": 17,
                 "grindingBitsQueries": 8, "merkleTreeArity": 4, "transcriptArity": 4, "merkleTreeCustom": false,
                 "lastLevelVerification": 1, "splitLinearHash": false,
-                "foldingFactors": [], "logDegrees": [], "logDomainSizes": [17, 14, 11]
+                "foldingFactors": [], "logDegrees": [16, 13, 10], "logDomainSizes": [17, 14, 11]
             },
             "security": {"regime": "test"},
             "nStages": 2,
@@ -290,7 +290,7 @@ pub(crate) mod tests {
                 "function key_powBits(k) { return 4; }",
                 "function key_STEPS(k) { return [17, 14]; }",
                 "function key_STIR_NUM_QUERIES(k) { return [10, 6]; }",
-                "function key_stirFinalBits(k) { return 10; }",
+                "function key_finalPolBits(k) { return 10; }",
                 "function key_stirM(k) { return 2; }",
                 "function key_offNonce(k) { return -1; }",
             ],

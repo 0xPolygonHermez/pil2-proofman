@@ -80,13 +80,13 @@ template TranscriptHash(n) {
     AIR_VALUE_STAGE / AIRGROUP_VALUE_STAGE are the air(group) values' stages; circuitType > 0 starts from the global challenge (a
     basic air). queriesL0 are round 0's queries (FRI's only round).
 */
-template StarkVerifierTranscript(nStages, nPublics, nAirValues, nAirgroupValues, nEvals, nChallenges, nSteps, STEPS, stir, stirM, stirFinalBits, STIR_NUM_QUERIES, hashCommits, circuitType, nQueries, powBits, CHALLENGES_PER_STAGE, AIR_VALUE_STAGE, AIRGROUP_VALUE_STAGE) {
+template StarkVerifierTranscript(nStages, nPublics, nAirValues, nAirgroupValues, nEvals, nChallenges, nSteps, STEPS, stir, stirM, finalPolBits, STIR_NUM_QUERIES, hashCommits, circuitType, nQueries, powBits, CHALLENGES_PER_STAGE, AIR_VALUE_STAGE, AIRGROUP_VALUE_STAGE) {
     var nP = nPublics;
     var nAV = nAirValues;
     var nAGV = nAirgroupValues;
     var nEv = nEvals;
     var nFoldTrees = nFoldTrees(stir, nSteps, stirM);
-    var F = finalPolSize(stir, nSteps, STEPS, stirFinalBits);
+    var F = finalPolSize(finalPolBits);
     var nB = stir == 1 ? nFoldTrees - 1 : 0;
     var nH = stir_nHints(stir, nFoldTrees, STIR_NUM_QUERIES);
     var hc = hashCommits;

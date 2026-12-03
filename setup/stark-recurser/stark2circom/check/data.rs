@@ -131,7 +131,13 @@ pub fn expected_key_data(si: &StarkInfo, u: &KeyUse) -> Result<Vec<(&'static str
         ("STEPS", ints(&steps)),
         ("stir", int(u64::from(stir.is_some()))),
         ("stirM", int(stir.map_or(0, |s| s.num_iterations()))),
-        ("stirFinalBits", int(stir.and_then(|s| s.log_degrees.last().copied()).unwrap_or(0))),
+        (
+            "finalPolBits",
+            int(match &si.stark_struct.low_degree_test {
+                LowDegreeTest::Stir(s) => s.log_degrees.last().copied().unwrap_or(0),
+                LowDegreeTest::Fri(f) => f.log_degrees.last().copied().unwrap_or(0),
+            }),
+        ),
         ("STIR_LOG_DOMAIN_SIZES", stir_list(|s| &s.log_domain_sizes)),
         ("STIR_FOLDING_FACTORS", stir_list(|s| &s.folding_factors)),
         ("STIR_NUM_QUERIES", stir_list(|s| &s.num_queries)),
