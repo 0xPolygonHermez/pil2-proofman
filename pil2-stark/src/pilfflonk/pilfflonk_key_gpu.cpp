@@ -45,13 +45,18 @@ uint64_t aligned(uint64_t bytes) { return (bytes + 255) & ~uint64_t(255); }
 // is 8 to 32 bytes).
 constexpr uint64_t PARALLEL_COPY_BYTES = uint64_t(1) << 20;
 
-void hostCopy(void *dst, const void *src, uint64_t bytes) {
+// `threads` 0 is every OpenMP thread.
+void hostCopy(void *dst, const void *src, uint64_t bytes, uint64_t threads = 0) {
     if (bytes < PARALLEL_COPY_BYTES) {
         std::memcpy(dst, src, bytes);
     } else {
-        ThreadUtils::parcpy(dst, src, bytes, omp_get_max_threads());
+        ThreadUtils::parcpy(dst, src, bytes, threads != 0 ? threads : omp_get_max_threads());
     }
 }
+
+// The restore's host copy runs beside the wrap's circom witness, which every thread taken by it
+// slowed by ~100 ms; the copy is bound by the device link, which a few threads keep fed.
+constexpr uint64_t RESTORE_COPY_THREADS = 4;
 
 uint64_t log2Floor(uint64_t x) {
     uint64_t bits = 0;
@@ -146,14 +151,14 @@ PoolScope::~PoolScope() { activePool = previous; }
 
 DeviceBuffer::DeviceBuffer(uint64_t _bytes) : bytes(_bytes) {
     if (bytes > 0 && activePool != nullptr) {
-        const uint64_t at = (activePool->bottom + POOL_ALIGN - 1) / POOL_ALIGN * POOL_ALIGN;
-        if (at > activePool->top || activePool->top - at < bytes) {
+        const uint64_t at = bytes > activePool->top ? 0 : (activePool->top - bytes) / POOL_ALIGN * POOL_ALIGN;
+        if (bytes > activePool->top || at < activePool->bottom) {
             throw std::invalid_argument("DeviceBuffer: the key's device buffer has " +
-                                        std::to_string(activePool->top - std::min(at, activePool->top)) +
+                                        std::to_string(activePool->top - std::min(activePool->bottom, activePool->top)) +
                                         " bytes left, and it needs " + std::to_string(bytes));
         }
         memory = activePool->base + at;
-        activePool->bottom = at + bytes;
+        activePool->top = at;
         view = true;
     } else if (bytes > 0) {
         const DeviceScope device;
@@ -164,16 +169,16 @@ DeviceBuffer::DeviceBuffer(uint64_t _bytes) : bytes(_bytes) {
 }
 
 DeviceBuffer DeviceBuffer::arenaOf(DevicePool &pool, uint64_t bytes) {
-    const uint64_t at = bytes > pool.size ? 0 : (pool.size - bytes) / POOL_ALIGN * POOL_ALIGN;
-    if (bytes > pool.size || at < pool.bottom) {
+    const uint64_t end = (bytes + POOL_ALIGN - 1) / POOL_ALIGN * POOL_ALIGN;
+    if (end > pool.top) {
         throw std::invalid_argument("DeviceBuffer: the key's device buffer of " + std::to_string(pool.size) +
                                     " bytes cannot hold an arena of " + std::to_string(bytes) + " beside the " +
-                                    std::to_string(pool.bottom) + " the key holds");
+                                    std::to_string(pool.size - pool.top) + " the key holds");
     }
-    pool.top = std::min(pool.top, at);
+    pool.bottom = std::max(pool.bottom, end);
     DeviceBuffer view;
-    view.memory = pool.base + at;
-    view.bytes = pool.size - at;
+    view.memory = pool.base;
+    view.bytes = end;
     view.view = true;
     return view;
 }
@@ -225,10 +230,20 @@ void Staging::afterDefaultStream() {
     pilfflonk_gpu_stream_wait_event(stream, ready);
 }
 
-void Staging::toDevice(void *dst, const void *src, uint64_t bytes) {
-    toDeviceFrom(dst, bytes, [src](uint8_t *half, uint64_t at, uint64_t n) {
-        hostCopy(half, static_cast<const uint8_t *>(src) + at, n);
+void Staging::toDevice(void *dst, const void *src, uint64_t bytes, uint64_t threads) {
+    toDeviceFrom(dst, bytes, [src, threads](uint8_t *half, uint64_t at, uint64_t n) {
+        hostCopy(half, static_cast<const uint8_t *>(src) + at, n, threads);
     });
+}
+
+uint64_t Staging::sum(const void *src, uint64_t bytes, uint64_t *word) {
+    afterDefaultStream();
+    pilfflonk_gpu_image_sum(word, src, bytes / sizeof(uint64_t), stream);
+    pilfflonk_gpu_memcpy_d2h_async(pinned, word, sizeof(uint64_t), stream);
+    gpu_plonk_sync_cuda_stream(stream);
+    uint64_t found = 0;
+    std::memcpy(&found, pinned, sizeof(found));
+    return found;
 }
 
 void Staging::toDeviceFrom(void *dst, uint64_t bytes, const Fill &fill) {
@@ -494,7 +509,7 @@ std::unique_ptr<Poly> mirrorPolynomial(FrElement *coefs, uint64_t length, uint64
 // ---------------------------------------------------------------------------------------------
 
 uint64_t GpuKey::powersAndTablesBytes(uint64_t nG1) {
-    return nG1 * sizeof(G1PointAffine) + (shiftBlocks(nG1) + 256) * sizeof(FrElement) + 2 * sizeof(uint64_t);
+    return nG1 * sizeof(G1PointAffine) + (shiftBlocks(nG1) + 256) * sizeof(FrElement) + 3 * sizeof(uint64_t);
 }
 
 GpuKey::GpuKey(const Srs &srs, GpuKeyOptions _options, const SrsPowersFile *powersFile) : options(_options) {
@@ -507,6 +522,11 @@ GpuKey::GpuKey(const Srs &srs, GpuKeyOptions _options, const SrsPowersFile *powe
         pool = DevicePool{static_cast<uint8_t *>(options.arena), options.arenaBytes, 0, options.arenaBytes};
     }
     const PoolScope pooled(devicePool());
+    // First, so that the image (imageEnd) leaves out what proofs and its checksum write.
+    scratch = DeviceBuffer(2 * sizeof(uint64_t));
+    count = reinterpret_cast<uint64_t *>(scratch.data());
+    sumWord = count + 1;
+    imageEnd = pool.top;
     smCount = pilfflonk_gpu_multiprocessors();
     const uint64_t n = srs.nG1();
     const uint64_t nBlocks = shiftBlocks(n);
@@ -530,11 +550,10 @@ GpuKey::GpuKey(const Srs &srs, GpuKeyOptions _options, const SrsPowersFile *powe
     powers = std::make_unique<Gpu>(
         n, [&](void *dst, uint64_t size) { transfers->toDeviceFrom(dst, size, read); }, powersMemory.data());
     srsSerial = srs.serial();
-    tables = DeviceBuffer(bytes - powersBytes);
+    tables = DeviceBuffer(bytes - powersBytes - 2 * sizeof(uint64_t));
     hBlocks = tables.data();
     hPowers = tables.data() + nBlocks * sizeof(FrElement);
     zeroOffset = reinterpret_cast<uint64_t *>(tables.data() + (nBlocks + 256) * sizeof(FrElement));
-    count = zeroOffset + 1;
     gpu_plonk_precompute_omega_tables_async(tables.data(), tables.data() + nBlocks * sizeof(FrElement),
                                             &msmShiftRatio(), 256, static_cast<uint32_t>(nBlocks), nullptr);
     pilfflonk_gpu_memset_zero(zeroOffset, sizeof(uint64_t));
@@ -553,7 +572,9 @@ void GpuKey::snapshot() const {
     const DeviceScope device;
     gpu_plonk_cuda_device_sync();
     image.reset();
-    imageBytes = pool.bottom;
+    // Where the key's buffers are now: what a later allocation of the pool would move is not the image.
+    imageStart = pool.top;
+    imageBytes = imageEnd - imageStart;
     TimerStart(PILFFLONK_GPU_SNAPSHOT);
     // Not on huge pages: faulted in after a proof, they compact memory synchronously (THP's defrag),
     // which took 27-58 s for 4.3 GB. The staging's copy faults the 4 KB pages in on every thread.
@@ -562,7 +583,10 @@ void GpuKey::snapshot() const {
         throw std::bad_alloc();
     }
     image.reset(static_cast<uint8_t *>(bytes));
-    transfers->toHost(image.get(), pool.base, imageBytes);
+    transfers->toHost(image.get(), pool.base + imageStart, imageBytes);
+    if (imageBytes % sizeof(uint64_t) == 0) {
+        imageSum = transfers->sum(pool.base + imageStart, imageBytes, sumWord);
+    }
     TimerStopAndLog(PILFFLONK_GPU_SNAPSHOT);
     zklog.trace("pilfflonk: a copy of the key's " + std::to_string(imageBytes) + " bytes in its buffer");
 }
@@ -580,8 +604,13 @@ void GpuKey::restore() const {
     }
     leaseFree.wait(guard, [this] { return !leased; });
     const DeviceScope device;
+    // The checksum is of whole words.
+    if (imageBytes % sizeof(uint64_t) == 0 && transfers->sum(pool.base + imageStart, imageBytes, sumWord) == imageSum) {
+        zklog.trace("pilfflonk: the key's device memory holds its image");
+        return;
+    }
     TimerStart(PILFFLONK_GPU_RESTORE);
-    transfers->toDevice(pool.base, image.get(), imageBytes);
+    transfers->toDevice(pool.base + imageStart, image.get(), imageBytes, RESTORE_COPY_THREADS);
     gpu_plonk_cuda_device_sync();
     TimerStopAndLog(PILFFLONK_GPU_RESTORE);
 }
