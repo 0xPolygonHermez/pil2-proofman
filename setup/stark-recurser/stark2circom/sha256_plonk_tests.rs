@@ -3,7 +3,8 @@
 //! included. Its witness is computed here, compiled by circom (wasm, run by node), for lengths on
 //! both sides of the one-block/two-block boundary, and compared with the `sha2` crate.
 //!
-//! Requires `circom`, `node` and circomlib (`node_modules/circomlib`). When one is missing the test
+//! Requires `circom`, `node` and circomlib: `CIRCOMLIB_PATH` as the setup takes it, else
+//! `setup/pil2-stark/node_modules` (`npm install` there, as CI does). When one is missing the test
 //! prints why and passes, so `cargo test --workspace` still works without them.
 
 use std::fs;
@@ -22,7 +23,10 @@ fn have(cmd: &str) -> bool {
 }
 
 fn circomlib() -> PathBuf {
-    repo_root().join("node_modules/circomlib/circuits")
+    match std::env::var("CIRCOMLIB_PATH") {
+        Ok(path) if !path.is_empty() => PathBuf::from(path),
+        _ => repo_root().join("setup/pil2-stark/node_modules/circomlib/circuits"),
+    }
 }
 
 fn missing_prerequisite() -> Option<String> {
