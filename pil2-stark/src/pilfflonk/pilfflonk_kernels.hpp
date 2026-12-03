@@ -52,6 +52,9 @@ void pilfflonk_gpu_blind_q_boundaries(void *base, uint64_t slot, uint64_t qStrid
 void pilfflonk_gpu_count_coefficients(uint64_t *counts, const void *base, const uint64_t *offsets, uint64_t nPolys,
                                       uint64_t length);
 
+// *sum, on the device: a checksum of the n 64-bit words at `words` (imageSum), on `stream`.
+void pilfflonk_gpu_image_sum(uint64_t *sum, const void *words, uint64_t n, void *stream);
+
 // The current device's free and total memory, in bytes (cudaMemGetInfo), and its number of
 // multiprocessors.
 void pilfflonk_gpu_memory(uint64_t *freeBytes, uint64_t *totalBytes);
