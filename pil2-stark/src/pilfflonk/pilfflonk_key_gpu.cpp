@@ -20,6 +20,7 @@
 #include "pilfflonk_opening_gpu.hpp"
 #include "pilfflonk_proving_key.hpp"
 #include "pilfflonk_wrap_exec.hpp"
+#include "../bn128/src/msm/msm_window.hpp"
 #include "thread_utils.hpp"
 #include "timer.hpp"
 
@@ -378,8 +379,8 @@ uint64_t spparkMsmBytes(uint64_t n, uint32_t multiprocessors) {
     if (n == 0) {
         return 0;
     }
-    // msm_t(nullptr, n): the window, the buckets and their histogram.
-    const uint64_t rounded = (n + 31) & ~uint64_t(31);
+    // msm_t(nullptr, msm_window_points(n)): the window, the buckets and their histogram.
+    const uint64_t rounded = (msm_window_points(n) + 31) & ~uint64_t(31);
     uint64_t wbits = 10;
     if (rounded > 192) {
         wbits = std::max<uint64_t>(10, std::min<uint64_t>(log2Floor(rounded + rounded / 2) - 8, 18));
