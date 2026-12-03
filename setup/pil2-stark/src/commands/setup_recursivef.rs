@@ -25,7 +25,9 @@ pub const RECURSIVEF_BLOWUP: usize = 5;
 pub const RECURSIVEF_LANES: usize = 2;
 pub const RECURSIVEF_FOLDING: usize = 4;
 pub const RECURSIVEF_GRINDING: usize = 27;
-pub const RECURSIVEF_LAST_LEVELS: usize = 6;
+/// Published Merkle levels: the fewest wrap rows (measured over 0..6 with the final polynomial in
+/// coefficients and the PLONK SHA-256: 3 is 488,606, 4 489,630, 6 516,831).
+pub const RECURSIVEF_LAST_LEVELS: usize = 3;
 /// The FRI terminal, as log2 of its domain.
 pub const RECURSIVEF_TERMINAL: usize = 8;
 

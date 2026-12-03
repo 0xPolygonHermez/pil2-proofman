@@ -23,7 +23,7 @@ include "treeselector.circom";
 include "pow.circom";
 {% endif %}{% if not skip_main %}include "compconstant64.circom";
 include "bitify.circom";
-include "sha256/sha256.circom";
+include "sha256_plonk.circom";
 {% endif %}
 
 template GLConst(num) {
@@ -812,7 +812,7 @@ template Main() {
     // Calculate Publics Hash
     //////
 
-{% if n_publics > 0 %}    component publicsHasher = Sha256({{ sha256_bits }});
+{% if n_publics > 0 %}    component publicsHasher = Sha256Plonk({{ sha256_bits }});
     component n2bProverAddr = Num2Bits(160);
     component n2bPublics[{{ n_publics }}];
     component cmpPublics[{{ n_publics }}];
