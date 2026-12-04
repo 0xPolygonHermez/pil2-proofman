@@ -13,7 +13,10 @@ witness_library!(WitnessLib, Goldilocks);
 
 impl<F: PrimeField64> WitnessLibrary<F> for WitnessLib {
     fn register_witness(&mut self, wcm: &WitnessManager<F>) -> ProofmanResult<()> {
-        let seed = if cfg!(feature = "debug") { 0 } else { rng().random::<u64>() };
+        // Publics and proof values derive from it on every rank, so it must be the same on all.
+        let mut seed = if cfg!(feature = "debug") { 0 } else { rng().random::<u64>() }.to_le_bytes().to_vec();
+        wcm.get_pctx().mpi_ctx.broadcast(&mut seed);
+        let seed = u64::from_le_bytes(seed[..8].try_into().unwrap());
 
         let std = Std::new(wcm.get_pctx(), wcm.get_sctx(), false)?;
         let direct_update_prod_local = DirectUpdateProdLocal::new();

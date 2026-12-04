@@ -489,6 +489,20 @@ impl<F> Drop for ScratchGuard<'_, F> {
     }
 }
 
+/// Runs one step of an instance's witness computation, with a panic turned into the error its
+/// thread already handles.
+///
+/// A witness thread that unwinds skips everything after the step: its instance is left running,
+/// nothing cancels the proof, and whoever waits on that instance waits for good. That is the
+/// dispatcher, which no longer leaves its loop, and with it whoever joins the dispatcher.
+///
+/// The panic hook has already reported the panic itself: the error only says whose it was.
+fn catch_witness_panic(instance_id: usize, step: impl FnOnce() -> ProofmanResult<()>) -> ProofmanResult<()> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(step)).unwrap_or_else(|_| {
+        Err(ProofmanError::ProofmanError(format!("the witness of instance {instance_id} panicked")))
+    })
+}
+
 struct WitnessGuard {
     witness_tx: Sender<usize>,
     handler: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
@@ -1569,6 +1583,7 @@ where
             witness_done.clone(),
             options.minimal_memory,
             true,
+            false,
         )?;
         timer_stop_and_log_info!(CALCULATING_WITNESS);
 
@@ -1643,6 +1658,15 @@ where
         self._get_debug_info(debug_info)
     }
 
+    /// Returns a debugged instance's witness buffer to the pool, which can hold a single one (CPU).
+    fn release_instance_witness(&self, instance_id: usize) -> ProofmanResult<()> {
+        let (is_shared, buf) = self.pctx.free_instance(instance_id);
+        if is_shared {
+            self.memory_handler.release_buffer(buf)?;
+        }
+        Ok(())
+    }
+
     fn _get_debug_info(&self, debug_info: &DebugInfo) -> ProofmanResult<()> {
         let _computing = self.acquire_computing("_get_debug_info");
 
@@ -1703,21 +1727,19 @@ where
             )?;
             self.calculate_instance_witness(instance_id)?;
             self.wcm.debug(&[instance_id], debug_info)?;
+            self.release_instance_witness(instance_id)?;
         }
 
         let my_instances_tables = self.pctx.dctx_get_my_tables();
 
         self.export_prover_multiplicities(scattered, &my_instances_tables, false)?;
-        timer_start_info!(CALCULATING_TABLES);
+        // One table at a time: each holds the pool's only buffer until released (on every rank).
         for instance_id in my_instances_tables.iter() {
             self.wcm.calculate_witness(1, &[*instance_id], self.max_num_threads, self.memory_handler.as_ref())?;
-        }
-        timer_stop_and_log_info!(CALCULATING_TABLES);
 
-        for instance_id in my_instances_tables.iter() {
             let (skip, _) = skip_prover_instance(&self.pctx, *instance_id)?;
-
             if skip || !self.pctx.dctx_is_my_process_instance(*instance_id)? {
+                self.release_instance_witness(*instance_id)?;
                 continue;
             };
 
@@ -1737,6 +1759,7 @@ where
             )?;
             self.calculate_instance_witness(*instance_id)?;
             self.wcm.debug(&[*instance_id], debug_info)?;
+            self.release_instance_witness(*instance_id)?;
         }
 
         self.wcm.end(debug_info)?;
@@ -1791,6 +1814,29 @@ where
         self._verify_proof_constraints(debug_info)
     }
 
+    /// Each rank keeps its own publics and proof values, and nothing merges them: a witness that sets
+    /// them in one instance's `calculate_witness` leaves the other ranks without them.
+    fn check_publics_agree(&self) -> ProofmanResult<()> {
+        // A BLAKE3 digest: fixed-size traffic, and no crafted collision lets ranks disagree unnoticed.
+        let mut hasher = blake3::Hasher::new();
+        let publics = self.pctx.get_publics().iter().map(|v| v.as_canonical_u64()).collect::<Vec<_>>();
+        let proof_values = self.pctx.get_proof_values_by_stage(1);
+        hasher.update(&(publics.len() as u64).to_le_bytes());
+        for v in publics.into_iter().chain(proof_values.iter().map(|v| v.as_canonical_u64())) {
+            hasher.update(&v.to_le_bytes());
+        }
+        let digest = hasher.finalize();
+        let words: Vec<u64> = digest.as_bytes().chunks(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect();
+        if self.mpi_ctx.all_equal(&words) {
+            return Ok(());
+        }
+        Err(ProofmanError::ProofmanError(
+            "publics or stage-1 proof values differ between MPI ranks: set them on every rank (execute, \
+             register_witness or the planning), not in the calculate_witness of one instance"
+                .into(),
+        ))
+    }
+
     pub fn verify_proof_constraints_from_lib(&self, debug_info: &DebugInfo) -> ProofmanResult<()> {
         self._verify_proof_constraints(debug_info)
     }
@@ -1825,7 +1871,9 @@ where
         let minimal_memory = true;
 
         let my_instances = self.pctx.dctx_get_process_instances();
-        let airgroup_values_air_instances = Arc::new(Mutex::new(vec![Vec::new(); my_instances.len()]));
+        // Indexed by local index: instances skipped during the run keep their (empty) slot.
+        let airgroup_values_air_instances =
+            Arc::new(Mutex::new(vec![Vec::new(); self.pctx.dctx_n_process_instances()]));
         let valid_constraints = Arc::new(AtomicBool::new(true));
 
         let _contributions_guard = WorkerPoolGuard {
@@ -1907,6 +1955,7 @@ where
             witness_done.clone(),
             minimal_memory,
             false,
+            false,
         )?;
         timer_stop_and_log_debug!(CALCULATING_WITNESS);
 
@@ -1952,7 +2001,13 @@ where
 
         self.check_cancel(true)?;
 
-        self.wcm.end(debug_info)?;
+        // Every rank must reach the collective below, even one whose end failed.
+        let ended = self.wcm.end(debug_info);
+        if !self.mpi_ctx.all_finished_ok(ended.is_ok()) {
+            ended?;
+            return Err(ProofmanError::ProofmanError("another MPI rank failed to end the witness".into()));
+        }
+        self.check_publics_agree()?;
 
         let check_global_constraints = !debug_info.skip_prover_instances
             && debug_info.std_mode.debug_values.is_empty()
@@ -3575,6 +3630,7 @@ where
                 witness_done.clone(),
                 options.minimal_memory,
                 false,
+                false,
             )?;
             timer_stop_and_log_debug!(CALCULATING_WITNESS);
 
@@ -3654,6 +3710,7 @@ where
 
             // Per-airgroup contributions: gather all workers, then aggregate per airgroup.
             let n_airgroups_c = self.pctx.global_info.air_groups.len();
+            self.check_publics_agree()?;
             let flat: Vec<u64> = internal_contribution.iter().flatten().copied().collect();
             let all_internal_partial_contributions = self.mpi_ctx.distribute_roots(flat);
             let n_workers_gathered = all_internal_partial_contributions.len() / (n_airgroups_c * contributions_size);
@@ -4581,6 +4638,7 @@ where
             witness_done.clone(),
             true,
             false,
+            true,
         )?;
         timer_stop_and_log_debug!(CALCULATING_WITNESS);
         self.witness_tx.send(usize::MAX).ok();
@@ -5407,7 +5465,7 @@ where
 
         let my_instances = self.pctx.dctx_get_process_instances();
 
-        let mut airgroup_values_air_instances = vec![Vec::new(); my_instances.len()];
+        let mut airgroup_values_air_instances = vec![Vec::new(); self.pctx.dctx_n_process_instances()];
         for instance_id in my_instances.iter() {
             let proof = {
                 let mut lock = self.proofs[*instance_id].write().unwrap();
@@ -5912,12 +5970,9 @@ where
                     if stage_first {
                         pctx_clone.dispatch_deferred[instance_id].store(true, Ordering::SeqCst);
                     }
-                    let computed = match wcm.calculate_witness(
-                        1,
-                        &[instance_id],
-                        n_threads_witness,
-                        memory_handler_clone.as_ref(),
-                    ) {
+                    let computed = match catch_witness_panic(instance_id, || {
+                        wcm.calculate_witness(1, &[instance_id], n_threads_witness, memory_handler_clone.as_ref())
+                    }) {
                         Ok(()) => true,
                         Err(e) => {
                             cancellation_info_clone.write_recover().cancel(Some(e));
@@ -5998,7 +6053,11 @@ where
         witness_done: Arc<Counter>,
         minimal_memory: bool,
         stats: bool,
+        release_tokens_after_collect: bool,
     ) -> ProofmanResult<()> {
+        // Once the tokens go back after the collect they no longer pace the spawning: one slot per
+        // trace buffer does, since a witness past its collect holds its inputs until it gets one.
+        let in_flight = release_tokens_after_collect.then(|| Arc::new(ThreadBudget::new(memory_handler.n_buffers())));
         let witness_minimal_memory_handles: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>> =
             Arc::new(Mutex::new(Vec::new()));
         let _join_guard = JoinAllGuard::new(witness_minimal_memory_handles.clone());
@@ -6049,6 +6108,7 @@ where
                     false => self.max_num_threads,
                 };
 
+                let slot = in_flight.as_ref().map(|slots| slots.acquire(1, &self.cancellation_info));
                 let mut tokens = self.thread_budget.acquire(threads_to_use_collect, &self.cancellation_info);
 
                 if self.cancellation_info.read_recover().token.is_cancelled() {
@@ -6068,14 +6128,17 @@ where
                 let witness_done_clone = witness_done.clone();
                 let cancellation_info_clone = self.cancellation_info.clone();
                 let handle = std::thread::spawn(move || {
+                    let _slot = slot; // back when this witness is done, whichever way it ends
                     timer_start_debug!(GENERATING_WC, "GENERATING_WC_{} [{}:{}]", instance_id, airgroup_id, air_id);
                     timer_start_debug!(PREPARING_WC, "PREPARING_WC_{} [{}:{}]", instance_id, airgroup_id, air_id);
-                    if let Err(e) = wcm_clone.pre_calculate_witness(
-                        1,
-                        &[instance_id],
-                        threads_to_use_collect,
-                        memory_handler_clone.as_ref(),
-                    ) {
+                    if let Err(e) = catch_witness_panic(instance_id, || {
+                        wcm_clone.pre_calculate_witness(
+                            1,
+                            &[instance_id],
+                            threads_to_use_collect,
+                            memory_handler_clone.as_ref(),
+                        )
+                    }) {
                         cancellation_info_clone.write_recover().cancel(Some(e));
                         return;
                     }
@@ -6090,15 +6153,19 @@ where
                         airgroup_id,
                         air_id
                     );
-                    tokens.release(threads_to_return);
+                    // A collect needs no trace buffer: the wait for one must not hold the threads
+                    // the collects behind it need.
+                    tokens.release(if release_tokens_after_collect { usize::MAX } else { threads_to_return });
 
                     timer_start_debug!(COMPUTING_WC, "COMPUTING_WC_{} [{}:{}]", instance_id, airgroup_id, air_id);
-                    if let Err(e) = wcm_clone.calculate_witness(
-                        1,
-                        &[instance_id],
-                        threads_to_use_witness,
-                        memory_handler_clone.as_ref(),
-                    ) {
+                    if let Err(e) = catch_witness_panic(instance_id, || {
+                        wcm_clone.calculate_witness(
+                            1,
+                            &[instance_id],
+                            threads_to_use_witness,
+                            memory_handler_clone.as_ref(),
+                        )
+                    }) {
                         cancellation_info_clone.write_recover().cancel(Some(e));
                         return;
                     }
@@ -7035,6 +7102,23 @@ fn agree_on_reset(local: ProofmanResult<()>, all_ok: bool) -> ProofmanResult<()>
         Err(e) => Err(e),
         Ok(()) if all_ok => Ok(()),
         Ok(()) => Err(ProofmanError::MpiCancellation("a peer rank failed to reset before the job".into())),
+    }
+}
+
+#[cfg(test)]
+mod witness_panic_tests {
+    use super::*;
+
+    #[test]
+    fn a_step_that_panics_becomes_an_error_naming_the_instance() {
+        assert!(catch_witness_panic(7, || Ok(())).is_ok());
+        let failed = catch_witness_panic(7, || Err(ProofmanError::InvalidProof("bad".into())));
+        assert!(matches!(failed, Err(ProofmanError::InvalidProof(message)) if message == "bad"));
+        let panicked = catch_witness_panic(7, || panic!("out of rows"));
+        assert!(matches!(
+            panicked,
+            Err(ProofmanError::ProofmanError(message)) if message == "the witness of instance 7 panicked"
+        ));
     }
 }
 

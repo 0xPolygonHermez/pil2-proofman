@@ -1019,6 +1019,12 @@ impl<F: PrimeField64> ProofCtx<F> {
             .collect()
     }
 
+    /// Size of a per-instance buffer indexed by `dctx_get_instance_local_idx`: every instance this
+    /// process was assigned, skipped ones included, since skips happen during the run.
+    pub fn dctx_n_process_instances(&self) -> usize {
+        self.dctx.read().unwrap().process_instances.len()
+    }
+
     pub fn dctx_skip_process_instance(&self, instance_id: usize) {
         let mut dctx = self.dctx.write().unwrap();
         dctx.skip_instance(instance_id);
