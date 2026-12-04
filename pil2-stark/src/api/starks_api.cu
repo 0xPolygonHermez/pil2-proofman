@@ -1,3 +1,4 @@
+#include <optional>
 #include "bn128.cuh"
 #include "cuda_graph_cache.cuh"
 #include "zkglobals.hpp"
@@ -80,6 +81,11 @@ template <class Fn>
 static void withGpuHashFamily(uint32_t arity, Fn &&fn)
 {
     if (get_hash_family() == HashFamily::Blake3) { fn((Blake3GoldilocksGPU *)nullptr); return; }
+    if (get_hash_family() != HashFamily::Poseidon1 && get_hash_family() != HashFamily::Poseidon2) {
+        zklog.error(std::string("withGpuHashFamily: no GPU Merkle tree for ") + toString(get_hash_family()));
+        exitProcess();
+        exit(-1);
+    }
     const bool p1 = get_hash_family() == HashFamily::Poseidon1;
     switch (arity) {
     case 2: p1 ? fn((PoseidonGoldilocksGPU<8> *)nullptr) : fn((Poseidon2GoldilocksGPU<8> *)nullptr); return;
@@ -132,12 +138,11 @@ void leafSiblingsNoLeavesGPU(uint32_t arity, const uint64_t *d_trace, uint64_t n
 void runGrindingGPU(uint64_t *d_nonce, uint64_t *d_nonceBlock, const uint64_t *d_in,
                     uint32_t n_bits, cudaStream_t stream)
 {
-    if (get_hash_family() == HashFamily::Blake3) {
-        Blake3GoldilocksGPU::grinding(d_nonce, d_nonceBlock, d_in, n_bits, stream);
-    } else if (get_hash_family() == HashFamily::Poseidon1) {
-        PoseidonGoldilocksGPU<8>::grinding(d_nonce, d_nonceBlock, d_in, n_bits, stream);
-    } else {
-        Poseidon2GoldilocksGPUGrinding::grinding(d_nonce, d_nonceBlock, d_in, n_bits, stream);
+    switch (get_hash_family()) {
+        case HashFamily::Blake3:    Blake3GoldilocksGPU::grinding(d_nonce, d_nonceBlock, d_in, n_bits, stream); break;
+        case HashFamily::Poseidon1: PoseidonGoldilocksGPU<8>::grinding(d_nonce, d_nonceBlock, d_in, n_bits, stream); break;
+        case HashFamily::Poseidon2: Poseidon2GoldilocksGPUGrinding::grinding(d_nonce, d_nonceBlock, d_in, n_bits, stream); break;
+        default: zklog.error(std::string("runGrindingGPU: no grinding for ") + toString(get_hash_family())); exitProcess();
     }
 }
 
@@ -3231,12 +3236,14 @@ uint64_t get_stream_commit_gpus_gpu(void *d_buffers_) {
 
 static_assert(STREAM_COMMIT_HOST_WIDTH_WORDS >= SC_MAX_COLS, "a slot's pinned widths must hold its widest air");
 
-// The slot kernels for the active hash family.
-static StreamCommitHash streamCommitHashFor(HashFamily f) {
+// The slot kernels of the active hash family; none for a hash the slot pipeline does not implement,
+// whose airs then commit off the slot path.
+static std::optional<StreamCommitHash> streamCommitHashFor(HashFamily f) {
     switch (f) {
         case HashFamily::Blake3:    return StreamCommitHash::Blake3;
         case HashFamily::Poseidon2: return StreamCommitHash::Poseidon2;
-        default:                    return StreamCommitHash::Poseidon1;
+        case HashFamily::Poseidon1: return StreamCommitHash::Poseidon1;
+        default:                    return std::nullopt;
     }
 }
 
@@ -3246,8 +3253,10 @@ static StreamCommitHash streamCommitHashFor(HashFamily f) {
 static uint64_t slotCommitBaseBytes(uint64_t nBits, uint64_t nBitsExt, uint64_t nCols, uint64_t wordsPerRow,
                                     uint64_t inputBytes) {
     if (nCols == 0 || nCols > SC_MAX_COLS || nBitsExt <= nBits || wordsPerRow == 0) return 0;
+    const auto scHash = streamCommitHashFor(get_hash_family());
+    if (!scHash) return 0;
     StreamCommitDims dims{nBits, nBitsExt, nCols, wordsPerRow};
-    const uint64_t commitElems = streamCommitSlotElems(dims, streamCommitHashFor(get_hash_family()));
+    const uint64_t commitElems = streamCommitSlotElems(dims, *scHash);
     // Must match the commit's check: SC_MAX_COLS + packedWords + inputWords <= slotElems.
     const uint64_t inputElems = SC_MAX_COLS + (1ull << nBits) * wordsPerRow +
                                 inputBytes / sizeof(gl64_t) + (inputBytes % sizeof(gl64_t) != 0);
@@ -3653,9 +3662,8 @@ int64_t commit_witness_streaming_gpu(void *d_buffers_, uint64_t slotIdx,
     const int gpu = (int)d_buffers->my_gpu_ids[gl];
     // The slot pipeline has kernels for Poseidon1 and Poseidon2 W=16 (arity 4) and blake3
     // (arity 2) -- the caller checks the arity, this checks the family.
-    const HashFamily scFamily = get_hash_family();
-    if (scFamily != HashFamily::Poseidon1 && scFamily != HashFamily::Poseidon2 &&
-        scFamily != HashFamily::Blake3) return -15;
+    const auto scHashOpt = streamCommitHashFor(get_hash_family());
+    if (!scHashOpt) return -15;
 
     StreamCommitDims dims{nBits, nBitsExt, nCols, wordsPerRow};
 
@@ -3692,7 +3700,7 @@ int64_t commit_witness_streaming_gpu(void *d_buffers_, uint64_t slotIdx,
         dims.lanes = aii->lanes;
     }
 
-    const StreamCommitHash scHash = streamCommitHashFor(scFamily);
+    const StreamCommitHash scHash = *scHashOpt;
     // A GPU-witness air has no host trace: `packed` holds its kernel's INPUTS. The kernel writes
     // the packed rows straight into the slot; otherwise the commit would hash the inputs.
     GpuWitnessAirReg gwRegCopy;
@@ -4109,7 +4117,7 @@ static void streamCommitWarmupOn(DeviceCommitBuffers *d_buffers, uint32_t gl, st
     const int gpu = (int)d_buffers->my_gpu_ids[gl];
     CHECKCUDAERR(cudaSetDevice(gpu));
     NTTGoldilocksGPU::warmTables();
-    streamCommitWarmConstants(streamCommitHashFor(get_hash_family()));
+    if (const auto scHash = streamCommitHashFor(get_hash_family())) streamCommitWarmConstants(*scHash);
     for (uint64_t j = 0; j < d_buffers->streamCommitSlots; j++)
         mul_warm_stream_event(gpu, d_buffers->streamCommitStreams[gl * d_buffers->streamCommitSlots + j]);
 

@@ -54,13 +54,15 @@ impl VerifyStark {
         // family the prover used travels with the proof; a wrong one here only costs a failed
         // verification, never a false accept, because it changes the transcript and the roots.
         let hash: HashFamily = proof.hash.parse().map_err(|e| format!("the proof's {e}"))?;
-        proofman_starks_lib_c::set_hash_family_c(hash.commitment_hash().ffi_id());
 
         // The C++ verifier reads the flat proof.
         let stark_info: Option<StarkInfo> = match proof.compressed {
             true => Some(StarkInfo::try_from_json(&std::fs::read_to_string(base.clone() + ".starkinfo.json")?)?),
             false => None,
         };
+        // A compressed key may commit with a hash other than its chain's.
+        let commitment_hash = stark_info.as_ref().map_or(hash.commitment_hash(), |si| si.commitment_hash(hash));
+        proofman_starks_lib_c::set_hash_family_c(commitment_hash.ffi_id());
         let expanded;
         let body: &[u64] = match &stark_info {
             Some(stark_info) if stark_info.multiproof => {
