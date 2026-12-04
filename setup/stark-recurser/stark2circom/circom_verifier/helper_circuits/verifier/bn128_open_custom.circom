@@ -17,6 +17,7 @@ include "stark_verifier_bn128.circom";
     sends no levels in clear, the one include of its generated verifier: see bn128_open_blake3.circom.
 */
 
+function bn_hashCommits() { return 0; }
 function bn_rootW() { return 1; }
 function bn_sibW(arity) { return arity; }
 

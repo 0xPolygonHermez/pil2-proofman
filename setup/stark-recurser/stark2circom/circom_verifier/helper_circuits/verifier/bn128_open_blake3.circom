@@ -18,6 +18,8 @@ include "stark_verifier_bn128.circom";
     bn128_open_custom.circom) export the same templates.
 */
 
+// The GL prover absorbs publics, evals and finalPol hashed (StarkVerifierGL's convention).
+function bn_hashCommits() { return 1; }
 function bn_rootW() { return 4; }
 function bn_sibW(arity) { return siblingWords(arity); }
 

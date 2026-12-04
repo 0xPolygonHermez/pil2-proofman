@@ -569,7 +569,7 @@ template StarkVerifierBN128(k) {
     signal {maxNum} finalPolGL[FS][3] <== GLVals3(FS)(finalPol);
 
     // The GL verifier's transcript over this key's engine; its challenges reduced Goldilocks values.
-    component transcript = StarkVerifierTranscript(nStages, nPublics, 0, 0, nEvals, nChallenges, nSteps, STEPS, 0, 0, 0, [0], 0, 0, nQueries, key_powBits(k), key_CHALLENGES_PER_STAGE(k), [0], [0]);
+    component transcript = StarkVerifierTranscript(nStages, nPublics, 0, 0, nEvals, nChallenges, nSteps, STEPS, 0, 0, 0, [0], bn_hashCommits(), 0, nQueries, key_powBits(k), key_CHALLENGES_PER_STAGE(k), [0], [0]);
     transcript.globalChallenge <== [0, 0, 0];
     if (nPublics > 0) { transcript.publics <== publicsGL; } else { transcript.publics <== [0]; }
     transcript.rootC <== rootC;

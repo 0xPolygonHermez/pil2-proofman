@@ -15,6 +15,8 @@ include "stark_verifier_bn128.circom";
     the one include of its generated verifier: see bn128_open_blake3.circom.
 */
 
+// The BN128 prover absorbs publics, evals and finalPol as they are.
+function bn_hashCommits() { return 0; }
 function bn_rootW() { return 1; }
 function bn_sibW(arity) { return arity; }
 
