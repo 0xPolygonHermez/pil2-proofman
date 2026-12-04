@@ -9,6 +9,8 @@ use anyhow::{Context, Result};
 use pil2_pilout::pilout as pb;
 
 use crate::commands::common::{parse_root_strings, witness_tracker_from_env};
+/// Path helpers for setups outside this workspace (ZisK's recurser): they resolve against this crate.
+pub use crate::commands::common::{resolve_circom_exec, resolve_path_env};
 use crate::commands::setup::SetupOptions;
 use crate::output::witness_gen::WitnessTracker;
 use crate::proving_key::pipeline::{ReusedSetup, Tools};
