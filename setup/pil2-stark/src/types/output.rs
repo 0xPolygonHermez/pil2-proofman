@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use crate::types::stark_struct::LowDegreeTest;
+use proofman_common::hash_family::CommitmentHash;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -12,6 +13,8 @@ pub struct StarkStructOutput {
     pub last_level_verification: usize,
     pub n_bits_ext: usize,
     pub verification_hash_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commitment_hash: Option<CommitmentHash>,
     #[serde(flatten)]
     pub low_degree_test: LowDegreeTest,
 }

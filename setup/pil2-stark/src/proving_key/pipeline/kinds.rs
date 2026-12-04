@@ -197,8 +197,9 @@ pub fn compressed_final_settings(
     };
     let ss = generate_stark_struct(&settings, n_bits, family);
     let (mta, ta) = (ss.merkle_tree_arity, ss.transcript_arity);
-    if !hf::has_multiproof_codec(family, mta as u64, ta as u64) {
-        bail!("no {family} multiproof codec at tree arity {mta}, transcript arity {ta}");
+    let hash = ss.commitment_hash.unwrap_or_else(|| family.commitment_hash());
+    if !hf::has_multiproof_codec(hash, mta as u64, ta as u64) {
+        bail!("no {hash} multiproof codec at tree arity {mta}, transcript arity {ta}");
     }
     Ok(ss)
 }

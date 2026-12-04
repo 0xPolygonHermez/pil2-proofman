@@ -32,6 +32,14 @@ inline HashFamily hashFamilyFromU8(uint8_t v) {
     }
 }
 
+// A starkinfo's `starkStruct.commitmentHash`, spelled as Rust's `CommitmentHash::as_str`.
+inline HashFamily hashFamilyFromString(const std::string &s) {
+    if (s == "Poseidon1") return HashFamily::Poseidon1;
+    if (s == "Poseidon2") return HashFamily::Poseidon2;
+    if (s == "blake3")    return HashFamily::Blake3;
+    throw std::runtime_error("unknown commitment hash: " + s);
+}
+
 // Process-global Poseidon family.
 //
 // `inline` only deduplicates within one linked image — each main binary or

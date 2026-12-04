@@ -228,6 +228,7 @@ impl StarkInfo {
             transcript_arity: cs.transcript_arity as usize,
             merkle_tree_custom: cs.merkle_tree_custom,
             verification_hash_type: cs.verification_hash_type.clone(),
+            commitment_hash: cs.commitment_hash,
             low_degree_test,
         };
         let ev_map = (common.ev_map.iter().enumerate())

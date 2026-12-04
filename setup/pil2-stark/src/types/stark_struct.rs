@@ -1,6 +1,6 @@
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
-use proofman_common::hash_family::{self, HashFamily};
+use proofman_common::hash_family::{self, CommitmentHash, HashFamily};
 
 /// Configuration settings provided by the user to generate a StarkStruct.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -35,6 +35,9 @@ pub struct StarkSettings {
     pub folding_factors: Option<Vec<usize>>,
     #[serde(default)]
     pub has_compressor: Option<bool>,
+    /// The hash this key commits with, in place of its chain family's. GL keys only.
+    #[serde(default)]
+    pub commitment_hash: Option<CommitmentHash>,
 }
 
 /// The low-degree test used to check the batched DEEP polynomial `f₀`.
@@ -121,6 +124,9 @@ impl StarkStructsConfig {
         if s.has_compressor.is_some() {
             fixed.push("hasCompressor");
         }
+        if s.commitment_hash.is_some() {
+            fixed.push("commitmentHash");
+        }
         if !fixed.is_empty() {
             anyhow::bail!(
                 "starkstructs \"{RECURSION_KEY}\" sets {}: the recursion tree only takes the low-degree-test knobs \
@@ -178,6 +184,9 @@ pub struct StarkStruct {
     pub transcript_arity: usize,
     pub merkle_tree_custom: bool,
     pub verification_hash_type: String,
+    /// What the key's trees, transcript and grinding hash with; `None` on BN128 keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commitment_hash: Option<CommitmentHash>,
     pub last_level_verification: usize,
     #[serde(flatten)]
     pub low_degree_test: LowDegreeTest,
@@ -551,6 +560,11 @@ pub fn generate_stark_struct(settings: &StarkSettings, n_bits: usize, hash: Hash
     let final_degree =
         settings.final_degree.unwrap_or_else(|| if is_stir { hash_family::fri_terminal_degree(hash) } else { 5 });
 
+    let commit = settings.commitment_hash.unwrap_or_else(|| hash.commitment_hash());
+    assert!(
+        settings.commitment_hash.is_none() || verification_hash_type == "GL",
+        "commitmentHash names a Goldilocks hash; a {verification_hash_type} key commits with its own"
+    );
     let (merkle_tree_arity, transcript_arity, merkle_tree_custom, last_level_verification, pow_bits) =
         if verification_hash_type == "BN128" {
             let mta = settings.merkle_tree_arity.unwrap_or(16);
@@ -560,8 +574,8 @@ pub fn generate_stark_struct(settings: &StarkSettings, n_bits: usize, hash: Hash
             // The circomlib sponge (plonk/fflonk) is PoseidonEx(16, 17) whatever the tree arity.
             (mta, if mtc { mta } else { 16 }, mtc, llv, pb)
         } else {
-            let family_arity = hash_family::merkle_tree_arity(hash) as usize;
-            let mta = if hash_family::has_forced_tree_geometry(hash) {
+            let family_arity = hash_family::merkle_tree_arity(commit) as usize;
+            let mta = if hash_family::has_forced_tree_geometry(commit) {
                 if let Some(requested) = settings.merkle_tree_arity {
                     if requested != family_arity {
                         panic!("{hash} kernels only support merkle tree arity {family_arity}, settings request {requested}");
@@ -579,7 +593,7 @@ pub fn generate_stark_struct(settings: &StarkSettings, n_bits: usize, hash: Hash
             let llv = settings
                 .last_level_verification
                 .unwrap_or_else(|| default_last_level_verification(mta, n_bits + initial_blowup_factor));
-            (mta, hash_family::transcript_arity(hash) as usize, true, llv, pb)
+            (mta, hash_family::transcript_arity(commit) as usize, true, llv, pb)
         };
 
     let n_bits_ext = n_bits + initial_blowup_factor;
@@ -602,7 +616,7 @@ pub fn generate_stark_struct(settings: &StarkSettings, n_bits: usize, hash: Hash
                     steps.push(last - k);
                 }
                 LowDegreeTest::Fri(fri_schedule_from_domain_sizes(steps, initial_blowup_factor, pow_bits))
-            } else if hash_family::uses_optimal_fri_schedule(hash) {
+            } else if hash_family::uses_optimal_fri_schedule(commit) {
                 // The solved schedule walks committed DOMAIN sizes down to a terminal domain; the
                 // final polynomial's degree bound is that terminal minus the (constant) log rate.
                 let steps = optimal_fri_steps(
@@ -657,6 +671,7 @@ pub fn generate_stark_struct(settings: &StarkSettings, n_bits: usize, hash: Hash
         merkle_tree_arity,
         transcript_arity,
         merkle_tree_custom,
+        commitment_hash: (verification_hash_type == "GL").then_some(commit),
         verification_hash_type,
         last_level_verification,
         low_degree_test,
@@ -675,6 +690,22 @@ pub fn generate_basic_stark_struct(settings: &StarkSettings, n_bits: usize, hash
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A key commits with its family's hash unless its settings name another, which then decides
+    /// its geometry; BN128 keys name none.
+    #[test]
+    fn the_commitment_hash_follows_the_settings_then_the_family() {
+        let ss = generate_stark_struct(&StarkSettings::default(), 20, HashFamily::Blake3);
+        assert_eq!((ss.commitment_hash, ss.merkle_tree_arity), (Some(CommitmentHash::Blake3), 2));
+
+        let settings = StarkSettings { commitment_hash: Some(CommitmentHash::Poseidon2), ..Default::default() };
+        let ss = generate_stark_struct(&settings, 20, HashFamily::Blake3);
+        let arity = hash_family::merkle_tree_arity(CommitmentHash::Poseidon2) as usize;
+        assert_eq!((ss.commitment_hash, ss.merkle_tree_arity), (Some(CommitmentHash::Poseidon2), arity));
+
+        let bn128 = StarkSettings { verification_hash_type: Some("BN128".into()), ..Default::default() };
+        assert_eq!(generate_stark_struct(&bn128, 20, HashFamily::Blake3).commitment_hash, None);
+    }
 
     /// The default is a fixed bottom-level *size*, so every arity carries the same 16 nodes
     /// (64 field elements) and walks its paths to the same place. Levels differ; bytes do not.

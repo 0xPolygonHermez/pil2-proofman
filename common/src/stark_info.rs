@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use serde::Deserialize;
 
+use crate::hash_family::{CommitmentHash, HashFamily};
+
 pub use proofman_verifier::{LowDegreeLayout, ProofLayout, StirParams};
 
 #[derive(Default, Deserialize, Debug, Clone)]
@@ -20,6 +22,9 @@ pub struct StarkStruct {
     pub n_bits_ext: u64,
     #[serde(rename = "verificationHashType")]
     pub verification_hash_type: String,
+    /// The hash the key commits with; absent on BN128 keys and on keys older than the field.
+    #[serde(default, rename = "commitmentHash")]
+    pub commitment_hash: Option<CommitmentHash>,
     #[serde(rename = "merkleTreeArity")]
     pub merkle_tree_arity: u64,
     #[serde(rename = "transcriptArity")]
@@ -345,6 +350,11 @@ impl StarkInfo {
 
     pub fn try_from_json(stark_info_json: &str) -> Result<Self, StarkInfoError> {
         Self::try_from_value(&serde_json::from_str(stark_info_json)?)
+    }
+
+    /// The hash this key commits with: the one it names, else its chain's `family`.
+    pub fn commitment_hash(&self, family: HashFamily) -> CommitmentHash {
+        self.stark_struct.commitment_hash.unwrap_or_else(|| family.commitment_hash())
     }
 
     /// The flat proof's geometry, shared by the prover, the CLI and the generated verifiers.

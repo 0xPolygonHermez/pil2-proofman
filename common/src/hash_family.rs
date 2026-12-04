@@ -25,8 +25,10 @@ pub enum GateRole {
     RangeCheck,
 }
 
-/// Typed STARK hash family, all over Goldilocks. Parsing is case-sensitive (`Poseidon1`/`Poseidon2`/`blake3`);
-/// serde reads and writes the same name.
+/// The hash family of a recursion chain, all over Goldilocks: the hash its circuits verify, which decides
+/// the recursion setup (lanes, gates, aggregation). Each STARK of the chain commits with a
+/// [`CommitmentHash`], its own family's unless its key names another. Parsing is case-sensitive
+/// (`Poseidon1`/`Poseidon2`/`blake3`); serde reads and writes the same name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "&'static str")]
 pub enum HashFamily {
@@ -45,12 +47,12 @@ impl HashFamily {
         self == Blake3
     }
 
-    /// The id `set_hash_family_c` takes (C++ `HashFamily` in hash_family.hpp).
-    pub const fn ffi_id(self) -> u8 {
+    /// The hash the chain's STARKs commit with by default.
+    pub const fn commitment_hash(self) -> CommitmentHash {
         match self {
-            Poseidon1 => 1,
-            Poseidon2 => 2,
-            Blake3 => 3,
+            Poseidon1 => CommitmentHash::Poseidon1,
+            Poseidon2 => CommitmentHash::Poseidon2,
+            Blake3 => CommitmentHash::Blake3,
         }
     }
 
@@ -92,11 +94,73 @@ impl From<HashFamily> for &'static str {
     }
 }
 
-/// Merkle-tree arity of `family`'s commitment trees over Goldilocks digests
-pub fn merkle_tree_arity(family: HashFamily) -> u64 {
-    match family {
-        Poseidon1 | Poseidon2 => GOLDILOCKS_POSEIDON_MERKLE_TREE_ARITY,
-        Blake3 => 2,
+/// The hash a STARK commits with: its Merkle trees, its Fiat-Shamir transcript and its grinding. The
+/// prover and the verifiers read it; the recursion setup reads the chain's [`HashFamily`] instead.
+/// A starkinfo names it as `starkStruct.commitmentHash` (GL keys only; absent on older keys, where it
+/// is the chain's family). Same names as [`HashFamily`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "&'static str")]
+pub enum CommitmentHash {
+    Poseidon1,
+    Poseidon2,
+    Blake3,
+}
+
+impl CommitmentHash {
+    pub const ALL: [CommitmentHash; 3] = [CommitmentHash::Poseidon1, CommitmentHash::Poseidon2, CommitmentHash::Blake3];
+
+    /// The id `set_hash_family_c` takes (C++ `HashFamily` in hash_family.hpp, the process's commitment hash).
+    pub const fn ffi_id(self) -> u8 {
+        match self {
+            CommitmentHash::Poseidon1 => 1,
+            CommitmentHash::Poseidon2 => 2,
+            CommitmentHash::Blake3 => 3,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            CommitmentHash::Poseidon1 => "Poseidon1",
+            CommitmentHash::Poseidon2 => "Poseidon2",
+            CommitmentHash::Blake3 => "blake3",
+        }
+    }
+}
+
+impl std::fmt::Display for CommitmentHash {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for CommitmentHash {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        Self::ALL.into_iter().find(|h| h.as_str() == s).ok_or_else(|| {
+            let valid: Vec<_> = Self::ALL.iter().map(|h| h.as_str()).collect();
+            format!("unknown commitment hash '{s}'; valid (case-sensitive): {}", valid.join(", "))
+        })
+    }
+}
+
+impl TryFrom<String> for CommitmentHash {
+    type Error = String;
+    fn try_from(s: String) -> Result<Self, String> {
+        s.parse()
+    }
+}
+
+impl From<CommitmentHash> for &'static str {
+    fn from(h: CommitmentHash) -> Self {
+        h.as_str()
+    }
+}
+
+/// Merkle-tree arity of `hash`'s commitment trees over Goldilocks digests
+pub fn merkle_tree_arity(hash: CommitmentHash) -> u64 {
+    match hash {
+        CommitmentHash::Poseidon1 | CommitmentHash::Poseidon2 => GOLDILOCKS_POSEIDON_MERKLE_TREE_ARITY,
+        CommitmentHash::Blake3 => 2,
     }
 }
 
@@ -121,8 +185,8 @@ pub fn recursive_bits_threshold(family: HashFamily) -> usize {
 /// twice as long makes it cheaper to fold hard and keep fewer layers, and no uniform folding factor
 /// expresses that. At arity 4 a fold of 3 and a fold of 4 tie, so poseidon gains nothing and keeps
 /// its fixed-rate schedule. See `stark_struct::optimal_fri_steps`.
-pub fn uses_optimal_fri_schedule(family: HashFamily) -> bool {
-    merkle_tree_arity(family) == 2
+pub fn uses_optimal_fri_schedule(hash: CommitmentHash) -> bool {
+    merkle_tree_arity(hash) == 2
 }
 
 /// Field elements one compression of `family` absorbs: a BLAKE3 block is 64 bytes, so 8 Goldilocks
@@ -250,10 +314,11 @@ pub fn compressed_final_grinding_bits(family: HashFamily) -> usize {
     }
 }
 
-/// Whether proofman has a multiproof codec for `family` at this tree and transcript arity
+/// Whether proofman has a multiproof codec for `hash` at this tree and transcript arity
 /// (`proofman::compressed_proof`, which dispatches on exactly this).
-pub fn has_multiproof_codec(family: HashFamily, merkle_arity: u64, transcript_arity: u64) -> bool {
-    matches!((family, merkle_arity, transcript_arity), (Blake3, 2, _) | (Poseidon1 | Poseidon2, 2, 4))
+pub fn has_multiproof_codec(hash: CommitmentHash, merkle_arity: u64, transcript_arity: u64) -> bool {
+    use CommitmentHash as C;
+    matches!((hash, merkle_arity, transcript_arity), (C::Blake3, 2, _) | (C::Poseidon1 | C::Poseidon2, 2, 4))
 }
 
 /// The FRI terminal domain of the `vadcop_final_compressed` proof where no folds are pinned.
@@ -357,8 +422,8 @@ pub fn has_bn128_recursivef(family: HashFamily) -> bool {
 
 /// Fiat-Shamir transcript arity: the transcript squeezes through the same
 /// sponge/compression as the trees, so it shares the Merkle arity.
-pub fn transcript_arity(family: HashFamily) -> u64 {
-    merkle_tree_arity(family)
+pub fn transcript_arity(hash: CommitmentHash) -> u64 {
+    merkle_tree_arity(hash)
 }
 
 /// Elements in one digest, i.e. the sponge capacity (`nFieldElements` in the C++ trees).
@@ -391,9 +456,9 @@ pub fn transcript_out_size(arity: u64) -> u64 {
     DIGEST_SIZE * arity
 }
 
-/// True when the family's kernels support exactly one tree geometry
-pub fn has_forced_tree_geometry(family: HashFamily) -> bool {
-    family == Blake3
+/// True when the hash's kernels support exactly one tree geometry
+pub fn has_forced_tree_geometry(hash: CommitmentHash) -> bool {
+    hash == CommitmentHash::Blake3
 }
 
 // (gate template name, role, owning family). `None` for family-agnostic gates.
@@ -431,8 +496,9 @@ pub fn lookup_gate(name: &str) -> Option<(GateRole, Option<HashFamily>)> {
     GATES.iter().find(|(n, _, _)| *n == name).map(|(_, r, f)| (*r, *f))
 }
 
-pub fn rust_hash_type(family: HashFamily, arity: u64) -> &'static str {
-    match (family, arity * 4) {
+pub fn rust_hash_type(hash: CommitmentHash, arity: u64) -> &'static str {
+    use CommitmentHash::{Blake3, Poseidon1, Poseidon2};
+    match (hash, arity * 4) {
         (Poseidon1, 8) => "Poseidon1_8",
         (Poseidon1, 12) => "Poseidon1_12",
         (Poseidon1, 16) => "Poseidon1_16",
@@ -455,26 +521,28 @@ pub fn rust_hash_type(family: HashFamily, arity: u64) -> &'static str {
 /// BLAKE3's absorbs eight words per compression with the state in the chaining value. Naming the
 /// hash and wrapping it in a sponge produced different challenges from the prover's -- every
 /// challenge, from the first squeeze -- which is why this returns the construction instead.
-pub fn rust_transcript_type(family: HashFamily, arity: u64) -> String {
-    match family {
-        Blake3 => "Blake3Transcript<Goldilocks>".to_string(),
-        Poseidon1 | Poseidon2 => format!("Transcript<Goldilocks, {}>", rust_hash_type(family, arity)),
+pub fn rust_transcript_type(hash: CommitmentHash, arity: u64) -> String {
+    match hash {
+        CommitmentHash::Blake3 => "Blake3Transcript<Goldilocks>".to_string(),
+        CommitmentHash::Poseidon1 | CommitmentHash::Poseidon2 => {
+            format!("Transcript<Goldilocks, {}>", rust_hash_type(hash, arity))
+        }
     }
 }
 
 /// Type names `rust_transcript_type` needs imported, so the generator does not have to parse it.
-pub fn rust_transcript_imports(family: HashFamily, arity: u64) -> Vec<&'static str> {
-    match family {
-        Blake3 => vec!["Blake3Transcript"],
-        Poseidon1 | Poseidon2 => vec!["Transcript", rust_hash_type(family, arity)],
+pub fn rust_transcript_imports(hash: CommitmentHash, arity: u64) -> Vec<&'static str> {
+    match hash {
+        CommitmentHash::Blake3 => vec!["Blake3Transcript"],
+        CommitmentHash::Poseidon1 | CommitmentHash::Poseidon2 => vec!["Transcript", rust_hash_type(hash, arity)],
     }
 }
 
-pub fn rust_grinding_type(family: HashFamily) -> &'static str {
-    match family {
-        Poseidon1 => "Poseidon1_8",
-        Poseidon2 => "Poseidon2_8",
-        Blake3 => "Blake3_8",
+pub fn rust_grinding_type(hash: CommitmentHash) -> &'static str {
+    match hash {
+        CommitmentHash::Poseidon1 => "Poseidon1_8",
+        CommitmentHash::Poseidon2 => "Poseidon2_8",
+        CommitmentHash::Blake3 => "Blake3_8",
     }
 }
 
@@ -491,7 +559,7 @@ mod tests {
             (Poseidon2, 2, (16, 21, 22), (4, 22), 17, None, true),
             (Blake3, 3, (24, 24, 27), (5, 27), 19, Some(18), false),
         ] {
-            assert_eq!(f.ffi_id(), ffi, "{f}");
+            assert_eq!(f.commitment_hash().ffi_id(), ffi, "{f}");
             assert_eq!(
                 (default_grinding_bits(f), recursive_grinding_bits(f), final_grinding_bits(f)),
                 (basic, rec, fin)
@@ -577,7 +645,7 @@ mod tests {
             (Poseidon1, 3, "Poseidon1_12"),
             (Poseidon1, 2, "Poseidon1_8"),
         ] {
-            assert_eq!(rust_hash_type(f, arity), name);
+            assert_eq!(rust_hash_type(f.commitment_hash(), arity), name);
         }
         assert_eq!((sponge_width(4), sponge_rate(4)), (16, 12));
         assert_eq!((transcript_pending_size(4), transcript_out_size(4)), (12, 16));
@@ -599,5 +667,17 @@ mod tests {
             assert!(e.contains("Poseidon1") && e.contains("blake3"), "error must list valid names: {e}");
             assert!(serde_json::from_str::<HashFamily>(&format!("\"{bad}\"")).is_err(), "{bad}");
         }
+    }
+
+    /// Each family commits with its own hash, under the family's name and FFI id.
+    #[test]
+    fn commitment_hash_names_and_ids() {
+        for (f, id) in HashFamily::ALL.into_iter().zip([1u8, 2, 3]) {
+            let c = f.commitment_hash();
+            assert_eq!((c.as_str(), c.ffi_id()), (f.as_str(), id));
+            assert_eq!(c.as_str().parse::<CommitmentHash>().unwrap(), c);
+            assert_eq!(serde_json::from_str::<CommitmentHash>(&serde_json::to_string(&c).unwrap()).unwrap(), c);
+        }
+        assert!("Keccak".parse::<CommitmentHash>().is_err());
     }
 }

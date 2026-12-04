@@ -585,7 +585,7 @@ pub fn init_gpu_setup(hash_family: crate::hash_family::HashFamily, gpu: bool) ->
             return Err(ProofmanError::InvalidConfiguration("No GPUs found".into()));
         }
 
-        init_gpu_setup_c(crate::hash_family::merkle_tree_arity(hash_family));
+        init_gpu_setup_c(crate::hash_family::merkle_tree_arity(hash_family.commitment_hash()));
     }
     Ok(())
 }

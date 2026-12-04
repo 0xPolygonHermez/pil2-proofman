@@ -2,6 +2,7 @@
 #include "utils.hpp"
 #include "timer.hpp"
 #include "zklog.hpp"
+#include "hash_family.hpp"
 #include "exit_process.hpp"
 #include "expressions_pack.hpp"
 #include "grinding_launch.hpp"
@@ -39,6 +40,14 @@ void StarkInfo::load(json j)
     starkStruct.transcriptArity = j["starkStruct"]["transcriptArity"];
     starkStruct.merkleTreeCustom = j["starkStruct"]["merkleTreeCustom"];
     starkStruct.lastLevelVerification = j["starkStruct"]["lastLevelVerification"];
+    // The kernels hash with the process-global family: refuse a key committed with another.
+    if (j["starkStruct"].contains("commitmentHash") && g_hash_family != HashFamily::Undefined) {
+        HashFamily h = hashFamilyFromString(j["starkStruct"]["commitmentHash"].get<std::string>());
+        if (h != g_hash_family) {
+            zklog.error(string("StarkInfo::load() the key commits with ") + toString(h) + ", this process hashes with " + toString(g_hash_family));
+            exitProcess();
+        }
+    }
 
     std::string lowDegreeTest = j["starkStruct"].contains("lowDegreeTest") ? j["starkStruct"]["lowDegreeTest"].get<std::string>() : "FRI";
     if (lowDegreeTest == "STIR") {

@@ -44,7 +44,8 @@ fn deep_challenge_idx(stark_info: &StarkInfo, after: u64, stage_id: u64) -> Resu
         .ok_or_else(|| anyhow::anyhow!("challengesMap has no challenge {stage_id} of stage {stage}"))
 }
 
-fn prepare_verifier_rust(stark_info: &StarkInfo, verifier_info: &VerifierInfo, hash: HashFamily) -> Result<String> {
+fn prepare_verifier_rust(stark_info: &StarkInfo, verifier_info: &VerifierInfo, family: HashFamily) -> Result<String> {
+    let hash = stark_info.stark_struct.commitment_hash.unwrap_or_else(|| family.commitment_hash());
     // Leaf + compression hashes follow the Merkle tree arity; the transcript hash
     // follows the (fixed, arity-4) transcript arity; grinding is a fixed-width hash.
     let merkle_arity = stark_info.stark_struct.merkle_tree_arity;

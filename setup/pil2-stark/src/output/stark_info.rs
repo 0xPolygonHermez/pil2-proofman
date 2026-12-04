@@ -62,6 +62,7 @@ fn stark_struct_output(stark_struct: &StarkStruct, ldt: &LowDegreeTest) -> Resul
         last_level_verification: stark_struct.last_level_verification,
         n_bits_ext: stark_struct.n_bits_ext,
         verification_hash_type: stark_struct.verification_hash_type.clone(),
+        commitment_hash: stark_struct.commitment_hash,
         low_degree_test,
     })
 }

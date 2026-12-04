@@ -81,7 +81,7 @@ pub(crate) fn nvcc_present() -> bool {
 
 /// Run the non-recursive setup pipeline.
 pub fn run_setup(opts: &SetupOptions) -> Result<()> {
-    proofman_starks_lib_c::set_hash_family_c(opts.hash.ffi_id());
+    proofman_starks_lib_c::set_hash_family_c(opts.hash.commitment_hash().ffi_id());
     let pilout_data = fs::read(&opts.airout_path)?;
     let pilout = pb::PilOut::decode(pilout_data.as_slice())?;
     let pilout_name = pilout.name.clone().unwrap_or_else(|| "pilout".to_string());
@@ -190,6 +190,12 @@ pub fn run_setup(opts: &SetupOptions) -> Result<()> {
                 tracing::info!("Computing setup for air '{}'", item.air_name);
 
                 let air_settings = settings_map.resolve(&item.airgroup_name, &item.air_name);
+                // The recursion circuits verify a basic air's proof with the chain's hash.
+                if let Some(h) =
+                    air_settings.commitment_hash.filter(|&h| opts.recursive && h != family.commitment_hash())
+                {
+                    anyhow::bail!("air '{}' commits with {h}, but its recursion verifies {family}", item.air_name);
+                }
 
                 let stark_struct = generate_basic_stark_struct(&air_settings, n_bits, opts.hash);
 

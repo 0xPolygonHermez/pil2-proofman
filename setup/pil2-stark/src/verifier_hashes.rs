@@ -777,7 +777,7 @@ mod tests {
     #[test]
     fn the_family_changes_the_count_not_just_the_price() {
         let poseidon = verifier_hashes(&minimal_geometry(), HashFamily::Poseidon1);
-        let blake3_arity = merkle_tree_arity(HashFamily::Blake3);
+        let blake3_arity = merkle_tree_arity(HashFamily::Blake3.commitment_hash());
         let blake3 = verifier_hashes(
             &VerifierGeometry { arity: blake3_arity, transcript_arity: blake3_arity, ..minimal_geometry() },
             HashFamily::Blake3,

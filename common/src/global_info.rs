@@ -195,7 +195,7 @@ impl GlobalInfo {
         // wrong -- in practice a key written before `hash` existed, which is Poseidon at arity 4 but
         // takes the default. Catch it here rather than let `set_hash_family_c` below point blake3's
         // binary-tree kernels at arity-4 trees and fail somewhere unrecognisable.
-        let expected_arity = hash_family::transcript_arity(global_info.hash) as usize;
+        let expected_arity = hash_family::transcript_arity(global_info.hash.commitment_hash()) as usize;
         if global_info.transcript_arity != expected_arity {
             return Err(ProofmanError::InvalidConfiguration(format!(
                 "proving key has transcriptArity {} but hash family \"{}\" uses {}; if the key predates \
@@ -208,7 +208,7 @@ impl GlobalInfo {
             )));
         }
 
-        proofman_starks_lib_c::set_hash_family_c(global_info.hash.ffi_id());
+        proofman_starks_lib_c::set_hash_family_c(global_info.hash.commitment_hash().ffi_id());
 
         Ok(global_info)
     }

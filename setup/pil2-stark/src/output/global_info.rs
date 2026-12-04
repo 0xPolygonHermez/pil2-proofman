@@ -65,7 +65,7 @@ pub(crate) fn global_info_json(
         "aggTypes": agg_types,
         "curve": "None",
         "latticeSize": 368,
-        "transcriptArity": proofman_common::hash_family::transcript_arity(hash),
+        "transcriptArity": proofman_common::hash_family::transcript_arity(hash.commitment_hash()),
         "aggregationArity": agg_arity,
         // Whether this key carries the vadcop_final_compressed stage. Written so a consumer can
         // tell a key built without it from a key that is missing files: the loader must not try to

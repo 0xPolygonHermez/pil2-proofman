@@ -580,7 +580,8 @@ fn hash_words(h: &mut blake3::Hasher, words: &[u64]) {
 fn stream_commit_eligible<F: PrimeField64>(hash: HashFamily, setup: &Setup<F>) -> bool {
     // witness_calc hints do not disqualify an air: the slot evaluates them (witness_hints_slot.hpp)
     // and refuses, with a reason, only hints it cannot express.
-    setup.stark_info.stark_struct.merkle_tree_arity == proofman_common::hash_family::merkle_tree_arity(hash)
+    setup.stark_info.stark_struct.merkle_tree_arity
+        == proofman_common::hash_family::merkle_tree_arity(setup.stark_info.commitment_hash(hash))
 }
 
 /// This air's slot bytes (the commit lays it out with the same C++ function), or None when no slot
