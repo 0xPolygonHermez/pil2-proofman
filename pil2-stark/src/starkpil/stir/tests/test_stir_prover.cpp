@@ -95,9 +95,9 @@ TEST_F(StirProverTest, tampered_ans_or_shake_polynomial_is_rejected)
     EXPECT_FALSE(verifies(badPadding));
 }
 
-TEST_F(StirProverTest, honest_proof_verifies_with_hashed_final_pol_and_last_levels)
+TEST_F(StirProverTest, honest_proof_verifies_with_last_levels)
 {
-    StirParams params = testParams(/*hashCommits=*/true, /*lastLevelVerification=*/2);
+    StirParams params = testParams(/*lastLevelVerification=*/2);
     std::vector<FE> f0;
     honestF0(f0, params, 0xB0B);
     Proof proof = Stir::makeProof(params);
@@ -289,7 +289,6 @@ void dumpRustFixture(const std::string &path, const StirParams &params, const st
     for (uint64_t v : params.grindingBitsQueries) words.push_back(v);
     words.push_back(params.merkleTreeArity);
     words.push_back(params.lastLevelVerification);
-    words.push_back(params.hashCommits ? 1 : 0);
     for (uint64_t e = 0; e < 4; e++) words.push_back(Goldilocks::toU64(SEED[e]));
     words.insert(words.end(), claims.begin(), claims.end());
     words.push_back(section.size());
@@ -300,7 +299,7 @@ void dumpRustFixture(const std::string &path, const StirParams &params, const st
     out.write(reinterpret_cast<const char *>(words.data()), words.size() * sizeof(uint64_t));
 }
 
-TEST_F(StirProverTest, dump_rust_fixture_plain)
+TEST_F(StirProverTest, dump_rust_fixture_llv0)
 {
     const char *dir = std::getenv("STIR_DUMP_DIR");
     if (dir == nullptr) GTEST_SKIP() << "set STIR_DUMP_DIR to write the Rust verifier fixtures";
@@ -310,20 +309,20 @@ TEST_F(StirProverTest, dump_rust_fixture_plain)
     Proof proof = Stir::makeProof(params);
     std::string why;
     ASSERT_TRUE(roundTrip(params, f0, proof, why)) << why;
-    dumpRustFixture(std::string(dir) + "/stir_plain.bin", params, f0, proof);
+    dumpRustFixture(std::string(dir) + "/stir_llv0.bin", params, f0, proof);
 }
 
-TEST_F(StirProverTest, dump_rust_fixture_hashed_llv)
+TEST_F(StirProverTest, dump_rust_fixture_llv2)
 {
     const char *dir = std::getenv("STIR_DUMP_DIR");
     if (dir == nullptr) GTEST_SKIP() << "set STIR_DUMP_DIR to write the Rust verifier fixtures";
-    StirParams params = testParams(/*hashCommits=*/true, /*lastLevelVerification=*/2);
+    StirParams params = testParams(/*lastLevelVerification=*/2);
     std::vector<FE> f0;
     honestF0(f0, params, 0xB0B);
     Proof proof = Stir::makeProof(params);
     std::string why;
     ASSERT_TRUE(roundTrip(params, f0, proof, why)) << why;
-    dumpRustFixture(std::string(dir) + "/stir_hashed_llv.bin", params, f0, proof);
+    dumpRustFixture(std::string(dir) + "/stir_llv2.bin", params, f0, proof);
 }
 
 // The shape a real air produces: fibonacci-square's Module air with lowDegreeTest = STIR and
@@ -342,7 +341,6 @@ TEST_F(StirProverTest, production_shaped_schedule)
     params.lastLevelVerification = 4;
     params.merkleTreeCustom = true;
     params.transcriptArity = 2;
-    params.hashCommits = true;
 
     std::vector<FE> f0;
     honestF0(f0, params, 0xF1B0);

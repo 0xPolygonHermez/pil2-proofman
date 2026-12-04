@@ -38,7 +38,7 @@ public:
     uint *out_cursor;
     uint *out3_cursor;
 
-    TranscriptBN128_GPU(uint64_t arity, bool custom, cudaStream_t stream);
+    TranscriptBN128_GPU(uint64_t arity, cudaStream_t stream);
     ~TranscriptBN128_GPU()
     {
         CHECKCUDAERR(cudaFree(state));

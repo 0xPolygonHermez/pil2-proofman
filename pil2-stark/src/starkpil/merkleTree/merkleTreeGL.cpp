@@ -179,28 +179,9 @@ void MerkleTreeGL::genMerkleProof(Goldilocks::Element *proof, uint64_t idx, uint
 bool MerkleTreeGL::verifyGroupProof(Goldilocks::Element* root, Goldilocks::Element* level, std::vector<std::vector<Goldilocks::Element>> &mp, uint64_t idx, std::vector<Goldilocks::Element> &v) {
     Goldilocks::Element value[4] = { Goldilocks::zero(), Goldilocks::zero(), Goldilocks::zero(), Goldilocks::zero() };
 
-    switch (get_hash_family()) {
-    case HashFamily::Poseidon1:
-        switch(arity) {
-            case 2: PoseidonGoldilocks<8>::linearHash(value, v.data(), v.size(), PoseidonMode::Scalar);  break;
-            case 3: PoseidonGoldilocks<12>::linearHash(value, v.data(), v.size(), PoseidonMode::Scalar); break;
-            case 4: PoseidonGoldilocks<16>::linearHash(value, v.data(), v.size(), PoseidonMode::Scalar); break;
-            default: zklog.error("MerkleTreeGL::verifyGroupProof: Unsupported arity (Poseidon1 supports 2, 3, 4)"); exitProcess(); exit(-1);
-        }
-        break;
-    case HashFamily::Poseidon2:
-        switch(arity) {
-            case 2: Poseidon2Goldilocks<8>::linearHash(value, v.data(), v.size(), Poseidon2Mode::Scalar);  break;
-            case 3: Poseidon2Goldilocks<12>::linearHash(value, v.data(), v.size(), Poseidon2Mode::Scalar); break;
-            case 4: Poseidon2Goldilocks<16>::linearHash(value, v.data(), v.size(), Poseidon2Mode::Scalar); break;
-            default: zklog.error("MerkleTreeGL::verifyGroupProof: Unsupported arity (Poseidon2 supports 2, 3, 4)"); exitProcess(); exit(-1);
-        }
-        break;
-    case HashFamily::Blake3:
-        Blake3Goldilocks::linearHash(value, v.data(), v.size());
-        break;
-    }
-    
+    withCpuMerkleHash(arity, "MerkleTreeGL::verifyGroupProof", [&](auto *h) {
+        std::remove_pointer_t<decltype(h)>::leaf(value, v.data(), v.size());
+    });
 
     uint64_t queryIdx = idx;
     calculateRootFromProof(value, mp, queryIdx, 0);
@@ -228,104 +209,16 @@ void MerkleTreeGL::calculateRootFromProof(Goldilocks::Element (&value)[4], std::
     uint64_t currIdx = idx % arity;
     idx = idx / arity;
 
-    
-    switch (get_hash_family()) {
-    case HashFamily::Poseidon1:
-        switch(arity) {
-            case 2: {
-                Goldilocks::Element inputs[PoseidonGoldilocks<8>::SPONGE_WIDTH];
-                for(uint64_t i = 0; i < PoseidonGoldilocks<8>::SPONGE_WIDTH; ++i) inputs[i] = Goldilocks::zero();
-                uint64_t p = 0;
-                for(uint64_t i = 0; i < arity; ++i) {
-                    if (i == currIdx) continue;
-                    std::memcpy(&inputs[i*nFieldElements], &mp[offset][nFieldElements * (p++)], nFieldElements * sizeof(Goldilocks::Element));
-                }
-                std::memcpy(&inputs[currIdx*nFieldElements], value, nFieldElements * sizeof(Goldilocks::Element));
-                PoseidonGoldilocks<8>::permuteTrunc(value, inputs, PoseidonMode::Scalar);
-                break;
-            }
-            case 3: {
-                Goldilocks::Element inputs[PoseidonGoldilocks<12>::SPONGE_WIDTH];
-                for(uint64_t i = 0; i < PoseidonGoldilocks<12>::SPONGE_WIDTH; ++i) inputs[i] = Goldilocks::zero();
-                uint64_t p = 0;
-                for(uint64_t i = 0; i < arity; ++i) {
-                    if (i == currIdx) continue;
-                    std::memcpy(&inputs[i*nFieldElements], &mp[offset][nFieldElements * (p++)], nFieldElements * sizeof(Goldilocks::Element));
-                }
-                std::memcpy(&inputs[currIdx*nFieldElements], value, nFieldElements * sizeof(Goldilocks::Element));
-                PoseidonGoldilocks<12>::permuteTrunc(value, inputs, PoseidonMode::Scalar);
-                break;
-            }
-            case 4: {
-                Goldilocks::Element inputs[PoseidonGoldilocks<16>::SPONGE_WIDTH];
-                for(uint64_t i = 0; i < PoseidonGoldilocks<16>::SPONGE_WIDTH; ++i) inputs[i] = Goldilocks::zero();
-                uint64_t p = 0;
-                for(uint64_t i = 0; i < arity; ++i) {
-                    if (i == currIdx) continue;
-                    std::memcpy(&inputs[i*nFieldElements], &mp[offset][nFieldElements * (p++)], nFieldElements * sizeof(Goldilocks::Element));
-                }
-                std::memcpy(&inputs[currIdx*nFieldElements], value, nFieldElements * sizeof(Goldilocks::Element));
-                PoseidonGoldilocks<16>::permuteTrunc(value, inputs, PoseidonMode::Scalar);
-                break;
-            }
-            default: zklog.error("MerkleTreeGL::calculateRootFromProof: Unsupported arity (Poseidon1 supports 2, 3, 4)"); exitProcess(); exit(-1);
-        }
-        break;
-    case HashFamily::Poseidon2:
-        switch(arity) {
-            case 2: {
-                Goldilocks::Element inputs[Poseidon2Goldilocks<8>::SPONGE_WIDTH];
-                for(uint64_t i = 0; i < Poseidon2Goldilocks<8>::SPONGE_WIDTH; ++i) inputs[i] = Goldilocks::zero();
-                uint64_t p = 0;
-                for(uint64_t i = 0; i < arity; ++i) {
-                    if (i == currIdx) continue;
-                    std::memcpy(&inputs[i*nFieldElements], &mp[offset][nFieldElements * (p++)], nFieldElements * sizeof(Goldilocks::Element));
-                }
-                std::memcpy(&inputs[currIdx*nFieldElements], value, nFieldElements * sizeof(Goldilocks::Element));
-                Poseidon2Goldilocks<8>::permuteTrunc(value, inputs, Poseidon2Mode::Scalar);
-                break;
-            }
-            case 3: {
-                Goldilocks::Element inputs[Poseidon2Goldilocks<12>::SPONGE_WIDTH];
-                for(uint64_t i = 0; i < Poseidon2Goldilocks<12>::SPONGE_WIDTH; ++i) inputs[i] = Goldilocks::zero();
-                uint64_t p = 0;
-                for(uint64_t i = 0; i < arity; ++i) {
-                    if (i == currIdx) continue;
-                    std::memcpy(&inputs[i*nFieldElements], &mp[offset][nFieldElements * (p++)], nFieldElements * sizeof(Goldilocks::Element));
-                }
-                std::memcpy(&inputs[currIdx*nFieldElements], value, nFieldElements * sizeof(Goldilocks::Element));
-                Poseidon2Goldilocks<12>::permuteTrunc(value, inputs, Poseidon2Mode::Scalar);
-                break;
-            }
-            case 4: {
-                Goldilocks::Element inputs[Poseidon2Goldilocks<16>::SPONGE_WIDTH];
-                for(uint64_t i = 0; i < Poseidon2Goldilocks<16>::SPONGE_WIDTH; ++i) inputs[i] = Goldilocks::zero();
-                uint64_t p = 0;
-                for(uint64_t i = 0; i < arity; ++i) {
-                    if (i == currIdx) continue;
-                    std::memcpy(&inputs[i*nFieldElements], &mp[offset][nFieldElements * (p++)], nFieldElements * sizeof(Goldilocks::Element));
-                }
-                std::memcpy(&inputs[currIdx*nFieldElements], value, nFieldElements * sizeof(Goldilocks::Element));
-                Poseidon2Goldilocks<16>::permuteTrunc(value, inputs, Poseidon2Mode::Scalar);
-                break;
-            }
-            default: zklog.error("MerkleTreeGL::calculateRootFromProof: Unsupported arity (Poseidon2 supports 2, 3, 4)"); exitProcess(); exit(-1);
-        }
-        break;
-    case HashFamily::Blake3: {
-       
-        Goldilocks::Element inputs[8]; 
-        for (uint64_t i = 0; i < arity * nFieldElements; ++i) inputs[i] = Goldilocks::zero();
-        uint64_t p = 0;
-        for (uint64_t i = 0; i < arity; ++i) {
-            if (i == currIdx) continue;
-            std::memcpy(&inputs[i*nFieldElements], &mp[offset][nFieldElements * (p++)], nFieldElements * sizeof(Goldilocks::Element));
-        }
-        std::memcpy(&inputs[currIdx*nFieldElements], value, nFieldElements * sizeof(Goldilocks::Element));
-        Blake3Goldilocks::linearHash(value, inputs, arity * nFieldElements);
-        break;
+    Goldilocks::Element inputs[4 * 4];
+    uint64_t p = 0;
+    for (uint64_t i = 0; i < arity; ++i) {
+        if (i == currIdx) continue;
+        std::memcpy(&inputs[i*nFieldElements], &mp[offset][nFieldElements * (p++)], nFieldElements * sizeof(Goldilocks::Element));
     }
-    }
+    std::memcpy(&inputs[currIdx*nFieldElements], value, nFieldElements * sizeof(Goldilocks::Element));
+    withCpuMerkleHash(arity, "MerkleTreeGL::calculateRootFromProof", [&](auto *h) {
+        std::remove_pointer_t<decltype(h)>::compress(value, inputs, arity * nFieldElements);
+    });
 
     calculateRootFromProof(value, mp, idx, offset + 1);
 }
@@ -333,27 +226,9 @@ void MerkleTreeGL::calculateRootFromProof(Goldilocks::Element (&value)[4], std::
 
 void MerkleTreeGL::merkelize()
 {
-    switch (get_hash_family()) {
-    case HashFamily::Poseidon1:
-        switch(arity) {
-            case 2: PoseidonGoldilocks<8>::merkletree(nodes, source, width, height, arity);  break;
-            case 3: PoseidonGoldilocks<12>::merkletree(nodes, source, width, height, arity); break;
-            case 4: PoseidonGoldilocks<16>::merkletree(nodes, source, width, height, arity); break;
-            default: zklog.error("MerkleTreeGL::merkelize: Unsupported arity (Poseidon1 supports 2, 3, 4)"); exitProcess(); exit(-1);
-        }
-        break;
-    case HashFamily::Poseidon2:
-        switch(arity) {
-            case 2: Poseidon2Goldilocks<8>::merkletree(nodes, source, width, height, arity);  break;
-            case 3: Poseidon2Goldilocks<12>::merkletree(nodes, source, width, height, arity); break;
-            case 4: Poseidon2Goldilocks<16>::merkletree(nodes, source, width, height, arity); break;
-            default: zklog.error("MerkleTreeGL::merkelize: Unsupported arity (Poseidon2 supports 2, 3, 4)"); exitProcess(); exit(-1);
-        }
-        break;
-    case HashFamily::Blake3:
-        Blake3Goldilocks::merkletree(nodes, source, width, height, arity);
-        break;
-    }
+    withCpuMerkleHash(arity, "MerkleTreeGL::merkelize", [&](auto *h) {
+        std::remove_pointer_t<decltype(h)>::merkletree(nodes, source, width, height, arity);
+    });
 }
 
 void MerkleTreeGL::writeFile(std::string constTreeFile)

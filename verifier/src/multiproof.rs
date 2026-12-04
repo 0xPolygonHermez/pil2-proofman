@@ -61,7 +61,6 @@ fn supported(layout: &ProofLayout) -> bool {
             stir.validate()
                 && stir.arity == layout.arity
                 && stir.last_level_verification == layout.last_level_verification
-                && stir.hash_commits == layout.hash_commits
         }
     };
     // Three stage roots, as the verifiers; and no empty leaves.
@@ -135,7 +134,6 @@ fn tree_indices<T: TranscriptLike<Goldilocks>>(
         &split.gl(1, split.dense[0] as usize),
         &[roots[0], roots[1], roots[2]],
         &split.e3s(split.data[2], layout.n_evals as usize),
-        layout.hash_commits,
     );
 
     // Data segments: publics, roots, evals, stage last levels, ldt roots, ldt last levels, tail.
@@ -153,7 +151,6 @@ fn tree_indices<T: TranscriptLike<Goldilocks>>(
                 Goldilocks::new(split.dense[tail + 3 * n_final]),
                 steps,
                 *n_queries,
-                layout.hash_commits,
             );
             let folded = steps[1..].iter().map(|&bits| fri.queries.iter().map(|q| q % (1 << bits)).collect()).collect();
             (fri.queries, folded, None)
@@ -597,7 +594,6 @@ mod tests {
             num_vals: vec![2, 2, 2],
             arity: 2,
             last_level_verification: 0,
-            hash_commits: true,
             ldt: LowDegreeLayout::Fri { steps: vec![6, 4, 2], n_queries: 3 },
         }
     }

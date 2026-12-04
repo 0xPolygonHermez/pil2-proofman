@@ -245,13 +245,6 @@ void convertGLToBN128ScalarField(PoseidonBN128GPU::FrElement *output, const uint
     convertGLToBN128ScalarField_kernel<<<blocks, threads, 0, stream>>>(output, input, n);
 }
 
-void calculateHashBN128_gpu(TranscriptBN128_GPU *d_transcript, PoseidonBN128GPU::FrElement* hash, SetupCtx &setupCtx, Goldilocks::Element* buffer, uint64_t nElements, cudaStream_t stream) {
-
-    d_transcript->reset(stream);
-    d_transcript->put(buffer, nElements, stream);
-    d_transcript->getState(hash, stream);
-}
-
 uint64_t layTreeNodes_bn128_gpu(SetupCtx &setupCtx, Starks<RawFr::Element> &starks, uint8_t *base)
 {
     uint64_t NExtended = 1 << setupCtx.starkInfo.starkStruct.nBitsExt;
