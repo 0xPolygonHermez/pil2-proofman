@@ -176,7 +176,8 @@ cargo run --bin proofman-cli prove \
 ```
 
 With the snark setup of 2.2, `prove-snark` wraps that proof in the final SNARK and `verify-snark`
-verifies it, here with pilfflonk's vkey:
+verifies it, here with pilfflonk's vkey, under the key's rootC and the program VK (`rom_root`, which
+`verify-stark --publics-info examples/fibonacci-square/src/publics_info.json` prints):
 
 ```bash
 cargo run --bin proofman-cli prove-snark \
@@ -185,7 +186,10 @@ cargo run --bin proofman-cli prove-snark \
      -o examples/fibonacci-square/build/proofs \
 && cargo run --bin proofman-cli verify-snark \
      -p examples/fibonacci-square/build/proofs/snark_proof.bin \
-     -k examples/fibonacci-square/build/provingKeySnark/final/provingKey/final/pilfflonk/pilfflonk.vkey.json
+     -k examples/fibonacci-square/build/provingKeySnark/final/provingKey/final/pilfflonk/pilfflonk.vkey.json \
+     --publics-info examples/fibonacci-square/build/provingKeySnark/publics_info.json \
+     --rootc examples/fibonacci-square/build/provingKeySnark/vadcop_final.verkey.json \
+     --program-vk '[<rom_root>]'
 ```
 
 ### 2.9 Generating GPU proof

@@ -71,6 +71,72 @@ impl PublicsInfo {
         self.hashed_publics(publics, false)
     }
 
+    /// Whether a section of the publics is the program VK.
+    pub fn has_program_vk(&self) -> bool {
+        self.definitions.iter().any(|def| def.verification_key)
+    }
+
+    /// The program VK among `publics`: its sections' values, in definition order.
+    pub fn program_vk(&self, publics: &[u64]) -> ProofmanResult<Vec<u64>> {
+        let publics = if publics.len() == self.n_publics + 1 { &publics[1..] } else { publics };
+        let mut vk = Vec::new();
+        for def in self.definitions.iter().filter(|def| def.verification_key) {
+            let n = def.n_values * def.chunks[0];
+            let values = publics.get(def.initial_pos..def.initial_pos + n).ok_or_else(|| {
+                ProofmanError::InvalidConfiguration(format!("public {} lies outside the publics", def.name))
+            })?;
+            vk.extend_from_slice(values);
+        }
+        Ok(vk)
+    }
+
+    /// The publics a SNARK proof's Solidity bytes stand for, the inverse of
+    /// [`Self::solidity_public_bytes`]: the VK sections, which those bytes leave out, are
+    /// `program_vk`'s limbs in definition order, and a position no definition covers is 0.
+    pub fn publics_from_solidity_bytes(&self, public_bytes: &[u8], program_vk: &[u64]) -> ProofmanResult<Vec<u64>> {
+        let refuse = |why: String| Err(ProofmanError::InvalidConfiguration(why));
+        let has_vk = self.has_program_vk();
+        if has_vk == program_vk.is_empty() {
+            return refuse(format!(
+                "the key {} a program VK: pass --program-vk iff it has one",
+                if has_vk { "has" } else { "has no" }
+            ));
+        }
+        let mut publics = vec![0u64; self.n_publics];
+        let (mut bytes, mut vk) = (public_bytes, program_vk);
+        for def in &self.definitions {
+            let [n_chunks, bits] = def.chunks;
+            let n = def.n_values * n_chunks;
+            let Some(slot) = publics.get_mut(def.initial_pos..def.initial_pos + n) else {
+                return refuse(format!("public {} lies outside the publics", def.name));
+            };
+            if def.verification_key {
+                let Some((values, rest)) = vk.split_at_checked(n) else {
+                    return refuse(format!("the program VK has {} limbs, too few for {}", program_vk.len(), def.name));
+                };
+                slot.copy_from_slice(values);
+                vk = rest;
+            } else {
+                if bits % 8 != 0 || bits == 0 || bits > 64 {
+                    return refuse(format!("public {} has {bits}-bit chunks", def.name));
+                }
+                let Some((values, rest)) = bytes.split_at_checked(n * bits / 8) else {
+                    return refuse(format!("the public bytes end before public {}", def.name));
+                };
+                for (value, chunk) in slot.iter_mut().zip(values.chunks_exact(bits / 8)) {
+                    let mut le = [0u8; 8];
+                    le[..chunk.len()].copy_from_slice(chunk);
+                    *value = u64::from_le_bytes(le);
+                }
+                bytes = rest;
+            }
+        }
+        if !bytes.is_empty() || !vk.is_empty() {
+            return refuse(format!("{} public bytes and {} VK limbs left over", bytes.len(), vk.len()));
+        }
+        Ok(publics)
+    }
+
     /// The publics as `getSha256Inputs` lays them out, VK sections included or not. A
     /// single-chunk VK value is big-endian; every other chunk is little-endian, in ascending
     /// chunk order. Each value must fit its chunk, as `Num2Bits` requires.
@@ -186,6 +252,25 @@ mod tests {
             serde_json::from_str(r#"{"nPublics": 1, "definitions": [{"name": "x", "initialPos": 0, "nValues": 1}]}"#)
                 .unwrap();
         assert_eq!(info.definitions[0].chunks, [1, 64]);
+    }
+
+    /// The publics come back from their Solidity bytes and the program VK, wherever the VK sits.
+    #[test]
+    fn publics_come_back_from_their_solidity_bytes_and_the_vk() {
+        let vk_last = PublicsInfo {
+            n_publics: 6,
+            definitions: vec![def("inputs", 0, 2, [1, 64], false), def("rom_root", 2, 4, [1, 64], true)],
+        };
+        let publics = [1, 2, 3, 4, 5, 6];
+        for (info, vk) in [(vk_then_inputs(2), &publics[..4]), (vk_last, &publics[2..])] {
+            let bytes = info.solidity_public_bytes(&publics).unwrap();
+            assert_eq!(info.program_vk(&publics).unwrap(), vk);
+            assert_eq!(info.publics_from_solidity_bytes(&bytes, vk).unwrap(), publics);
+            // A VK of another length, none, or bytes of another length.
+            assert!(info.publics_from_solidity_bytes(&bytes, &vk[1..]).is_err());
+            assert!(info.publics_from_solidity_bytes(&bytes, &[]).is_err());
+            assert!(info.publics_from_solidity_bytes(&bytes[1..], vk).is_err());
+        }
     }
 
     #[test]

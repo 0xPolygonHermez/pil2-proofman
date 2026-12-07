@@ -787,7 +787,9 @@ target/release/proofman-setup setup-snark -b $B/build --final-snark pilfflonk --
 target/release/proofman-cli prove-snark -p $B/proofs/vadcop_final_proof.bin -k $B/build/provingKeySnark \
     -o $B/wrap
 target/release/proofman-cli verify-snark -p $B/wrap/snark_proof.bin \
-    -k $B/build/provingKeySnark/final/provingKey/final/pilfflonk/pilfflonk.vkey.json
+    -k $B/build/provingKeySnark/final/provingKey/final/pilfflonk/pilfflonk.vkey.json \
+    --publics-info $B/build/provingKeySnark/publics_info.json \
+    --rootc $B/build/provingKeySnark/vadcop_final.verkey.json --program-vk '[<rom_root>]'
 ```
 
 The ptau needs at least 6,815,756 powers `[τ^i]₁`: Hermez's `powersOfTau28_hez_final_22` (2^23 − 1)

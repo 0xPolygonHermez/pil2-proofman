@@ -270,7 +270,9 @@ Gives the arguments of the Solidity verifier's `verifyProof` for a proof, as sna
 
 ```
 proofman-cli prove-snark -p <vadcop_final_proof.bin> -k <provingKeySnark> -o <dir> [-g/--gpu]
-proofman-cli verify-snark -p <dir>/snark_proof.bin -k <provingKeySnark>/final/provingKey/<name>/pilfflonk/pilfflonk.vkey.json
+proofman-cli verify-snark -p <dir>/snark_proof.bin -k <provingKeySnark>/final/provingKey/<name>/pilfflonk/pilfflonk.vkey.json \
+    --publics-info <provingKeySnark>/publics_info.json --rootc <provingKeySnark>/vadcop_final.verkey.json \
+    [--program-vk '[<program VK>]']
 ```
 
 The wrap of `setup-snark`'s pilfflonk, its default, beside the PLONK and FFLONK ones, which do not
@@ -281,7 +283,9 @@ recursivef, computes the wrap's witness from the recursivef proof in the same pr
 (`pilfflonk-wrap-witness`, with `final.so`, `final.dat` and `final.exec`), and proves it, on the CPU
 or, with `--gpu`, as `pilfflonk prove --gpu` does. `snark_proof.bin` holds the proof's bytes and its
 one public, the final circuit's publics hash ([formats.md#proof](formats.md#proof)). `verify-snark`
-names the bytes with the vkey and runs the JS verifier, as `pilfflonk verify`. As with snarkjs, a
+recomputes that public from the publics the proof carries, `--rootc` and `--program-vk`, as the
+Solidity verifier does (`--snark-publics` gives it for any other SNARK), names the bytes with the
+vkey and runs the JS verifier, as `pilfflonk verify`. As with snarkjs, a
 proof the verifier rejects, and bytes that are not those of a proof of the vkey (another length, a
 value outside its field, another number of publics), are an `InvalidProof`; a vkey that cannot be
 read, and a verifier that cannot run, an `InvalidConfiguration`.
