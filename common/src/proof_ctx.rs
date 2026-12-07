@@ -84,7 +84,6 @@ pub struct ProofOptions {
     pub rma: bool,
     pub compressed: bool,
     pub verify_proofs: bool,
-    pub minimal_memory: bool,
 }
 
 impl BorshSerialize for ProofOptions {
@@ -94,7 +93,6 @@ impl BorshSerialize for ProofOptions {
         BorshSerialize::serialize(&self.rma, writer)?;
         BorshSerialize::serialize(&self.compressed, writer)?;
         BorshSerialize::serialize(&self.verify_proofs, writer)?;
-        BorshSerialize::serialize(&self.minimal_memory, writer)?;
         Ok(())
     }
 }
@@ -106,9 +104,8 @@ impl BorshDeserialize for ProofOptions {
         let rma = bool::deserialize_reader(reader)?;
         let compressed = bool::deserialize_reader(reader)?;
         let verify_proofs = bool::deserialize_reader(reader)?;
-        let minimal_memory = bool::deserialize_reader(reader)?;
 
-        Ok(Self { verify_constraints, aggregation, rma, compressed, verify_proofs, minimal_memory })
+        Ok(Self { verify_constraints, aggregation, rma, compressed, verify_proofs })
     }
 }
 
@@ -149,32 +146,14 @@ impl DebugInfo {
 }
 impl Default for ProofOptions {
     fn default() -> Self {
-        Self {
-            verify_constraints: false,
-            aggregation: true,
-            rma: true,
-            compressed: false,
-            verify_proofs: false,
-            minimal_memory: false,
-        }
+        Self { verify_constraints: false, aggregation: true, rma: true, compressed: false, verify_proofs: false }
     }
 }
 
 impl ProofOptions {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        verify_constraints: bool,
-        aggregation: bool,
-        rma: bool,
-        compressed: bool,
-        verify_proofs: bool,
-        minimal_memory: bool,
-    ) -> Self {
-        Self { verify_constraints, aggregation, rma, compressed, verify_proofs, minimal_memory }
-    }
-
-    pub fn minimal_memory(&mut self) {
-        self.minimal_memory = true;
+    pub fn new(verify_constraints: bool, aggregation: bool, rma: bool, compressed: bool, verify_proofs: bool) -> Self {
+        Self { verify_constraints, aggregation, rma, compressed, verify_proofs }
     }
 
     pub fn compressed(&mut self) {
