@@ -1,7 +1,7 @@
 // extern crate env_logger;
 use clap::Parser;
 use proofman_verifier::VadcopFinalProof;
-use proofman_common::{hash_family, initialize_logger, StarkInfo};
+use proofman_common::{hash_family, initialize_logger, PublicsInfo, StarkInfo};
 use proofman_fields::{Goldilocks, PrimeField64};
 use proofman::{expand_compressed_proof, verify_proof};
 use colored::Colorize;
@@ -16,6 +16,15 @@ pub struct VerifyStark {
 
     #[clap(short = 'k', long)]
     pub verkey: String,
+
+    /// `publics_info.json` of the proving key: to print the program VK, and check it with `--program-vk`
+    #[clap(long)]
+    pub publics_info: Option<std::path::PathBuf>,
+
+    /// The program VK the proof must be of, a JSON array of u64 (e.g. `[1,2,3,4]`). Without it, a
+    /// valid proof of any program verifies
+    #[clap(long, requires = "publics_info")]
+    pub program_vk: Option<String>,
 
     /// Verbosity (-v, -vv)
     #[arg(short, long, action = clap::ArgAction::Count, help = "Increase verbosity level")]
@@ -73,6 +82,8 @@ impl VerifyStark {
             _ => &proof.proof,
         };
 
+        let program_vk = self.program_vk(&proof.public_values)?;
+
         timer_start_info!(VERIFY_STARK);
         let publics: Vec<Goldilocks> = proof.public_values.iter().map(|&x| Goldilocks::from_u64(x)).collect();
         let valid = verify_proof::<Goldilocks>(
@@ -91,7 +102,24 @@ impl VerifyStark {
             Err("Stark proof was not verified".into())
         } else {
             tracing::info!("    {}", "\u{2713} Stark proof was verified".bright_green().bold());
+            println!("{} {:?}", format!("{: >12}", "Publics").bright_green().bold(), proof.public_values);
+            if let Some(vk) = program_vk {
+                let pinned = if self.program_vk.is_some() { "pinned" } else { "NOT pinned" };
+                println!("{} {vk:?} ({pinned})", format!("{: >12}", "Program VK").bright_green().bold());
+            }
             Ok(())
         }
+    }
+
+    /// The proof's program VK, with `--publics-info`; one other than `--program-vk` is refused.
+    fn program_vk(&self, publics: &[u64]) -> Result<Option<Vec<u64>>, Box<dyn std::error::Error + Send + Sync>> {
+        let Some(info) = &self.publics_info else { return Ok(None) };
+        let vk = PublicsInfo::from_file(info)?.program_vk(publics)?;
+        if let Some(pinned) = &self.program_vk {
+            if serde_json::from_str::<Vec<u64>>(pinned)? != vk {
+                return Err(format!("the proof is of program VK {vk:?}, not of --program-vk's").into());
+            }
+        }
+        Ok(Some(vk))
     }
 }

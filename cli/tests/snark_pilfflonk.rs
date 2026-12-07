@@ -5,9 +5,9 @@
 //! - `verify_snark_accepts_a_pilfflonk_proof_and_refuses_every_change`: a pilfflonk proof of the
 //!   Fibonacci fixture, set up with the official ptau of the tests (pilfflonk/docs/README.md#tests),
 //!   in a `snark_proof.bin`: it is read back as it was written, its JSON views are pilfflonk's, and
-//!   `verify-snark` accepts it, and refuses it with a byte of the proof changed, with a public
-//!   changed, cut short or extended, and against the vkey of a setup with another `[τ]₂`: each one an
-//!   `InvalidProof`, where a verifier that cannot run is an `InvalidConfiguration`. It compiles the
+//!   `verify-snark` (`--snark-publics`) accepts it, and refuses it with a byte of the proof changed,
+//!   with a public changed, cut short or extended, and against the vkey of a setup with another `[τ]₂`:
+//!   each one an `InvalidProof`, where a verifier that cannot run is an `InvalidConfiguration`. It compiles the
 //!   fixture with the compiler `PIL2C_EXEC` names, which must have `--field`, and needs Node.js.
 //! - `prove_snark_wraps_a_vadcop_final_proof_in_pilfflonk`: the wrap of a real vadcop_final proof,
 //!   `prove-snark` on the `provingKeySnark/` of `setup-snark` with pilfflonk, its default, of a
@@ -84,9 +84,16 @@ fn cli(args: &[&str], paths: &[&Path]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_proofman-cli")).args(args).args(paths).output().expect("proofman-cli runs")
 }
 
-/// `proofman-cli verify-snark -p <proof> -k <vkey>`.
-fn verify_snark(proof: &Path, vkey: &Path) -> Output {
-    cli(&["verify-snark", "-p", proof.to_str().unwrap(), "-k", vkey.to_str().unwrap()], &[])
+/// `proofman-cli verify-snark -p <proof> -k <vkey> <statement>`.
+fn verify_snark(proof: &Path, vkey: &Path, statement: &[String]) -> Output {
+    let args = ["verify-snark", "-p", proof.to_str().unwrap(), "-k", vkey.to_str().unwrap()];
+    Command::new(env!("CARGO_BIN_EXE_proofman-cli")).args(args).args(statement).output().expect("proofman-cli runs")
+}
+
+/// The statement `--snark-publics <publics>`.
+fn publics_statement(publics: &[u8]) -> Vec<String> {
+    let hex: String = publics.iter().map(|b| format!("{b:02x}")).collect();
+    vec!["--snark-publics".into(), hex]
 }
 
 /// Compiles the Fibonacci fixture over BN128 to `pilout` with `PIL2C_EXEC`.
@@ -149,12 +156,12 @@ fn resized(proof: &SnarkProof, delta: isize) -> SnarkProof {
     changed
 }
 
-/// `verify-snark` refuses `proof` against `vkey`, saved in `dir` as `name`: another exit status
-/// than 0, and the reason it gives.
-fn refused(dir: &TestDir, name: &str, proof: &SnarkProof, vkey: &Path, reason: &str) {
+/// `verify-snark` refuses `proof` against `vkey` and `statement`, saved in `dir` as `name`: another
+/// exit status than 0, and the reason it gives.
+fn refused(dir: &TestDir, name: &str, proof: &SnarkProof, vkey: &Path, statement: &[String], reason: &str) {
     let path = dir.file(name);
     proof.save(&path).unwrap();
-    let out = verify_snark(&path, vkey);
+    let out = verify_snark(&path, vkey, statement);
     assert!(!out.status.success(), "{name}: {}", output(&out));
     assert!(output(&out).contains(reason), "{name}: {}", output(&out));
 }
@@ -169,22 +176,26 @@ fn rejected(proof: &SnarkProof, vkey: &Path, reason: &str) {
     }
 }
 
+/// What `verify-snark` says of a proof whose public is not the pinned statement's.
+const NOT_PINNED: &str = "does not match the expected (pinned) statement";
+
 /// `verify-snark` and `verify_snark_proof` refuse `proof` cut short and extended, by a byte and by a
 /// word, before the verifier runs: its bytes are not those of a proof of `vkey`.
-fn other_lengths_refused(dir: &TestDir, proof: &SnarkProof, vkey: &Path) {
+fn other_lengths_refused(dir: &TestDir, proof: &SnarkProof, vkey: &Path, statement: &[String]) {
     let not_of_the_vkey = "not those of a proof of the vkey";
     for delta in [-32, -1, 1, 32] {
         let changed = resized(proof, delta);
-        refused(dir, &format!("resized{delta}.bin"), &changed, vkey, not_of_the_vkey);
+        refused(dir, &format!("resized{delta}.bin"), &changed, vkey, statement, not_of_the_vkey);
         rejected(&changed, vkey, not_of_the_vkey);
     }
 }
 
 /// `verify-snark` does not verify the proof at `proof` when the pilfflonk verifier cannot run, its
 /// directory (`PILFFLONK_JS`) one without it: the verification fails, and does not reject the proof.
-fn fails_without_its_verifier(dir: &TestDir, proof: &Path, vkey: &Path) {
+fn fails_without_its_verifier(dir: &TestDir, proof: &Path, vkey: &Path, statement: &[String]) {
     let out = Command::new(env!("CARGO_BIN_EXE_proofman-cli"))
         .args(["verify-snark", "-p", proof.to_str().unwrap(), "-k", vkey.to_str().unwrap()])
+        .args(statement)
         .env("PILFFLONK_JS", &dir.0)
         .output()
         .expect("proofman-cli runs");
@@ -236,18 +247,22 @@ fn verify_snark_accepts_a_pilfflonk_proof_and_refuses_every_change() {
     let read_json = ProofJson::from_json_str(&proof_json.to_string()).unwrap();
     assert_eq!(Proof::from_json(&read_json, &names).unwrap(), proved.proof);
 
-    let out = verify_snark(&path, &vkey_path);
+    let statement = publics_statement(&proof.public_snark_bytes);
+    let out = verify_snark(&path, &vkey_path, &statement);
     assert!(out.status.success(), "{}", output(&out));
     assert!(output(&out).contains("SNARK proof was verified"), "{}", output(&out));
     assert!(verify_snark_proof(&back, &vkey_path).is_ok());
 
     let not_verified = "SNARK proof was not verified";
-    refused(&dir, "evaluation.bin", &with_an_evaluation_changed(&proof, &vkey), &vkey_path, not_verified);
-    refused(&dir, "public.bin", &with_a_public_changed(&proof), &vkey_path, not_verified);
-    refused(&dir, "other_vkey.bin", &proof, &other_vkey, not_verified);
+    let changed = with_a_public_changed(&proof);
+    refused(&dir, "evaluation.bin", &with_an_evaluation_changed(&proof, &vkey), &vkey_path, &statement, not_verified);
+    refused(&dir, "public.bin", &changed, &vkey_path, &statement, NOT_PINNED);
+    let changed_statement = publics_statement(&changed.public_snark_bytes);
+    refused(&dir, "public_pinned.bin", &changed, &vkey_path, &changed_statement, not_verified);
+    refused(&dir, "other_vkey.bin", &proof, &other_vkey, &statement, not_verified);
     rejected(&with_an_evaluation_changed(&proof, &vkey), &vkey_path, "the pilfflonk verifier rejects it");
-    other_lengths_refused(&dir, &proof, &vkey_path);
-    fails_without_its_verifier(&dir, &path, &vkey_path);
+    other_lengths_refused(&dir, &proof, &vkey_path, &statement);
+    fails_without_its_verifier(&dir, &path, &vkey_path, &statement);
 }
 
 /// The vkey at `path` with its first fixed commitment `f0` = (x, y) as (x, q − y), and its digest resealed:
@@ -295,21 +310,30 @@ fn prove_snark_wraps_a_vadcop_final_proof_in_pilfflonk() {
     let solidity_publics = &vadcop_publics[1..1 + vadcop_publics[0] as usize];
     assert_eq!(proof.public_bytes, get_public_bytes_solidity(&publics_info, solidity_publics).unwrap());
 
-    let out = verify_snark(&path, &vkey_path);
+    // The statement: the key's rootC and, if it commits to one, the program VK.
+    let info = proving_key_snark.join("publics_info.json");
+    let rootc = proving_key_snark.join("vadcop_final.verkey.json");
+    let mut statement = vec!["--publics-info", info.to_str().unwrap(), "--rootc", rootc.to_str().unwrap()];
+    let program_vk = serde_json::to_string(&publics_info.program_vk(solidity_publics).unwrap()).unwrap();
+    if publics_info.definitions.iter().any(|def| def.verification_key) {
+        statement.extend(["--program-vk", &program_vk]);
+    }
+    let statement: Vec<String> = statement.into_iter().map(String::from).collect();
+    let out = verify_snark(&path, &vkey_path, &statement);
     assert!(out.status.success(), "{}", output(&out));
 
     let not_verified = "SNARK proof was not verified";
-    refused(&dir, "evaluation.bin", &with_an_evaluation_changed(&proof, &vkey), &vkey_path, not_verified);
-    refused(&dir, "public.bin", &with_a_public_changed(&proof), &vkey_path, not_verified);
+    refused(&dir, "evaluation.bin", &with_an_evaluation_changed(&proof, &vkey), &vkey_path, &statement, not_verified);
+    refused(&dir, "public.bin", &with_a_public_changed(&proof), &vkey_path, &statement, NOT_PINNED);
     rejected(&with_a_public_changed(&proof), &vkey_path, "the pilfflonk verifier rejects it");
-    other_lengths_refused(&dir, &proof, &vkey_path);
-    fails_without_its_verifier(&dir, &path, &vkey_path);
+    other_lengths_refused(&dir, &proof, &vkey_path, &statement);
+    fails_without_its_verifier(&dir, &path, &vkey_path, &statement);
     // Another key's vkey, of the same shape: its first fixed commitment negated, and resealed.
     let other_vkey = dir.file("other.vkey.json");
     fs::write(&other_vkey, serde_json::to_string_pretty(&with_a_fixed_commitment_negated(&vkey_path)).unwrap())
         .unwrap();
     let other = dir.file("other_vkey.bin");
     proof.save(&other).unwrap();
-    let out = verify_snark(&other, &other_vkey);
+    let out = verify_snark(&other, &other_vkey, &statement);
     assert!(!out.status.success() && output(&out).contains(not_verified), "{}", output(&out));
 }

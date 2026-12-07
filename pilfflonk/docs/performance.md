@@ -588,7 +588,9 @@ target/release/proofman-setup setup-snark -b $B/build --final-snark pilfflonk --
 target/release/proofman-cli prove-snark -p $B/proofs/vadcop_final_proof.bin -k $B/build/provingKeySnark \
     -o $B/wrap
 target/release/proofman-cli verify-snark -p $B/wrap/snark_proof.bin \
-    -k $B/build/provingKeySnark/final/provingKey/final/pilfflonk/pilfflonk.vkey.json
+    -k $B/build/provingKeySnark/final/provingKey/final/pilfflonk/pilfflonk.vkey.json \
+    --publics-info $B/build/provingKeySnark/publics_info.json \
+    --rootc $B/build/provingKeySnark/vadcop_final.verkey.json --program-vk '[<rom_root>]'
 ```
 
 `setup-snark` sets up the key's recursivef, and its wrap needs 15,204,438 powers `[τ^i]₁`, a ptau of
