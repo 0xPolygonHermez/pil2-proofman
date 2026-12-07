@@ -22,8 +22,8 @@ public:
     std::vector<RawFr::Element> out;
     std::vector<uint64_t> out3;
 
-    TranscriptBN128(uint64_t arity, bool custom) : state(1, RawFr::field.zero()), out(1, RawFr::field.zero()) {
-        transcriptArity = custom ? arity : 16;
+    TranscriptBN128(uint64_t arity) : state(1, RawFr::field.zero()), out(1, RawFr::field.zero()) {
+        transcriptArity = arity;
     }
     
     void put(Goldilocks::Element *input, uint64_t size);

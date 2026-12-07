@@ -474,24 +474,107 @@ __global__ void __getPermutationFieldsWarp(uint64_t n, uint64_t nBits, Goldilock
 }
 
 
-TranscriptGL_GPU::TranscriptGL_GPU(uint64_t arity, bool custom, cudaStream_t stream, bool parallel){
+// ─── Poseidon sponge ─────────────────────────────────────────────────────────
 
-        this->arity = arity;
-        this->parallel = parallel;
-        transcriptStateSize = HASH_SIZE;
-        transcriptPendingSize = TRX_PENDING_SIZE(arity);
-        transcriptOutSize = TRX_OUT_SIZE(arity);
-
-        CHECKCUDAERR(cudaMalloc((void**)&state, transcriptOutSize * sizeof(Goldilocks::Element)));
-        CHECKCUDAERR(cudaMalloc((void**)&pending, transcriptPendingSize * sizeof(Goldilocks::Element)));
-        CHECKCUDAERR(cudaMalloc((void**)&out, transcriptOutSize * sizeof(Goldilocks::Element)));
-        CHECKCUDAERR(cudaMalloc((void**)&pending_cursor, sizeof(uint)));
-        CHECKCUDAERR(cudaMalloc((void**)&out_cursor, sizeof(uint)));
-        CHECKCUDAERR(cudaMalloc((void**)&b3, sizeof(Blake3TrxStateGPU)));
-
-        reset(stream);
+SpongeTranscriptGPU::SpongeTranscriptGPU(HashFamily family, uint32_t arity, bool parallel)
+    : family(static_cast<uint8_t>(family)), arity(arity), pendingSize(TRX_PENDING_SIZE(arity)), outSize(TRX_OUT_SIZE(arity)),
+      parallel(parallel)
+{
+    CHECKCUDAERR(cudaMalloc((void**)&state, outSize * sizeof(Goldilocks::Element)));
+    CHECKCUDAERR(cudaMalloc((void**)&pending, pendingSize * sizeof(Goldilocks::Element)));
+    CHECKCUDAERR(cudaMalloc((void**)&out, outSize * sizeof(Goldilocks::Element)));
+    CHECKCUDAERR(cudaMalloc((void**)&pending_cursor, sizeof(uint)));
+    CHECKCUDAERR(cudaMalloc((void**)&out_cursor, sizeof(uint)));
 }
 
+SpongeTranscriptGPU::~SpongeTranscriptGPU()
+{
+    CHECKCUDAERR(cudaFree(state));
+    CHECKCUDAERR(cudaFree(pending));
+    CHECKCUDAERR(cudaFree(out));
+    CHECKCUDAERR(cudaFree(pending_cursor));
+    CHECKCUDAERR(cudaFree(out_cursor));
+}
+
+void SpongeTranscriptGPU::reset(cudaStream_t stream)
+{
+    cudaMemsetAsync(state, 0, outSize * sizeof(Goldilocks::Element), stream);
+    cudaMemsetAsync(pending, 0, pendingSize * sizeof(Goldilocks::Element), stream);
+    cudaMemsetAsync(out, 0, outSize * sizeof(Goldilocks::Element), stream);
+    cudaMemsetAsync(pending_cursor, 0, sizeof(uint), stream);
+    cudaMemsetAsync(out_cursor, 0, sizeof(uint), stream);
+}
+
+void SpongeTranscriptGPU::put(Goldilocks::Element *input, uint64_t size, cudaStream_t stream)
+{
+    if (parallel)
+        _addWarp<<<1, 32, 0, stream>>>(input, size, state, pending, out, pending_cursor, out_cursor, arity, family);
+    else
+        _add<<<1, 1, 0, stream>>>(input, size, state, pending, out, pending_cursor, out_cursor, arity, family);
+}
+
+void SpongeTranscriptGPU::put2(Goldilocks::Element *input1, uint64_t size1, Goldilocks::Element *input2, uint64_t size2, cudaStream_t stream)
+{
+    if (parallel)
+        _add2Warp<<<1, 32, 0, stream>>>(input1, size1, input2, size2, state, pending, out, pending_cursor, out_cursor, arity, family);
+    else
+        _add2<<<1, 1, 0, stream>>>(input1, size1, input2, size2, state, pending, out, pending_cursor, out_cursor, arity, family);
+}
+
+void SpongeTranscriptGPU::getField(uint64_t *output, cudaStream_t stream)
+{
+    if (parallel)
+        _getFieldWarp<<<1, 32, 0, stream>>>(output, state, pending, out, pending_cursor, out_cursor, arity, family);
+    else
+        _getField<<<1, 1, 0, stream>>>(output, state, pending, out, pending_cursor, out_cursor, arity, family);
+}
+
+void SpongeTranscriptGPU::getState(Goldilocks::Element *output, uint64_t nOutputs, cudaStream_t stream)
+{
+    if (parallel)
+        __getStateWarp<<<1, 32, 0, stream>>>(output, nOutputs, state, pending, out, pending_cursor, out_cursor, arity, family);
+    else
+        __getState<<<1, 1, 0, stream>>>(output, nOutputs, state, pending, out, pending_cursor, out_cursor, arity, family);
+}
+
+void SpongeTranscriptGPU::permutationFields(uint64_t n, uint64_t nBits, Goldilocks::Element *fields, cudaStream_t stream)
+{
+    if (parallel)
+        __getPermutationFieldsWarp<<<1, 32, 0, stream>>>(n, nBits, fields, state, pending, out, pending_cursor, out_cursor, arity, family);
+    else
+        __getPermutationFields<<<1, 1, 0, stream>>>(n, nBits, fields, state, pending, out, pending_cursor, out_cursor, arity, family);
+}
+
+// ─── blake3 ──────────────────────────────────────────────────────────────────
+
+Blake3TranscriptGPU::Blake3TranscriptGPU() { CHECKCUDAERR(cudaMalloc((void**)&b3, sizeof(Blake3TrxStateGPU))); }
+Blake3TranscriptGPU::~Blake3TranscriptGPU() { CHECKCUDAERR(cudaFree(b3)); }
+void Blake3TranscriptGPU::reset(cudaStream_t stream) { _b3Reset<<<1, 1, 0, stream>>>(b3); }  // Hasher::init is a device function
+void Blake3TranscriptGPU::put(Goldilocks::Element *input, uint64_t size, cudaStream_t stream) { _b3Add<<<1, 1, 0, stream>>>(input, size, b3); }
+void Blake3TranscriptGPU::put2(Goldilocks::Element *input1, uint64_t size1, Goldilocks::Element *input2, uint64_t size2, cudaStream_t stream) {
+    _b3Add2<<<1, 1, 0, stream>>>(input1, size1, input2, size2, b3);
+}
+void Blake3TranscriptGPU::getField(uint64_t *output, cudaStream_t stream) { _b3GetField<<<1, 1, 0, stream>>>(output, b3); }
+void Blake3TranscriptGPU::getState(Goldilocks::Element *output, uint64_t nOutputs, cudaStream_t stream) {
+    _b3GetState<<<1, 1, 0, stream>>>(output, nOutputs, b3);
+}
+void Blake3TranscriptGPU::permutationFields(uint64_t n, uint64_t nBits, Goldilocks::Element *fields, cudaStream_t stream) {
+    _b3GetPermutationFields<<<1, 1, 0, stream>>>(n, nBits, fields, b3);
+}
+
+// ─── TranscriptGL_GPU ────────────────────────────────────────────────────────
+
+TranscriptGL_GPU::TranscriptGL_GPU(uint64_t arity, cudaStream_t stream, bool parallel)
+{
+    const HashFamily h = get_hash_family();
+    switch (h) {
+        case HashFamily::Poseidon1:
+        case HashFamily::Poseidon2: backend = std::make_unique<SpongeTranscriptGPU>(h, (uint32_t)arity, parallel); break;
+        case HashFamily::Blake3:    backend = std::make_unique<Blake3TranscriptGPU>(); break;
+        default: zklog.error(std::string("TranscriptGL_GPU: no transcript for ") + toString(h)); exitProcess(); exit(-1);
+    }
+    reset(stream);
+}
 
 void TranscriptGL_GPU::init_const(uint32_t* gpu_ids, uint32_t num_gpu_ids, uint32_t arity_init)
 {
@@ -532,73 +615,9 @@ void TranscriptGL_GPU::init_const(uint32_t* gpu_ids, uint32_t num_gpu_ids, uint3
     cudaSetDevice(deviceId);
 }
 
-void TranscriptGL_GPU::put(Goldilocks::Element *input, uint64_t size, cudaStream_t stream)
-{
-    if (get_hash_family() == HashFamily::Blake3) {
-        _b3Add<<<1, 1, 0, stream>>>(input, size, b3);
-        return;
-    }
-    if (parallel)
-        _addWarp<<<1, 32, 0, stream>>>(input, size, state, pending, out, pending_cursor, out_cursor, arity, static_cast<uint8_t>(get_hash_family()));
-    else
-        _add<<<1,1, 0, stream>>>(input, size, state, pending, out, pending_cursor, out_cursor, arity, static_cast<uint8_t>(get_hash_family()));
-}
-
-void TranscriptGL_GPU::put2(Goldilocks::Element *input1, uint64_t size1, Goldilocks::Element *input2, uint64_t size2, cudaStream_t stream)
-{
-    if (get_hash_family() == HashFamily::Blake3) {
-        _b3Add2<<<1, 1, 0, stream>>>(input1, size1, input2, size2, b3);
-        return;
-    }
-    if (parallel)
-        _add2Warp<<<1, 32, 0, stream>>>(input1, size1, input2, size2, state, pending, out, pending_cursor, out_cursor, arity, static_cast<uint8_t>(get_hash_family()));
-    else
-        _add2<<<1,1, 0, stream>>>(input1, size1, input2, size2, state, pending, out, pending_cursor, out_cursor, arity, static_cast<uint8_t>(get_hash_family()));
-}
-
-void TranscriptGL_GPU::getField(uint64_t* output, cudaStream_t stream)
-{
-    if (get_hash_family() == HashFamily::Blake3) {
-        _b3GetField<<<1, 1, 0, stream>>>(output, b3);
-        return;
-    }
-    if (parallel)
-        _getFieldWarp<<<1, 32, 0, stream>>>(output, state, pending, out, pending_cursor, out_cursor, arity, static_cast<uint8_t>(get_hash_family()));
-    else
-        _getField<<<1, 1, 0, stream>>>(output, state, pending, out, pending_cursor, out_cursor, arity, static_cast<uint8_t>(get_hash_family()));
-}
-
-void TranscriptGL_GPU::getState(Goldilocks::Element* output, cudaStream_t stream) {
-    if (get_hash_family() == HashFamily::Blake3) {
-        _b3GetState<<<1, 1, 0, stream>>>(output, transcriptStateSize, b3);
-        return;
-    }
-    if (parallel)
-        __getStateWarp<<<1, 32, 0, stream>>>(output, transcriptStateSize, state, pending, out, pending_cursor, out_cursor, arity, static_cast<uint8_t>(get_hash_family()));
-    else
-        __getState<<<1, 1, 0, stream>>>(output, transcriptStateSize, state, pending, out, pending_cursor, out_cursor, arity, static_cast<uint8_t>(get_hash_family()));
-}
-
-void TranscriptGL_GPU::getState(Goldilocks::Element* output, uint64_t nOutputs, cudaStream_t stream) {
-    if (get_hash_family() == HashFamily::Blake3) {
-        _b3GetState<<<1, 1, 0, stream>>>(output, nOutputs, b3);
-        return;
-    }
-    if (parallel)
-        __getStateWarp<<<1, 32, 0, stream>>>(output, nOutputs, state, pending, out, pending_cursor, out_cursor, arity, static_cast<uint8_t>(get_hash_family()));
-    else
-        __getState<<<1, 1, 0, stream>>>(output, nOutputs, state, pending, out, pending_cursor, out_cursor, arity, static_cast<uint8_t>(get_hash_family()));
-}
-
 void TranscriptGL_GPU::getPermutations(uint64_t *res, uint64_t n, uint64_t nBits, Goldilocks::Element* perm_scratch, cudaStream_t stream)
 {
-    if (get_hash_family() == HashFamily::Blake3) {
-        _b3GetPermutationFields<<<1, 1, 0, stream>>>(n, nBits, perm_scratch, b3);
-    } else if (parallel) {
-        __getPermutationFieldsWarp<<<1, 32, 0, stream>>>(n, nBits, perm_scratch, state, pending, out, pending_cursor, out_cursor, arity, static_cast<uint8_t>(get_hash_family()));
-    } else {
-        __getPermutationFields<<<1, 1, 0, stream>>>(n, nBits, perm_scratch, state, pending, out, pending_cursor, out_cursor, arity, static_cast<uint8_t>(get_hash_family()));
-    }
+    backend->permutationFields(n, nBits, perm_scratch, stream);
     // The squeeze is sequential; the bit extraction is one thread per query.
     if (n > 0) _permutationBits<<<(uint32_t)((n + 255) / 256), 256, 0, stream>>>(res, n, nBits, perm_scratch);
 }

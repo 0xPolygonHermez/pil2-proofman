@@ -67,7 +67,6 @@ struct StirParams
     uint64_t lastLevelVerification;
     bool merkleTreeCustom;
     uint64_t transcriptArity;
-    bool hashCommits;   // absorb hash(p) instead of p into the transcript
 
     uint64_t M() const { return logFoldingFactors.size(); }
 };
@@ -87,7 +86,6 @@ inline StirParams stirParamsFromStarkInfo(const StarkInfo &starkInfo)
     params.lastLevelVerification = starkInfo.starkStruct.lastLevelVerification;
     params.merkleTreeCustom = starkInfo.starkStruct.merkleTreeCustom;
     params.transcriptArity = starkInfo.starkStruct.transcriptArity;
-    params.hashCommits = starkInfo.starkStruct.hashCommits;
     return params;
 }
 
@@ -210,7 +208,7 @@ void STIR<ElementType>::prove(StirProof<ElementType> &proof, const StirParams &p
         grinding(nonce, (const uint64_t *)&c[0], params.grindingBitsQueries[i - 1]);
         proof.nonces[i - 1] = nonce;
 
-        TranscriptType transcriptQueries(params.transcriptArity, params.merkleTreeCustom);
+        TranscriptType transcriptQueries(params.transcriptArity);
         transcriptQueries.put(&c[0], FIELD_EXTENSION);
         transcriptQueries.put((Goldilocks::Element *)&nonce, 1);
 
@@ -305,18 +303,11 @@ void STIR<ElementType>::prove(StirProof<ElementType> &proof, const StirParams &p
     const std::vector<Goldilocks::Element> &p = prover.gHat_next();
     assert(p.size() == proof.finalPol.size());
     std::memcpy(proof.finalPol.data(), p.data(), p.size() * sizeof(Goldilocks::Element));
-    if (!params.hashCommits)
-    {
-        transcript.put(proof.finalPol.data(), proof.finalPol.size());
-    }
-    else
-    {
-        TranscriptType transcriptHash(params.transcriptArity, params.merkleTreeCustom);
-        transcriptHash.put(proof.finalPol.data(), proof.finalPol.size());
-        ElementType hash[HASH_SIZE];
-        transcriptHash.getState(hash);
-        transcript.put(hash, HASH_SIZE);
-    }
+    TranscriptType transcriptHash(params.transcriptArity);
+    transcriptHash.put(proof.finalPol.data(), proof.finalPol.size());
+    ElementType hash[HASH_SIZE];
+    transcriptHash.getState(hash);
+    transcript.put(hash, HASH_SIZE);
 
     // r_shift^{M,1..t_{M−1}} ← L_{M−1}^{k_{M−1}}: the verifier checks Fold(f_{M−1}, k_{M-1}, r^fold_{M−1})(r_shift)
     // = p(r_shift), so it needs the cosets of f_{M−1}'s oracle at these points.
@@ -405,7 +396,7 @@ bool STIR<ElementType>::verify(const StirProof<ElementType> &proof, const StirPa
         uint64_t nonce = proof.nonces[i - 1];
         if (checkGrinding && !checkGrinding((const uint64_t *)&c[0], nonce, params.grindingBitsQueries[i - 1])) return false;
 
-        TranscriptType transcriptQueries(params.transcriptArity, params.merkleTreeCustom);
+        TranscriptType transcriptQueries(params.transcriptArity);
         transcriptQueries.put(&c[0], FIELD_EXTENSION);
         transcriptQueries.put((Goldilocks::Element *)&nonce, 1);
         raw.assign(params.numQueries[i - 1], 0);
@@ -537,19 +528,12 @@ bool STIR<ElementType>::verify(const StirProof<ElementType> &proof, const StirPa
     // p in the clear, then the only explicit equality check of the whole protocol:
     //   Fold(f_{M−1}, k_{M−1}, r^fold_{M−1})(r_shift) = p(r_shift).
     if (proof.finalPol.size() != dFinal * FIELD_EXTENSION) return fail("wrong size for the final polynomial");
-    if (!params.hashCommits)
-    {
-        put(proof.finalPol);
-    }
-    else
-    {
-        TranscriptType transcriptHash(params.transcriptArity, params.merkleTreeCustom);
-        std::vector<Goldilocks::Element> copy(proof.finalPol.begin(), proof.finalPol.end());
-        transcriptHash.put(copy.data(), copy.size());
-        ElementType hash[HASH_SIZE];
-        transcriptHash.getState(hash);
-        transcript.put(hash, HASH_SIZE);
-    }
+    TranscriptType transcriptHash(params.transcriptArity);
+    std::vector<Goldilocks::Element> copy(proof.finalPol.begin(), proof.finalPol.end());
+    transcriptHash.put(copy.data(), copy.size());
+    ElementType hash[HASH_SIZE];
+    transcriptHash.getState(hash);
+    transcript.put(hash, HASH_SIZE);
 
     std::vector<uint64_t> raw;
     if (!deriveShiftQueries(M, raw)) return fail("invalid grinding in the final round");

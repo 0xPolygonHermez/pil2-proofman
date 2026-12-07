@@ -2,10 +2,12 @@
 #include "utils.hpp"
 #include "timer.hpp"
 #include "zklog.hpp"
+#include "hash_family.hpp"
 #include "exit_process.hpp"
 #include "expressions_pack.hpp"
 #include "grinding_launch.hpp"
 #include "stir/stir_layout.hpp"
+#include "deep.hpp"
 
 StarkInfo::StarkInfo(string file, bool final_, bool recursive_, bool verify_constraints_, bool verify_, bool gpu_)
 {
@@ -20,41 +22,31 @@ StarkInfo::StarkInfo(string file, bool final_, bool recursive_, bool verify_cons
     json starkInfoJson;
     file2json(file, starkInfoJson);
     load(starkInfoJson);
+
+    if (!verify_constraints_) deepTables = std::make_shared<const DeepTables>(buildDeepTables(*this));
 }
 
 void StarkInfo::load(json j)
-{   
+{
+    if (!j.contains("keyVersion") || j["keyVersion"] != STARK_INFO_KEY_VERSION) {
+        string got = j.contains("keyVersion") ? j["keyVersion"].dump() : "absent";
+        zklog.error("StarkInfo::load() keyVersion " + got + ", this prover reads " + to_string(STARK_INFO_KEY_VERSION) + ": regenerate the setup");
+        exitProcess();
+    }
     starkStruct.nBits = j["starkStruct"]["nBits"];
     starkStruct.nBitsExt = j["starkStruct"]["nBitsExt"];
     starkStruct.verificationHashType = j["starkStruct"]["verificationHashType"];
-    if(starkStruct.verificationHashType == "BN128") {
-        if(j["starkStruct"].contains("merkleTreeArity")) {
-            starkStruct.merkleTreeArity = j["starkStruct"]["merkleTreeArity"];
-            starkStruct.transcriptArity = j["starkStruct"]["transcriptArity"];
-        } else {
-            starkStruct.merkleTreeArity = 16;
-            starkStruct.transcriptArity = 16;
+    starkStruct.merkleTreeArity = j["starkStruct"]["merkleTreeArity"];
+    starkStruct.transcriptArity = j["starkStruct"]["transcriptArity"];
+    starkStruct.merkleTreeCustom = j["starkStruct"]["merkleTreeCustom"];
+    starkStruct.lastLevelVerification = j["starkStruct"]["lastLevelVerification"];
+    // The kernels hash with the process-global family: refuse a key committed with another.
+    if (j["starkStruct"].contains("commitmentHash") && g_hash_family != HashFamily::Undefined) {
+        HashFamily h = hashFamilyFromString(j["starkStruct"]["commitmentHash"].get<std::string>());
+        if (h != g_hash_family) {
+            zklog.error(string("StarkInfo::load() the key commits with ") + toString(h) + ", this process hashes with " + toString(g_hash_family));
+            exitProcess();
         }
-        if(j["starkStruct"].contains("merkleTreeCustom")) {
-            starkStruct.merkleTreeCustom = j["starkStruct"]["merkleTreeCustom"];
-        } else {
-            starkStruct.merkleTreeCustom = false;
-        }
-        if(j["starkStruct"].contains("lastLevelVerification")) {
-            starkStruct.lastLevelVerification = j["starkStruct"]["lastLevelVerification"];
-        } else {
-            starkStruct.lastLevelVerification = 0;
-        }
-    } else {
-        starkStruct.merkleTreeArity = j["starkStruct"]["merkleTreeArity"];
-        starkStruct.transcriptArity = j["starkStruct"]["transcriptArity"];
-        starkStruct.merkleTreeCustom = j["starkStruct"]["merkleTreeCustom"];
-        starkStruct.lastLevelVerification = j["starkStruct"]["lastLevelVerification"];
-    }
-    if(j["starkStruct"].contains("hashCommits")) {
-        starkStruct.hashCommits = j["starkStruct"]["hashCommits"];
-    } else {
-        starkStruct.hashCommits = false;
     }
 
     std::string lowDegreeTest = j["starkStruct"].contains("lowDegreeTest") ? j["starkStruct"]["lowDegreeTest"].get<std::string>() : "FRI";
@@ -115,7 +107,6 @@ void StarkInfo::load(json j)
 
     nConstraints = j["nConstraints"];
 
-    deepExpId = j["deepExpId"];
     cExpId = j["cExpId"];
 
 
@@ -135,14 +126,10 @@ void StarkInfo::load(json j)
         openingPoints.push_back(j["openingPoints"][i]);
     }
 
-    for(uint64_t i = 0; i < j["boundaries"].size(); i++) {
-        Boundary b;
-        b.name = j["boundaries"][i]["name"];
-        if(b.name == string("everyFrame")) {
-            b.offsetMin = j["boundaries"][i]["offsetMin"];
-            b.offsetMax = j["boundaries"][i]["offsetMax"];
-        }
-        boundaries.push_back(b);
+    const json &boundaries = j["boundaries"];
+    if (!(boundaries.is_array() && boundaries.size() == 1 && boundaries[0].is_object() && boundaries[0].value("name", "") == "everyRow")) {
+        zklog.error("StarkInfo::load() a STARK key has the everyRow boundary only: regenerate the setup");
+        exitProcess();
     }
 
     for (uint64_t i = 0; i < j["challengesMap"].size(); i++) 
@@ -174,11 +161,7 @@ void StarkInfo::load(json j)
         map.name = j["airgroupValuesMap"][i]["name"];
         map.stage = j["airgroupValuesMap"][i]["stage"];
         airgroupValuesMap.push_back(map);
-        if(map.stage == 1) {
-            airgroupValuesSize += 1;
-        } else {
-            airgroupValuesSize += FIELD_EXTENSION;
-        }
+        airgroupValuesSize += valueDim(map);
     }
 
     airValuesSize = 0;
@@ -188,11 +171,7 @@ void StarkInfo::load(json j)
         map.name = j["airValuesMap"][i]["name"];
         map.stage = j["airValuesMap"][i]["stage"];
         airValuesMap.push_back(map);
-        if(map.stage == 1) {
-            airValuesSize += 1;
-        } else {
-            airValuesSize += FIELD_EXTENSION;
-        }
+        airValuesSize += valueDim(map);
     }
 
     proofValuesSize = 0;
@@ -202,11 +181,7 @@ void StarkInfo::load(json j)
         map.name = j["proofValuesMap"][i]["name"];
         map.stage = j["proofValuesMap"][i]["stage"];
         proofValuesMap.push_back(map);
-        if(map.stage == 1) {
-            proofValuesSize += 1;
-        } else {
-            proofValuesSize += FIELD_EXTENSION;
-        }
+        proofValuesSize += valueDim(map);
     }
 
     for (uint64_t i = 0; i < j["cmPolsMap"].size(); i++) 
@@ -741,7 +716,7 @@ void StarkInfo::setMapOffsets() {
 
     uint64_t maxSizeHelper = 0;
     if(gpu) {
-        maxSizeHelper += boundaries.size() * NExtended;
+        maxSizeHelper += NExtended;
         mapOffsets[std::make_pair("zi", true)] = mapTotalN;
     }
     
@@ -833,31 +808,24 @@ void StarkInfo::setMapOffsets() {
 }
 
 void StarkInfo::setMemoryExpressions(uint64_t nTmp1, uint64_t nTmp3) {
-    uint64_t mapBuffHelper;
-    if(verify) {
-        maxNBlocks = 1;
-        nrowsPack = starkStruct.nQueries;
-        mapBuffHelper = mapTotalN;
+    uint64_t mapBuffHelper =  mapOffsets[std::make_pair("mem_exps", false)];
+    if(!gpu) {
+        nrowsPack = NROWS_PACK;
+        maxNBlocks = omp_get_max_threads();
     } else {
-        mapBuffHelper =  mapOffsets[std::make_pair("mem_exps", false)];
-        if(!gpu) {
-            nrowsPack = NROWS_PACK;
-            maxNBlocks = omp_get_max_threads();
-        } else {
-            nrowsPack = 256;
-            maxNBlocks = 512;
+        nrowsPack = 256;
+        maxNBlocks = 512;
 
-            uint64_t tmpsUsed = nTmp1 + (nTmp3 + 2) * FIELD_EXTENSION;
-            // The interpreter's grid is sized as if cm3/mt3 still sat below q: same grid, never more memory.
-            uint64_t NExtended = 1ull << starkStruct.nBitsExt;
-            uint64_t cm3Above = inplaceStageCommit ? NExtended * mapSectionsN["cm3"] + alignRegion(getNumNodesMTCommit(NExtended)) : 0;
-            uint64_t maxTotal = (recursive ? mapTotalN + (1 << 26) : mapTotalN + (1 << 25)) - cm3Above;
-            while((mapBuffHelper + tmpsUsed * nrowsPack * maxNBlocks) > maxTotal) {
-                if (nrowsPack > 128) {
-                    nrowsPack /= 2;
-                } else {
-                    maxNBlocks /= 2;
-                }
+        uint64_t tmpsUsed = nTmp1 + (nTmp3 + 2) * FIELD_EXTENSION;
+        // The interpreter's grid is sized as if cm3/mt3 still sat below q: same grid, never more memory.
+        uint64_t NExtended = 1ull << starkStruct.nBitsExt;
+        uint64_t cm3Above = inplaceStageCommit ? NExtended * mapSectionsN["cm3"] + alignRegion(getNumNodesMTCommit(NExtended)) : 0;
+        uint64_t maxTotal = (recursive ? mapTotalN + (1 << 26) : mapTotalN + (1 << 25)) - cm3Above;
+        while((mapBuffHelper + tmpsUsed * nrowsPack * maxNBlocks) > maxTotal) {
+            if (nrowsPack > 128) {
+                nrowsPack /= 2;
+            } else {
+                maxNBlocks /= 2;
             }
         }
     }
@@ -956,12 +924,8 @@ opType string2opType(const string s)
         return Zi;
     if(s == "eval")
         return eval;
-    if(s == "xDivXSubXi") 
-        return xDivXSubXi;
     if(s == "q") 
         return q;
-    if(s == "f") 
-        return f;
     if(s == "proofvalue")
         return proofvalue;
     zklog.error("string2opType() found invalid string=" + s);
@@ -996,14 +960,8 @@ string opType2string(const opType op)
         return "Zi";
     if(op == opType::eval)
         return "eval";
-    if(op == opType::xDivXSubXi) 
-        return "xDivXSubXi";
     if(op == opType::q)
         return "q";
-    if(op == opType::f)
-        return "f";
-    if(op == opType::eval)
-        return "eval";
     if(op == opType::proofvalue)
         return "proofvalue";
 

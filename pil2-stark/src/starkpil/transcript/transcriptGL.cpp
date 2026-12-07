@@ -2,144 +2,133 @@
 #include "blake3_goldilocks.hpp"
 #include "math.h"
 
-void TranscriptGL::put(Goldilocks::Element *input, uint64_t size)
+// ─── Poseidon sponge ─────────────────────────────────────────────────────────
+
+SpongeTranscriptGL::SpongeTranscriptGL(HashFamily family, uint32_t arity)
+    : family(family), arity(arity), stateSize(HASH_SIZE), pendingSize(4 * (arity - 1)), outSize(4 * arity),
+      st(outSize, Goldilocks::zero()), pending(pendingSize, Goldilocks::zero()), out(outSize, Goldilocks::zero()),
+      inputs(outSize)
 {
-    for (uint64_t i = 0; i < size; i++)
-    {
-        _add1(input[i]);
-    }
 }
 
-void TranscriptGL::_updateState() 
+void SpongeTranscriptGL::updateState()
 {
-    while(pending_cursor < transcriptPendingSize) {
-        pending[pending_cursor] = Goldilocks::zero();
-        pending_cursor++;
+    while (pendingCursor < pendingSize) {
+        pending[pendingCursor] = Goldilocks::zero();
+        pendingCursor++;
     }
-    std::memcpy(inputs, pending, transcriptPendingSize * sizeof(Goldilocks::Element));
-    std::memcpy(&inputs[transcriptPendingSize], state, transcriptStateSize * sizeof(Goldilocks::Element));
-    switch (get_hash_family()) {
-    case HashFamily::Poseidon1:
-        switch(arity) {
-            case 2: PoseidonGoldilocks<8>::permute((Goldilocks::Element(&)[8])*out, (const Goldilocks::Element(&)[8])*inputs, PoseidonMode::Scalar);   break;
-            case 3: PoseidonGoldilocks<12>::permute((Goldilocks::Element(&)[12])*out, (const Goldilocks::Element(&)[12])*inputs, PoseidonMode::Scalar); break;
-            case 4: PoseidonGoldilocks<16>::permute((Goldilocks::Element(&)[16])*out, (const Goldilocks::Element(&)[16])*inputs, PoseidonMode::Scalar); break;
-            default: zklog.error("TranscriptGL::_updateState: Poseidon1 supports arity 2, 3 or 4"); exitProcess(); exit(-1);
-        }
-        break;
-    case HashFamily::Poseidon2:
-        switch(arity) {
-            case 2: Poseidon2Goldilocks<8>::permute((Goldilocks::Element(&)[8])*out, (const Goldilocks::Element(&)[8])*inputs, Poseidon2Mode::Scalar);   break;
-            case 3: Poseidon2Goldilocks<12>::permute((Goldilocks::Element(&)[12])*out, (const Goldilocks::Element(&)[12])*inputs, Poseidon2Mode::Scalar); break;
-            case 4: Poseidon2Goldilocks<16>::permute((Goldilocks::Element(&)[16])*out, (const Goldilocks::Element(&)[16])*inputs, Poseidon2Mode::Scalar); break;
-            default: zklog.error("TranscriptGL::_updateState: Poseidon2 supports arity 2, 3 or 4"); exitProcess(); exit(-1);
-        }
-        break;
-    case HashFamily::Blake3:
-        zklog.error("TranscriptGL::_updateState: unreachable for blake3");
+    std::memcpy(inputs.data(), pending.data(), pendingSize * sizeof(Goldilocks::Element));
+    std::memcpy(&inputs[pendingSize], st.data(), stateSize * sizeof(Goldilocks::Element));
+    Goldilocks::Element *o = out.data(), *in = inputs.data();
+    const bool p1 = family == HashFamily::Poseidon1;
+    switch (arity) {
+        case 2: p1 ? PoseidonGoldilocks<8>::permute((Goldilocks::Element(&)[8])*o, (const Goldilocks::Element(&)[8])*in, PoseidonMode::Scalar)
+                   : Poseidon2Goldilocks<8>::permute((Goldilocks::Element(&)[8])*o, (const Goldilocks::Element(&)[8])*in, Poseidon2Mode::Scalar); break;
+        case 3: p1 ? PoseidonGoldilocks<12>::permute((Goldilocks::Element(&)[12])*o, (const Goldilocks::Element(&)[12])*in, PoseidonMode::Scalar)
+                   : Poseidon2Goldilocks<12>::permute((Goldilocks::Element(&)[12])*o, (const Goldilocks::Element(&)[12])*in, Poseidon2Mode::Scalar); break;
+        case 4: p1 ? PoseidonGoldilocks<16>::permute((Goldilocks::Element(&)[16])*o, (const Goldilocks::Element(&)[16])*in, PoseidonMode::Scalar)
+                   : Poseidon2Goldilocks<16>::permute((Goldilocks::Element(&)[16])*o, (const Goldilocks::Element(&)[16])*in, Poseidon2Mode::Scalar); break;
+        default: zklog.error(std::string("SpongeTranscriptGL: ") + toString(family) + " supports arity 2, 3 or 4"); exitProcess(); exit(-1);
+    }
+    outCursor = outSize;
+    std::fill(pending.begin(), pending.end(), Goldilocks::zero());
+    pendingCursor = 0;
+    std::copy(out.begin(), out.end(), st.begin());
+}
+
+void SpongeTranscriptGL::absorb(Goldilocks::Element input)
+{
+    pending[pendingCursor] = input;
+    pendingCursor++;
+    outCursor = 0;
+    if (pendingCursor == pendingSize) updateState();
+}
+
+Goldilocks::Element SpongeTranscriptGL::squeeze()
+{
+    if (outCursor == 0) updateState();
+    Goldilocks::Element res = out[(outSize - outCursor) % outSize];
+    outCursor--;
+    return res;
+}
+
+void SpongeTranscriptGL::state(Goldilocks::Element *output, uint64_t nOutputs)
+{
+    if (pendingCursor > 0) updateState();
+    std::memcpy(output, st.data(), nOutputs * sizeof(Goldilocks::Element));
+}
+
+// ─── blake3 ──────────────────────────────────────────────────────────────────
+
+void Blake3TranscriptGL::absorb(Goldilocks::Element input)
+{
+    const uint64_t w = Goldilocks::toU64(input);
+    b3.absorb(&w, 1);
+    xofValid = false;   // the stream changed; old XOF material is stale
+    offset = 0;
+    ob = 0;
+}
+
+Goldilocks::Element Blake3TranscriptGL::squeeze()
+{
+    // A refill advances only the output-block counter; the root is unchanged.
+    if (!xofValid) {
+        ob = 0;
+        b3.finalize_xof(ob, xof);
+        offset = 0;
+        xofValid = true;
+    } else if (offset == 8) {
+        ++ob;
+        b3.finalize_xof(ob, xof);
+        offset = 0;
+    }
+    return Goldilocks::fromU64(xof[offset++]);
+}
+
+void Blake3TranscriptGL::state(Goldilocks::Element *output, uint64_t nOutputs)
+{
+    // The BLAKE3 digest so far; does not consume, as the sponge does not.
+    if (nOutputs > 8) {
+        zklog.error("TranscriptGL::getState: blake3 yields at most 8 words per XOF block");
         exitProcess();
         exit(-1);
     }
-    out_cursor = transcriptOutSize;
-    std::memset(pending, 0, transcriptPendingSize * sizeof(Goldilocks::Element));
-    pending_cursor = 0;
-    std::memcpy(state, out, transcriptOutSize * sizeof(Goldilocks::Element));
+    uint64_t digest[8];
+    b3.finalize_xof(0, digest);
+    for (uint64_t i = 0; i < nOutputs; ++i) output[i] = Goldilocks::fromU64(digest[i]);
 }
 
-void TranscriptGL::_add1(Goldilocks::Element input)
-{
-    if (get_hash_family() == HashFamily::Blake3)
-    {
-        const uint64_t w = Goldilocks::toU64(input);
-        b3.absorb(&w, 1);
-        b3_xof_valid = false;   // the stream changed; old XOF material is stale
-        b3_offset = 0;
-        b3_ob = 0;
-        return;
-    }
+// ─── TranscriptGL ────────────────────────────────────────────────────────────
 
-    pending[pending_cursor] = input;
-    pending_cursor++;
-    out_cursor = 0;
-    if (pending_cursor == transcriptPendingSize)
-    {
-        _updateState();
+TranscriptGL::TranscriptGL(uint64_t arity)
+{
+    const HashFamily h = get_hash_family();
+    switch (h) {
+        case HashFamily::Poseidon1:
+        case HashFamily::Poseidon2: backend = std::make_unique<SpongeTranscriptGL>(h, (uint32_t)arity); break;
+        case HashFamily::Blake3:    backend = std::make_unique<Blake3TranscriptGL>(); break;
+        default: zklog.error(std::string("TranscriptGL: no transcript for ") + toString(h)); exitProcess(); exit(-1);
     }
+}
+
+void TranscriptGL::put(Goldilocks::Element *input, uint64_t size)
+{
+    for (uint64_t i = 0; i < size; i++) backend->absorb(input[i]);
 }
 
 void TranscriptGL::getField(uint64_t* output)
 {
-    for (int i = 0; i < 3; i++)
-    {
-        Goldilocks::Element val = getFields1();
-        output[i] = val.fe;
-    }
+    for (int i = 0; i < 3; i++) output[i] = backend->squeeze().fe;
 }
 
-void TranscriptGL::getState(Goldilocks::Element* output) {
-    if (get_hash_family() == HashFamily::Blake3)
-    {
-        // The BLAKE3 digest so far; does not consume, as the sponge does not.
-        uint64_t xof[8];
-        b3.finalize_xof(0, xof);
-        for (uint32_t i = 0; i < transcriptStateSize; ++i)
-            output[i] = Goldilocks::fromU64(xof[i]);
-        return;
-    }
-    if(pending_cursor > 0) {
-        _updateState();
-    }
-    std::memcpy(output, state, transcriptStateSize * sizeof(Goldilocks::Element));
-}
-
-void TranscriptGL::getState(Goldilocks::Element* output, uint64_t nOutputs) {
-    if (get_hash_family() == HashFamily::Blake3)
-    {
-        if (nOutputs > 8) {
-            zklog.error("TranscriptGL::getState: blake3 yields at most 8 words per XOF block");
-            exitProcess();
-            exit(-1);
-        }
-        uint64_t xof[8];
-        b3.finalize_xof(0, xof);
-        for (uint64_t i = 0; i < nOutputs; ++i)
-            output[i] = Goldilocks::fromU64(xof[i]);
-        return;
-    }
-    if(pending_cursor > 0) {
-        _updateState();
-    }
-    std::memcpy(output, state, nOutputs * sizeof(Goldilocks::Element));
-}
-
-Goldilocks::Element TranscriptGL::getFields1()
+void TranscriptGL::getState(Goldilocks::Element* output)
 {
-    if (get_hash_family() == HashFamily::Blake3)
-    {
-        // A refill advances only the output-block counter; the root is unchanged.
-        if (!b3_xof_valid)
-        {
-            b3_ob = 0;
-            b3.finalize_xof(b3_ob, b3_xof);
-            b3_offset = 0;
-            b3_xof_valid = true;
-        }
-        else if (b3_offset == 8)
-        {
-            ++b3_ob;
-            b3.finalize_xof(b3_ob, b3_xof);
-            b3_offset = 0;
-        }
-        return Goldilocks::fromU64(b3_xof[b3_offset++]);
-    }
+    backend->state(output, HASH_SIZE);
+}
 
-    if (out_cursor == 0)
-    {
-        _updateState();
-    }
-    Goldilocks::Element res = out[(transcriptOutSize - out_cursor) % transcriptOutSize];
-    out_cursor--;
-    return res;
+void TranscriptGL::getState(Goldilocks::Element* output, uint64_t nOutputs)
+{
+    backend->state(output, nOutputs);
 }
 
 void TranscriptGL::getPermutations(uint64_t *res, uint64_t n, uint64_t nBits)
@@ -149,11 +138,8 @@ void TranscriptGL::getPermutations(uint64_t *res, uint64_t n, uint64_t nBits)
     uint64_t NFields = floor((float)(totalBits - 1) / 63) + 1;
     Goldilocks::Element fields[NFields];
 
-    for (uint64_t i = 0; i < NFields; i++)
-    {
-        fields[i] = getFields1();
-    }
-    
+    for (uint64_t i = 0; i < NFields; i++) fields[i] = backend->squeeze();
+
     uint64_t curField = 0;
     uint64_t curBit = 0;
     for (uint64_t i = 0; i < n; i++)
