@@ -32,12 +32,12 @@ function key_AIR_VALUE_STAGE(k) { return [0]; }
 function key_AIRGROUP_VALUE_STAGE(k) { return [0]; }
 function key_L0_TREE_START(k) { return [0, 48, 60, 81, 128]; }
 function key_ROOT_C(k) { return [0, 0, 0, 0]; }
-function key_proofSize(k) { return 63057; }
+function key_proofSize(k) { return 62973; }
 function key_offAirgroupValues(k) { return -1; }
 function key_offAirValues(k) { return -1; }
 function key_offEvals(k) { return 12; }
 function key_offFinal(k) { return 62960; }
-function key_offNonce(k) { return 63056; }
+function key_offNonce(k) { return 62972; }
 function key_offBetas(k) { return -1; }
 function key_offNonces(k) { return -1; }
 function key_OFF_STAGE_ROOT(k) { return [0, 4, 8]; }
@@ -65,7 +65,7 @@ function key_OPENING_EXPONENT(k) { return [-16, -15, -14, -13, -12, -11, -10, -9
 function key_nSteps(k) { return 6; }
 function key_stir(k) { return 0; }
 function key_stirM(k) { return 0; }
-function key_stirFinalBits(k) { return 0; }
+function key_finalPolBits(k) { return 2; }
 function key_STEPS(k) { return [20, 17, 14, 11, 8, 5]; }
 function key_STIR_LOG_DOMAIN_SIZES(k) { return [0]; }
 function key_STIR_FOLDING_FACTORS(k) { return [0]; }
@@ -102,7 +102,7 @@ function vadcop_multiAir() { return 1; }
 function vadcop_nAgg(i) { if (i == 0) { return 2; } return 0; }
 function vadcop_AGG(i) { if (i == 0) { return [0, 0]; } return [0]; }
 function vadcop_nBasics(i) { if (i == 0) { return 3; } return 0; }
-function vadcop_basics(i) { if (i == 0) { return [[2049806082782783542, 4300170745218565799, 4962480704197022298, 8606065544326168321], [5351164351789367245, 4932744242113048280, 8763218587036740969, 14035398193893510475], [16521124971116069568, 1822992213097185690, 15064755042065937856, 9343732855389029392]]; } return [[0, 0, 0, 0]]; }
+function vadcop_basics(i) { if (i == 0) { return [[3145783175590058809, 15901117530087005253, 2859691951672848572, 17135300899434326834], [296207100207573424, 17155502147919854847, 9544379444692777707, 6539891081557175708], [2774270298460840561, 8698823290511830471, 8680855409470341270, 8951111226770014666]]; } return [[0, 0, 0, 0]]; }
 function vadcop_rootCAgg(i) { return [0, 0, 0, 0]; }
 
 component main {public [publics, proofValues, globalChallenge, rootCAgg]} = Recursive2(3);
