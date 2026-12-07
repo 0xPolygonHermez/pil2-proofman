@@ -32,12 +32,12 @@ function key_AIR_VALUE_STAGE(k) { return [1, 1, 2]; }
 function key_AIRGROUP_VALUE_STAGE(k) { return [1, 2]; }
 function key_L0_TREE_START(k) { return [0, 5, 14, 17, 19, 21]; }
 function key_ROOT_C(k) { return [17284145787926719296, 716892807869615064, 12286782145902210190, 5219202236615833098]; }
-function key_proofSize(k) { return 163140; }
+function key_proofSize(k) { return 163044; }
 function key_offAirgroupValues(k) { return 0; }
 function key_offAirValues(k) { return 6; }
 function key_offEvals(k) { return 27; }
 function key_offFinal(k) { return 162947; }
-function key_offNonce(k) { return 163139; }
+function key_offNonce(k) { return 163043; }
 function key_offBetas(k) { return -1; }
 function key_offNonces(k) { return -1; }
 function key_OFF_STAGE_ROOT(k) { return [15, 19, 23]; }
@@ -65,7 +65,7 @@ function key_OPENING_EXPONENT(k) { return [-1, 0, 1, 2, 3]; }
 function key_nSteps(k) { return 5; }
 function key_stir(k) { return 0; }
 function key_stirM(k) { return 0; }
-function key_stirFinalBits(k) { return 0; }
+function key_finalPolBits(k) { return 5; }
 function key_STEPS(k) { return [23, 18, 14, 10, 6]; }
 function key_STIR_LOG_DOMAIN_SIZES(k) { return [0]; }
 function key_STIR_FOLDING_FACTORS(k) { return [0]; }
