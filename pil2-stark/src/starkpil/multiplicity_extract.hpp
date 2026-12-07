@@ -205,6 +205,12 @@ inline bool mulOperandOfField(SetupCtx& setupCtx, const HintFieldValue& v, uint6
             modelled = true;
             break;
         }
+        case opType::proofvalue: {
+            if (si.proofValuesMap[v.id].stage != 1) break;
+            t = MulLinTerm{ (uint16_t)(bufferCommitSize + 5), (uint16_t)mulValuePos(si.proofValuesMap, v.id), 0 };
+            modelled = true;
+            break;
+        }
         case opType::airvalue: {
             if (si.airValuesMap[v.id].stage != 1) break;
             t = MulLinTerm{ (uint16_t)(bufferCommitSize + 4), (uint16_t)mulValuePos(si.airValuesMap, v.id), 0 };
