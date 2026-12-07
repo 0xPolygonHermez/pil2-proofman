@@ -385,7 +385,11 @@ pub fn proof_values(core: &PiloutCore) -> Result<Vec<NamedValue>, PiloutError> {
     let declared = core.num_proof_values.iter().map(|n| u64::from(*n)).sum();
     named("proof values", declared, global(core, SymbolKind::ProofValue), |s, k| {
         let (name, lengths) = cell(s, k);
-        Ok(NamedValue { name, stage: proof_value_stage(s), lengths, ..Default::default() })
+        let stage = proof_value_stage(s);
+        if stage > 1 {
+            return Err(PiloutError::LateProofValue { symbol: name, stage });
+        }
+        Ok(NamedValue { name, stage, lengths, ..Default::default() })
     })
 }
 

@@ -47,6 +47,11 @@ pub enum PiloutError {
     Overflow { what: String },
     #[error("pilout core input: {why}")]
     Input { why: String },
+    #[error(
+        "proof value `{symbol}` is stage {stage}: only stage-1 proof values enter Fiat-Shamir, so a later one \
+         would be chosen after the challenges"
+    )]
+    LateProofValue { symbol: String, stage: u32 },
 }
 
 pub(crate) fn bad(expr: usize, why: &'static str) -> PiloutError {

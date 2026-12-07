@@ -117,6 +117,19 @@ fn a_custom_column_of_a_custom_commit_the_air_does_not_have_is_refused() {
     assert_eq!(invalid_pilout(&err), "expression 0: unknown custom commit");
 }
 
+/// Only stage-1 proof values enter Fiat-Shamir: a later one would be the prover's free choice after
+/// the challenges.
+#[test]
+fn a_proof_value_after_stage_1_is_refused() {
+    let mut pilout = pilout();
+    pilout.num_proof_values = vec![0, 1];
+    pilout.symbols.push(symbol("late", SymbolType::ProofValue, 2, 0));
+    for cfg in cfgs() {
+        let err = run_err(&pilout, &cfg);
+        assert!(invalid_pilout(&err).contains("proof value `late` is stage 2"), "{err:?}");
+    }
+}
+
 /// Was `panic!("Invalid stage {} for a custom commit")`.
 #[test]
 fn a_custom_column_of_a_stage_other_than_0_is_refused() {
