@@ -1,5 +1,5 @@
 use proofman_curves::{EcGFp5, EcMasFp5, curve::EllipticCurve};
-use proofman_common::{CurveType, ProofCtx};
+use proofman_common::{CurveType, ProofCtx, ProofmanError, ProofmanResult};
 use proofman_fields::{hash_state, new_transcript, ExtensionField, GoldilocksQuinticExtension, PrimeField64};
 
 /// Max transcript width across families
@@ -70,7 +70,7 @@ where
             values_contributions[*instance_id].lock().expect("Missing values_contribution").clone();
         values_to_hash[4..8].copy_from_slice(&root_contribution[..4]);
 
-        let mut hash = new_transcript::<F>(&pctx.global_info.hash);
+        let mut hash = new_transcript::<F>(pctx.global_info.hash.as_str());
         hash.put(&values_to_hash);
         // The chain width, not the digest width: see TranscriptDyn::get_chain_state. For a
         // sponge these are the same; for BLAKE3 the chain is a whole XOF block.
@@ -94,7 +94,7 @@ where
             for j in 0..n_hashes {
                 let base = j * w;
                 state[..w].copy_from_slice(&values_row[base..base + w]);
-                hash_state(&pctx.global_info.hash, &mut state[..w]);
+                hash_state(pctx.global_info.hash.as_str(), &mut state[..w]);
                 values_row[(j + 1) * w..(j + 2) * w].copy_from_slice(&state[..w]);
             }
         }
@@ -115,12 +115,31 @@ where
     per_airgroup
 }
 
-pub fn calculate_global_challenge<F>(pctx: &ProofCtx<F>, all_partial_contributions_u64: &[ContributionsInfo]) -> [F; 3]
+pub fn calculate_global_challenge<F>(
+    pctx: &ProofCtx<F>,
+    all_partial_contributions_u64: &[ContributionsInfo],
+) -> ProofmanResult<[F; 3]>
 where
     F: PrimeField64,
     GoldilocksQuinticExtension: ExtensionField<F>,
 {
-    let mut transcript = new_transcript::<F>(&pctx.global_info.hash);
+    // Contributions come from other workers: a wrong shape would index out of bounds below.
+    let n_airgroups = pctx.global_info.air_groups.len();
+    let width = contribution_width(pctx);
+    for c in all_partial_contributions_u64 {
+        if c.airgroup_id >= n_airgroups || c.challenge.len() != width {
+            return Err(ProofmanError::InvalidProof(format!(
+                "Invalid contribution from worker {}: airgroup {} of {}, {} values of {}",
+                c.worker_index,
+                c.airgroup_id,
+                n_airgroups,
+                c.challenge.len(),
+                width
+            )));
+        }
+    }
+
+    let mut transcript = new_transcript::<F>(pctx.global_info.hash.as_str());
 
     transcript.put(&pctx.get_publics());
 
@@ -130,7 +149,6 @@ where
     }
 
     // One aggregated contribution per airgroup, in airgroup order, as in the circuit.
-    let n_airgroups = pctx.global_info.air_groups.len();
     for airgroup_id in 0..n_airgroups {
         let group: Vec<Vec<F>> = all_partial_contributions_u64
             .iter()
@@ -144,15 +162,19 @@ where
     let mut global_challenge = [F::ZERO; 3];
     transcript.get_field(&mut global_challenge);
 
-    global_challenge
+    Ok(global_challenge)
+}
+
+/// Elements per contribution: two quintic coordinates of a curve point, or the lattice size.
+fn contribution_width<F: PrimeField64>(pctx: &ProofCtx<F>) -> usize {
+    match pctx.global_info.curve {
+        CurveType::EcGFp5 | CurveType::EcMasFp5 => 10,
+        CurveType::None => pctx.global_info.lattice_size.unwrap_or(0),
+    }
 }
 
 fn identity_contribution<F: PrimeField64>(pctx: &ProofCtx<F>) -> Vec<F> {
-    let size = match pctx.global_info.curve {
-        CurveType::None => pctx.global_info.lattice_size.unwrap(),
-        _ => 10,
-    };
-    vec![F::ZERO; size]
+    vec![F::ZERO; contribution_width(pctx)]
 }
 
 pub fn add_contributions<F>(pctx: &ProofCtx<F>, values: &[Vec<F>]) -> Vec<F>

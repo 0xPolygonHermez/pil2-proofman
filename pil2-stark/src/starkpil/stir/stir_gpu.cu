@@ -88,13 +88,9 @@ void stirProve_gpu(const StirParams &p, const StirGpuIo &io, TranscriptGL_GPU *t
     foldAndInterpolate(M - 1);
     const uint64_t dM = 1ull << p.logDegrees[M];
     CHECKCUDAERR(cudaMemcpyAsync(pr + l.finalPol, gHat, dM * FIELD_EXTENSION * sizeof(uint64_t), cudaMemcpyDeviceToDevice, stream));
-    if (!p.hashCommits) {
-        tr->put((Goldilocks::Element *)(pr + l.finalPol), dM * FIELD_EXTENSION, stream);
-    } else {
-        helper->reset(stream);
-        helper->put((Goldilocks::Element *)(pr + l.finalPol), dM * FIELD_EXTENSION, stream);
-        helper->getState((Goldilocks::Element *)chal, stream);
-        tr->put((Goldilocks::Element *)chal, HASH_SIZE, stream);
-    }
+    helper->reset(stream);
+    helper->put((Goldilocks::Element *)(pr + l.finalPol), dM * FIELD_EXTENSION, stream);
+    helper->getState((Goldilocks::Element *)chal, stream);
+    tr->put((Goldilocks::Element *)chal, HASH_SIZE, stream);
     shiftQueries(M);
 }

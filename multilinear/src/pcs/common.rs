@@ -47,15 +47,11 @@ pub(crate) fn verify_mt_leaf(
     // 1.5's verify_mt takes the path flat, level after level.
     let path = &path.concat();
     match hash {
-        MlHashFamily::Poseidon1 => proofman_fields::verify_mt::<Goldilocks, proofman_fields::Poseidon1_16, proofman_fields::Poseidon1_16>(
-            root,
-            &[],
-            path,
-            idx,
-            leaf,
-            arity,
-            0,
-        ),
+        MlHashFamily::Poseidon1 => proofman_fields::verify_mt::<
+            Goldilocks,
+            proofman_fields::Poseidon1_16,
+            proofman_fields::Poseidon1_16,
+        >(root, &[], path, idx, leaf, arity, 0),
         MlHashFamily::Poseidon2 => {
             proofman_fields::verify_mt::<Goldilocks, Poseidon2_16, Poseidon2_16>(root, &[], path, idx, leaf, arity, 0)
         }

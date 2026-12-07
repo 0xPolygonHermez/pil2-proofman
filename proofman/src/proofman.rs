@@ -140,11 +140,11 @@ static DEBUG_CHALLENGES: LazyLock<bool> =
     LazyLock::new(|| std::env::var("PROOFMAN_DEBUG_CHALLENGES").map(|v| v == "1").unwrap_or(false));
 use csv::Writer;
 
-use tokio_util::sync::CancellationToken;
-
 use proofman_common::{ProofmanResult, ProofmanError, Setup};
+pub use proofman_common::{CancellationInfo, CancellationInfoExt};
 use proofman_verifier::VadcopFinalProof;
 use crate::{expand_compressed_proof, prune_compressed_proof};
+use proofman_common::hash_family::HashFamily;
 use crate::{
     check_const_paths, check_const_paths_vadcop, needs_regeneration_fixed, needs_regeneration_vadcop_fixed,
     schedule_key,
@@ -489,6 +489,20 @@ impl<F> Drop for ScratchGuard<'_, F> {
     }
 }
 
+/// Runs one step of an instance's witness computation, with a panic turned into the error its
+/// thread already handles.
+///
+/// A witness thread that unwinds skips everything after the step: its instance is left running,
+/// nothing cancels the proof, and whoever waits on that instance waits for good. That is the
+/// dispatcher, which no longer leaves its loop, and with it whoever joins the dispatcher.
+///
+/// The panic hook has already reported the panic itself: the error only says whose it was.
+fn catch_witness_panic(instance_id: usize, step: impl FnOnce() -> ProofmanResult<()>) -> ProofmanResult<()> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(step)).unwrap_or_else(|_| {
+        Err(ProofmanError::ProofmanError(format!("the witness of instance {instance_id} panicked")))
+    })
+}
+
 struct WitnessGuard {
     witness_tx: Sender<usize>,
     handler: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
@@ -523,46 +537,6 @@ impl Drop for WitnessGuard {
         for h in handles {
             let _ = h.join();
         }
-    }
-}
-
-#[derive(Debug, Default)]
-pub struct CancellationInfo {
-    pub token: CancellationToken,
-    pub error: Option<ProofmanError>,
-}
-
-impl CancellationInfo {
-    pub fn cancel(&mut self, error: Option<ProofmanError>) {
-        self.token.cancel();
-        if self.error.is_some() {
-            return;
-        }
-        if let Some(err) = error {
-            self.error = Some(err);
-        }
-    }
-
-    pub fn reset(&mut self) {
-        self.token = CancellationToken::new();
-        self.error = None;
-    }
-}
-
-/// Poison-tolerant access to the shared cancellation hub: recovering the guard avoids a poison
-/// storm aborting teardown on every thread. Safe because `token` is atomic and `error` a plain
-/// field, so the worst a reader sees after a mid-write panic is a stale error, never UB.
-pub trait CancellationInfoExt {
-    fn read_recover(&self) -> std::sync::RwLockReadGuard<'_, CancellationInfo>;
-    fn write_recover(&self) -> std::sync::RwLockWriteGuard<'_, CancellationInfo>;
-}
-
-impl CancellationInfoExt for RwLock<CancellationInfo> {
-    fn read_recover(&self) -> std::sync::RwLockReadGuard<'_, CancellationInfo> {
-        self.read().unwrap_or_else(|e| e.into_inner())
-    }
-    fn write_recover(&self) -> std::sync::RwLockWriteGuard<'_, CancellationInfo> {
-        self.write().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -603,17 +577,17 @@ fn hash_words(h: &mut blake3::Hasher, words: &[u64]) {
     }
 }
 
-fn stream_commit_eligible<F: PrimeField64>(hash: &str, setup: &Setup<F>) -> bool {
+fn stream_commit_eligible<F: PrimeField64>(hash: HashFamily, setup: &Setup<F>) -> bool {
     // witness_calc hints do not disqualify an air: the slot evaluates them (witness_hints_slot.hpp)
     // and refuses, with a reason, only hints it cannot express.
-    proofman_common::hash_family::supports_stream_commit(hash)
-        && setup.stark_info.stark_struct.merkle_tree_arity == proofman_common::hash_family::merkle_tree_arity(hash)
+    setup.stark_info.stark_struct.merkle_tree_arity
+        == proofman_common::hash_family::merkle_tree_arity(setup.stark_info.commitment_hash(hash))
 }
 
 /// This air's slot bytes (the commit lays it out with the same C++ function), or None when no slot
 /// can take it. `input_bytes` is the air's declared GPU-witness input bound, 0 for a host-filled air.
 fn slot_commit_bytes<F: PrimeField64>(
-    hash: &str,
+    hash: HashFamily,
     setup: &Setup<F>,
     ag: usize,
     ai: usize,
@@ -659,7 +633,7 @@ fn slot_commit_airs<F: PrimeField64>(
             let Ok(setup) = sctx.get_setup(ag, ai) else { continue };
             let pi = packed_info.get(&(ag, ai)).unwrap_or(&identity);
             let input_bytes = pctx.gpu_witness_airs.get(ag, ai).map_or(0, |d| d.input_bytes_per_instance);
-            match slot_commit_bytes(&pctx.global_info.hash, setup, ag, ai, pi, input_bytes) {
+            match slot_commit_bytes(pctx.global_info.hash, setup, ag, ai, pi, input_bytes) {
                 Some(b) => {
                     slot_bytes = slot_bytes.max(b);
                     airs.insert((ag, ai));
@@ -704,6 +678,8 @@ pub struct ProofMan<F: PrimeField64> {
     wcm: Arc<WitnessManager<F>>,
     n_streams: usize,
     n_streams_non_recursive: usize,
+    /// Basic streams on each GPU.
+    n_basic_streams_per_gpu: usize,
     memory_handler: Arc<MemoryHandler<F>>,
     memory_handler_recursive_witness: Arc<MemoryHandlerRecursive<F>>,
     proofs: Arc<Vec<RwLock<Option<Proof<F>>>>>,
@@ -1194,7 +1170,7 @@ where
 
         let sctx: SetupCtx<F> = SetupCtx::new(&pctx.global_info, &ProofType::Basic, false, gpu)?;
 
-        proofman_common::init_gpu_setup(&pctx.global_info.hash, gpu)?;
+        proofman_common::init_gpu_setup(pctx.global_info.hash, gpu)?;
 
         for (airgroup_id, air_group) in pctx.global_info.airs.iter().enumerate() {
             for (air_id, _) in air_group.iter().enumerate() {
@@ -1608,6 +1584,7 @@ where
             witness_done.clone(),
             options.minimal_memory,
             true,
+            false,
         )?;
         timer_stop_and_log_info!(CALCULATING_WITNESS);
 
@@ -1682,6 +1659,15 @@ where
         self._get_debug_info(debug_info)
     }
 
+    /// Returns a debugged instance's witness buffer to the pool, which can hold a single one (CPU).
+    fn release_instance_witness(&self, instance_id: usize) -> ProofmanResult<()> {
+        let (is_shared, buf) = self.pctx.free_instance(instance_id);
+        if is_shared {
+            self.memory_handler.release_buffer(buf)?;
+        }
+        Ok(())
+    }
+
     fn _get_debug_info(&self, debug_info: &DebugInfo) -> ProofmanResult<()> {
         let _computing = self.acquire_computing("_get_debug_info");
 
@@ -1694,7 +1680,7 @@ where
 
         self.exec()?;
 
-        let mut transcript = new_transcript::<F>(&self.pctx.global_info.hash);
+        let mut transcript = new_transcript::<F>(self.pctx.global_info.hash.as_str());
         let dummy_element = [F::ZERO, F::ONE, F::TWO, F::NEG_ONE];
         transcript.put(&dummy_element);
 
@@ -1742,21 +1728,19 @@ where
             )?;
             self.calculate_instance_witness(instance_id)?;
             self.wcm.debug(&[instance_id], debug_info)?;
+            self.release_instance_witness(instance_id)?;
         }
 
         let my_instances_tables = self.pctx.dctx_get_my_tables();
 
         self.export_prover_multiplicities(scattered, &my_instances_tables, false)?;
-        timer_start_info!(CALCULATING_TABLES);
+        // One table at a time: each holds the pool's only buffer until released (on every rank).
         for instance_id in my_instances_tables.iter() {
             self.wcm.calculate_witness(1, &[*instance_id], self.max_num_threads, self.memory_handler.as_ref())?;
-        }
-        timer_stop_and_log_info!(CALCULATING_TABLES);
 
-        for instance_id in my_instances_tables.iter() {
             let (skip, _) = skip_prover_instance(&self.pctx, *instance_id)?;
-
             if skip || !self.pctx.dctx_is_my_process_instance(*instance_id)? {
+                self.release_instance_witness(*instance_id)?;
                 continue;
             };
 
@@ -1776,6 +1760,7 @@ where
             )?;
             self.calculate_instance_witness(*instance_id)?;
             self.wcm.debug(&[*instance_id], debug_info)?;
+            self.release_instance_witness(*instance_id)?;
         }
 
         self.wcm.end(debug_info)?;
@@ -1830,6 +1815,29 @@ where
         self._verify_proof_constraints(debug_info, None)
     }
 
+    /// Each rank keeps its own publics and proof values, and nothing merges them: a witness that sets
+    /// them in one instance's `calculate_witness` leaves the other ranks without them.
+    fn check_publics_agree(&self) -> ProofmanResult<()> {
+        // A BLAKE3 digest: fixed-size traffic, and no crafted collision lets ranks disagree unnoticed.
+        let mut hasher = blake3::Hasher::new();
+        let publics = self.pctx.get_publics().iter().map(|v| v.as_canonical_u64()).collect::<Vec<_>>();
+        let proof_values = self.pctx.get_proof_values_by_stage(1);
+        hasher.update(&(publics.len() as u64).to_le_bytes());
+        for v in publics.into_iter().chain(proof_values.iter().map(|v| v.as_canonical_u64())) {
+            hasher.update(&v.to_le_bytes());
+        }
+        let digest = hasher.finalize();
+        let words: Vec<u64> = digest.as_bytes().chunks(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect();
+        if self.mpi_ctx.all_equal(&words) {
+            return Ok(());
+        }
+        Err(ProofmanError::ProofmanError(
+            "publics or stage-1 proof values differ between MPI ranks: set them on every rank (execute, \
+             register_witness or the planning), not in the calculate_witness of one instance"
+                .into(),
+        ))
+    }
+
     pub fn verify_proof_constraints_from_lib(&self, debug_info: &DebugInfo) -> ProofmanResult<()> {
         self._verify_proof_constraints(debug_info, None)
     }
@@ -1841,7 +1849,7 @@ where
         public_inputs_path: Option<PathBuf>,
         verify_proofs: bool,
         verbose_mode: VerboseMode,
-    ) -> ProofmanResult<Vec<(String, u32, f64, f64, usize)>> {
+    ) -> ProofmanResult<Vec<crate::MlStat>> {
         if !witness_lib_path.exists() {
             return Err(ProofmanError::InvalidParameters(format!(
                 "Witness computation dynamic library not found at path: {witness_lib_path:?}"
@@ -1879,7 +1887,7 @@ where
 
         let _ = self.exec()?;
 
-        let mut transcript = new_transcript::<F>(&self.pctx.global_info.hash);
+        let mut transcript = new_transcript::<F>(self.pctx.global_info.hash.as_str());
         let dummy_element = [F::ZERO, F::ONE, F::TWO, F::NEG_ONE];
         transcript.put(&dummy_element);
 
@@ -1895,7 +1903,9 @@ where
         let minimal_memory = true;
 
         let my_instances = self.pctx.dctx_get_process_instances();
-        let airgroup_values_air_instances = Arc::new(Mutex::new(vec![Vec::new(); my_instances.len()]));
+        // Indexed by local index: instances skipped during the run keep their (empty) slot.
+        let airgroup_values_air_instances =
+            Arc::new(Mutex::new(vec![Vec::new(); self.pctx.dctx_n_process_instances()]));
         let valid_constraints = Arc::new(AtomicBool::new(true));
 
         let _contributions_guard = WorkerPoolGuard {
@@ -1979,6 +1989,7 @@ where
             witness_done.clone(),
             minimal_memory,
             false,
+            false,
         )?;
         timer_stop_and_log_debug!(CALCULATING_WITNESS);
 
@@ -2028,7 +2039,13 @@ where
             run.pool.install(|| crate::ml_prove_jobs(&self.pctx, &self.sctx, run))?;
         }
 
-        self.wcm.end(debug_info)?;
+        // Every rank must reach the collective below, even one whose end failed.
+        let ended = self.wcm.end(debug_info);
+        if !self.mpi_ctx.all_finished_ok(ended.is_ok()) {
+            ended?;
+            return Err(ProofmanError::ProofmanError("another MPI rank failed to end the witness".into()));
+        }
+        self.check_publics_agree()?;
 
         let check_global_constraints = !debug_info.skip_prover_instances
             && debug_info.std_mode.debug_values.is_empty()
@@ -2201,7 +2218,7 @@ where
         if is_shared_buffer {
             // The trace H2D is asynchronous: recycle the buffer only once it has been read.
             if pctx.gpu {
-                wait_trace_h2d_done_c(pctx.get_device_buffers_ptr(), stream_id as u64);
+                wait_trace_h2d_done_c(pctx.get_device_buffers_ptr(), stream_id as u64, instance_id as u64);
             }
             memory_handler.release_buffer(witness_buffer)?;
         }
@@ -2313,6 +2330,7 @@ where
                 &self.const_tree,
                 None,
                 true,
+                std::ptr::null_mut(),
             )?;
             if self.pctx.gpu {
                 // gen_proof is async on GPU: the proof buffer is only filled once the stream drains.
@@ -2337,9 +2355,7 @@ where
                 // the self-contained prover transcript.
                 let valid = verify_proof::<F>(
                     &proof.proof,
-                    setup_path.display().to_string() + ".starkinfo.json",
-                    setup_path.display().to_string() + ".verifier.bin",
-                    setup_path.display().to_string() + ".verkey.json",
+                    &setup_path.display().to_string(),
                     Some(self.pctx.get_publics().clone()),
                     Some(self.pctx.get_proof_values().clone()),
                     None,
@@ -2558,7 +2574,7 @@ where
             ));
         }
 
-        if proof_a.hash != self.pctx.global_info.hash || proof_b.hash != self.pctx.global_info.hash {
+        if [&proof_a.hash, &proof_b.hash].iter().any(|h| h.as_str() != self.pctx.global_info.hash.as_str()) {
             return Err(ProofmanError::InvalidConfiguration(format!(
                 "prove_recurser_aggregator: hash family mismatch: proofs are ({}, {}) but this \
                  prover's proving key uses {}",
@@ -2632,7 +2648,7 @@ where
             recurser_id,
         )?;
 
-        VadcopFinalProof::new_from_proof(&raw_proof, false, self.pctx.global_info.hash.clone()).map_err(|e| {
+        VadcopFinalProof::new_from_proof(&raw_proof, false, self.pctx.global_info.hash.to_string()).map_err(|e| {
             ProofmanError::InvalidConfiguration(format!("Failed to wrap recurser output as VadcopFinalProof: {e}"))
         })
     }
@@ -2704,7 +2720,7 @@ where
         )?;
 
         let wire = self.compressed_proof_wire(&vadcop_final_proof_compressed.proof)?;
-        VadcopFinalProof::new_from_proof(&wire, true, self.pctx.global_info.hash.clone())
+        VadcopFinalProof::new_from_proof(&wire, true, self.pctx.global_info.hash.to_string())
             .map_err(|e| ProofmanError::InvalidConfiguration(format!("Failed to create VadcopFinalProof: {}", e)))
     }
 
@@ -2713,7 +2729,7 @@ where
         let setup = self.setups.setup_vadcop_final_compressed.as_ref().ok_or_else(|| {
             ProofmanError::InvalidConfiguration("the proving key has no vadcop_final_compressed".to_string())
         })?;
-        prune_compressed_proof(proof, &setup.stark_info, &setup.get_vk(), &self.pctx.global_info.hash)
+        prune_compressed_proof(proof, &setup.stark_info, &setup.get_vk(), self.pctx.global_info.hash)
     }
 
     /// The final SNARK of `vadcop_final_proof`, the wrap of `snark_wrapper`, as the proving key's hash
@@ -2731,7 +2747,7 @@ where
     ) -> ProofmanResult<SnarkProof> {
         // `computing` and PROVING across both steps: the SNARK writes this run's buffers too.
         let (_computing, _proving) = self.acquire_computing("generate_final_snark_proof");
-        if self.setups.setup_recursivef.is_none() && self.pctx.global_info.hash == "blake3" {
+        if self.setups.setup_recursivef.is_none() && self.pctx.global_info.hash.is_blake3() {
             return Err(ProofmanError::InvalidConfiguration(
                 "a blake3 key's final SNARK needs its recursivef: a ProofMan made with options.final_snark, of a \
                  provingKeySnark/ with setup-recursivef"
@@ -2801,7 +2817,7 @@ where
             &self.const_tree,
             verkey_override,
         )?;
-        VadcopFinalProof::new_from_proof(&recursivef_proof.proof, false, self.pctx.global_info.hash.clone())
+        VadcopFinalProof::new_from_proof(&recursivef_proof.proof, false, self.pctx.global_info.hash.to_string())
             .map_err(|e| ProofmanError::InvalidConfiguration(format!("Failed to create the recursivef proof: {}", e)))
     }
 
@@ -2962,6 +2978,9 @@ where
         let received_agg_proofs = Arc::new(RwLock::new((0..n_airgroups).map(|_| Vec::new()).collect::<Vec<Vec<_>>>()));
         let received_agg_proof_count = Arc::new(RwLock::new(vec![0usize; n_airgroups]));
 
+        // The one the witness components read through `ProofCtx::is_cancelled`.
+        let cancellation_info = pctx.cancellation_info();
+
         let proofman = Self {
             pctx,
             sctx,
@@ -2973,6 +2992,7 @@ where
             recurser_fold_lock: Mutex::new(()),
             n_streams,
             n_streams_non_recursive,
+            n_basic_streams_per_gpu: n_streams_per_gpu as usize,
             max_num_threads,
             num_threads_per_witness,
             memory_handler,
@@ -3013,7 +3033,7 @@ where
             handle_contributions: Arc::new(Mutex::new(Vec::new())),
             outer_agg_proofs_finished: Arc::new(AtomicBool::new(true)),
             worker_contributions: Arc::new(RwLock::new(Vec::new())),
-            cancellation_info: Arc::new(RwLock::new(CancellationInfo::default())),
+            cancellation_info,
             options,
             witness_info: RwLock::new(WitnessInfo::default()),
             computing: Mutex::new(()),
@@ -3659,6 +3679,7 @@ where
                 witness_done.clone(),
                 options.minimal_memory,
                 false,
+                false,
             )?;
             timer_stop_and_log_debug!(CALCULATING_WITNESS);
 
@@ -3738,6 +3759,7 @@ where
 
             // Per-airgroup contributions: gather all workers, then aggregate per airgroup.
             let n_airgroups_c = self.pctx.global_info.air_groups.len();
+            self.check_publics_agree()?;
             let flat: Vec<u64> = internal_contribution.iter().flatten().copied().collect();
             let all_internal_partial_contributions = self.mpi_ctx.distribute_roots(flat);
             let n_workers_gathered = all_internal_partial_contributions.len() / (n_airgroups_c * contributions_size);
@@ -3819,7 +3841,7 @@ where
             }
         }
 
-        let mut global_challenge = calculate_global_challenge(&self.pctx, all_partial_contributions_u64);
+        let mut global_challenge = calculate_global_challenge(&self.pctx, all_partial_contributions_u64)?;
         tracing::info!(
             "··· Global challenge: [{}, {}, {}]",
             global_challenge[0],
@@ -3880,12 +3902,16 @@ where
         if options.aggregation {
             for (airgroup, &n_proofs) in n_airgroup_proofs.iter().enumerate().take(n_airgroups) {
                 let n_recursive2_proofs = total_recursive_proofs(n_proofs, self.pctx.global_info.aggregation_arity);
-                if n_recursive2_proofs.has_remaining || n_proofs == 0 {
+                // An airgroup with no proofs still contributes one (null) proof to the final stage.
+                let n_nulls = if n_proofs == 0 { 1 } else { n_recursive2_proofs.n_nulls };
+                if n_nulls > 0 {
                     let setup = self.setups.get_setup(airgroup, 0, &ProofType::Recursive2)?;
                     let publics_aggregation = n_publics_aggregation(&self.pctx, airgroup);
-                    let null_proof_buffer = vec![0; setup.proof_size as usize + publics_aggregation];
-                    let null_proof = Proof::new(ProofType::Recursive2, airgroup, 0, None, null_proof_buffer);
-                    self.recursive2_proofs[airgroup].write().unwrap().push(null_proof);
+                    let mut pool = self.recursive2_proofs[airgroup].write().unwrap();
+                    for _ in 0..n_nulls {
+                        let null_proof_buffer = vec![0; setup.proof_size as usize + publics_aggregation];
+                        pool.push(Proof::new(ProofType::Recursive2, airgroup, 0, None, null_proof_buffer));
+                    }
                 }
             }
         }
@@ -3902,8 +3928,9 @@ where
         // Dequeue-ahead prefetch (witness-zone mode): the worker dequeues the next
         // ready basics from the scheduler ahead of dispatch. Only READY
         // (stored/computed) witnesses ever enter the scheduler queue, so a held
-        // instance is always launchable. Single basic stream only; on with the zone the planner armed.
-        let prefetch_dequeue_ahead = self.pctx.gpu && self.n_streams_non_recursive == 1 && self.pctx.prefetch_units > 0;
+        // instance is always launchable. One basic stream per GPU (each worker keeps its own held
+        // queue); on with the zone the planner armed.
+        let prefetch_dequeue_ahead = self.pctx.gpu && self.n_basic_streams_per_gpu == 1 && self.pctx.prefetch_units > 0;
         self.pctx.set_proof_tx(Some(self.proofs_tx.clone()));
 
         // Key-affinity recursive scheduler (GPU only; CPU has no streams and uses the witness
@@ -4290,6 +4317,7 @@ where
             let const_pols_clone = self.const_pols.clone();
             let const_tree_clone = self.const_tree.clone();
             let proofs_clone = self.proofs.clone();
+            let roots_contributions_clone = self.roots_contributions.clone();
             let compressor_proofs_clone = self.compressor_proofs.clone();
             let recursive1_proofs_clone = self.recursive1_proofs.clone();
             let recursive2_proofs_ongoing_clone = self.recursive2_proofs_ongoing.clone();
@@ -4444,6 +4472,7 @@ where
                                 &const_tree_clone,
                                 reserved,
                                 false,
+                                roots_contributions_clone.ptr(instance_id),
                             ) {
                                 Ok(sid) => {
                                     pending.commit();
@@ -4488,7 +4517,11 @@ where
                             let (is_shared_buffer, witness_buffer) = pctx_clone.free_instance(instance_id);
                             if is_shared_buffer {
                                 if pctx_clone.gpu {
-                                    wait_trace_h2d_done_c(pctx_clone.get_device_buffers_ptr(), proof_stream_id as u64);
+                                    wait_trace_h2d_done_c(
+                                        pctx_clone.get_device_buffers_ptr(),
+                                        proof_stream_id as u64,
+                                        instance_id as u64,
+                                    );
                                 }
                                 if let Err(e) = memory_handler_clone.release_buffer(witness_buffer) {
                                     cancellation_info_clone.write_recover().cancel(Some(e));
@@ -4654,6 +4687,7 @@ where
             witness_done.clone(),
             true,
             false,
+            true,
         )?;
         timer_stop_and_log_debug!(CALCULATING_WITNESS);
         self.witness_tx.send(usize::MAX).ok();
@@ -4851,10 +4885,14 @@ where
                 let proof = vadcop_final.unwrap().into_iter().next().unwrap().proof;
 
                 vadcop_final_proof = Some(
-                    VadcopFinalProof::new_from_proof(&proof, options.compressed, self.pctx.global_info.hash.clone())
-                        .map_err(|e| {
-                            ProofmanError::InvalidConfiguration(format!("Failed to create VadcopFinalProof: {}", e))
-                        })?,
+                    VadcopFinalProof::new_from_proof(
+                        &proof,
+                        options.compressed,
+                        self.pctx.global_info.hash.to_string(),
+                    )
+                    .map_err(|e| {
+                        ProofmanError::InvalidConfiguration(format!("Failed to create VadcopFinalProof: {}", e))
+                    })?,
                 );
 
                 proof_id = Some(
@@ -4872,7 +4910,7 @@ where
 
                     // Verified from the proving key, not from a committed Rust
                     // verifier: the aggregator binds the application's publics
-                    // into q_verify, so a verifier generated for one application
+                    // into the constraints, so a verifier generated for one application
                     // rejects proofs another's correct prover produced.
                     let setup = match options.compressed {
                         true => self.setups.setup_vadcop_final_compressed.as_ref().unwrap(),
@@ -4888,21 +4926,13 @@ where
                             &proof.proof_with_publics(),
                             &setup.stark_info,
                             &setup.get_vk(),
-                            &self.pctx.global_info.hash,
+                            self.pctx.global_info.hash,
                         )?;
                         &expanded[1 + proof.public_values.len()..]
                     } else {
                         &proof.proof
                     };
-                    let valid_proofs = verify_proof::<F>(
-                        body,
-                        base.clone() + ".starkinfo.json",
-                        base.clone() + ".verifier.bin",
-                        base + ".verkey.json",
-                        Some(publics),
-                        None,
-                        None,
-                    );
+                    let valid_proofs = verify_proof::<F>(body, &base, Some(publics), None, None);
                     timer_stop_and_log_info!(VERIFYING_VADCOP_FINAL_PROOF);
                     if !valid_proofs {
                         tracing::info!("··· {}", "\u{2717} Vadcop Final proof was not verified".bright_red().bold());
@@ -4960,7 +4990,14 @@ where
             let mut received = self.received_agg_proofs.write().unwrap();
 
             for proof in agg_proofs {
-                let airgroup_vec = &mut received[proof.airgroup_id as usize];
+                // Peer-supplied: an out-of-range id would panic with the lock held and poison it.
+                let Some(airgroup_vec) = received.get_mut(proof.airgroup_id as usize) else {
+                    self.cancellation_info.write_recover().cancel(Some(ProofmanError::InvalidProof(format!(
+                        "Received aggregated proofs for unknown airgroup {}",
+                        proof.airgroup_id
+                    ))));
+                    break;
+                };
 
                 for &worker_idx in &proof.worker_indexes {
                     if airgroup_vec.contains(&worker_idx) {
@@ -5021,7 +5058,13 @@ where
         for proof in agg_proofs {
             {
                 let received = self.received_agg_proofs.read().unwrap();
-                let airgroup_vec = &received[proof.airgroup_id as usize];
+                let Some(airgroup_vec) = received.get(proof.airgroup_id as usize) else {
+                    self.cancellation_info.write_recover().cancel(Some(ProofmanError::InvalidProof(format!(
+                        "Received aggregated proof for unknown airgroup {}",
+                        proof.airgroup_id
+                    ))));
+                    break;
+                };
 
                 for &worker_idx in &proof.worker_indexes {
                     if !airgroup_vec.contains(&worker_idx) {
@@ -5134,21 +5177,23 @@ where
                     total_proofs_received[airgroup_id] = n_agg_proofs;
                     let n_agg_proofs_to_be_done =
                         total_recursive_proofs(n_agg_proofs, self.pctx.global_info.aggregation_arity);
-                    if n_agg_proofs_to_be_done.has_remaining {
+                    if n_agg_proofs_to_be_done.n_nulls > 0 {
                         let setup = self.setups.get_setup(airgroup_id, 0, &ProofType::Recursive2)?;
                         let publics_aggregation = n_publics_aggregation(&self.pctx, airgroup_id);
-                        let null_proof_buffer = vec![0; setup.proof_size as usize + publics_aggregation];
 
-                        let id = {
-                            let mut rec2_proofs = self.recursive2_proofs_ongoing.write().unwrap();
-                            let id = rec2_proofs.len();
-                            let null_proof =
-                                Proof::new(ProofType::Recursive2, airgroup_id, 0, Some(id), null_proof_buffer);
-                            rec2_proofs.push(Some(null_proof));
-                            id
-                        };
+                        for _ in 0..n_agg_proofs_to_be_done.n_nulls {
+                            let null_proof_buffer = vec![0; setup.proof_size as usize + publics_aggregation];
+                            let id = {
+                                let mut rec2_proofs = self.recursive2_proofs_ongoing.write().unwrap();
+                                let id = rec2_proofs.len();
+                                let null_proof =
+                                    Proof::new(ProofType::Recursive2, airgroup_id, 0, Some(id), null_proof_buffer);
+                                rec2_proofs.push(Some(null_proof));
+                                id
+                            };
 
-                        launch_callback_c(id as u64, ProofType::Recursive2.into());
+                            launch_callback_c(id as u64, ProofType::Recursive2.into());
+                        }
                     }
                     total_proofs_to_be_done += n_agg_proofs_to_be_done.n_proofs;
                 }
@@ -5250,7 +5295,7 @@ where
                         aggregated: true,
                     })
                     .collect();
-                let global_challenge_calculated = calculate_global_challenge(&self.pctx, &recomputed_contributions);
+                let global_challenge_calculated = calculate_global_challenge(&self.pctx, &recomputed_contributions)?;
 
                 if global_challenge_calculated != *global_challenge {
                     let error =
@@ -5469,7 +5514,7 @@ where
 
         let my_instances = self.pctx.dctx_get_process_instances();
 
-        let mut airgroup_values_air_instances = vec![Vec::new(); my_instances.len()];
+        let mut airgroup_values_air_instances = vec![Vec::new(); self.pctx.dctx_n_process_instances()];
         for instance_id in my_instances.iter() {
             let proof = {
                 let mut lock = self.proofs[*instance_id].write().unwrap();
@@ -5573,12 +5618,14 @@ where
         let mut total_proofs: usize = 0;
         for (airgroup, &n_proofs) in alives.iter().enumerate() {
             let n_recursive2_proofs = total_recursive_proofs(n_proofs, self.pctx.global_info.aggregation_arity);
-            if n_recursive2_proofs.has_remaining {
+            if n_recursive2_proofs.n_nulls > 0 {
                 let setup = self.setups.get_setup(airgroup, 0, &ProofType::Recursive2)?;
                 let publics_aggregation = n_publics_aggregation(&self.pctx, airgroup);
-                let null_proof_buffer = vec![0; setup.proof_size as usize + publics_aggregation];
-                let null_proof = Proof::new(ProofType::Recursive2, airgroup, 0, None, null_proof_buffer);
-                self.recursive2_proofs[airgroup].write().unwrap().push(null_proof);
+                let mut pool = self.recursive2_proofs[airgroup].write().unwrap();
+                for _ in 0..n_recursive2_proofs.n_nulls {
+                    let null_proof_buffer = vec![0; setup.proof_size as usize + publics_aggregation];
+                    pool.push(Proof::new(ProofType::Recursive2, airgroup, 0, None, null_proof_buffer));
+                }
             }
             total_proofs += n_recursive2_proofs.n_proofs;
         }
@@ -5972,12 +6019,9 @@ where
                     if stage_first {
                         pctx_clone.dispatch_deferred[instance_id].store(true, Ordering::SeqCst);
                     }
-                    let computed = match wcm.calculate_witness(
-                        1,
-                        &[instance_id],
-                        n_threads_witness,
-                        memory_handler_clone.as_ref(),
-                    ) {
+                    let computed = match catch_witness_panic(instance_id, || {
+                        wcm.calculate_witness(1, &[instance_id], n_threads_witness, memory_handler_clone.as_ref())
+                    }) {
                         Ok(()) => true,
                         Err(e) => {
                             cancellation_info_clone.write_recover().cancel(Some(e));
@@ -6058,7 +6102,11 @@ where
         witness_done: Arc<Counter>,
         minimal_memory: bool,
         stats: bool,
+        release_tokens_after_collect: bool,
     ) -> ProofmanResult<()> {
+        // Once the tokens go back after the collect they no longer pace the spawning: one slot per
+        // trace buffer does, since a witness past its collect holds its inputs until it gets one.
+        let in_flight = release_tokens_after_collect.then(|| Arc::new(ThreadBudget::new(memory_handler.n_buffers())));
         let witness_minimal_memory_handles: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>> =
             Arc::new(Mutex::new(Vec::new()));
         let _join_guard = JoinAllGuard::new(witness_minimal_memory_handles.clone());
@@ -6071,7 +6119,11 @@ where
                 instances.iter().filter(|&&id| self.pctx.dctx_instance_priority(id) != WitnessPriority::Last).count();
             self.last_gate.store(non_last, Ordering::Release);
             timer_start_debug!(PRE_CALCULATE_WC);
-            self.wcm.pre_calculate_witness(1, instances, self.max_num_threads, memory_handler.as_ref())?;
+            // A component may wait here for witnesses it announced, and return when the proof is
+            // cancelled: that error would hide the one that cancelled it (a failed witness, say).
+            self.wcm
+                .pre_calculate_witness(1, instances, self.max_num_threads, memory_handler.as_ref())
+                .map_err(|e| self.cancellation_info.write_recover().take_cause().unwrap_or(e))?;
             timer_stop_and_log_debug!(PRE_CALCULATE_WC);
         } else {
             // Scheduled here rather than trusting the caller: the proofs phase hands this list in
@@ -6105,6 +6157,7 @@ where
                     false => self.max_num_threads,
                 };
 
+                let slot = in_flight.as_ref().map(|slots| slots.acquire(1, &self.cancellation_info));
                 let mut tokens = self.thread_budget.acquire(threads_to_use_collect, &self.cancellation_info);
 
                 if self.cancellation_info.read_recover().token.is_cancelled() {
@@ -6124,14 +6177,17 @@ where
                 let witness_done_clone = witness_done.clone();
                 let cancellation_info_clone = self.cancellation_info.clone();
                 let handle = std::thread::spawn(move || {
+                    let _slot = slot; // back when this witness is done, whichever way it ends
                     timer_start_debug!(GENERATING_WC, "GENERATING_WC_{} [{}:{}]", instance_id, airgroup_id, air_id);
                     timer_start_debug!(PREPARING_WC, "PREPARING_WC_{} [{}:{}]", instance_id, airgroup_id, air_id);
-                    if let Err(e) = wcm_clone.pre_calculate_witness(
-                        1,
-                        &[instance_id],
-                        threads_to_use_collect,
-                        memory_handler_clone.as_ref(),
-                    ) {
+                    if let Err(e) = catch_witness_panic(instance_id, || {
+                        wcm_clone.pre_calculate_witness(
+                            1,
+                            &[instance_id],
+                            threads_to_use_collect,
+                            memory_handler_clone.as_ref(),
+                        )
+                    }) {
                         cancellation_info_clone.write_recover().cancel(Some(e));
                         return;
                     }
@@ -6146,15 +6202,19 @@ where
                         airgroup_id,
                         air_id
                     );
-                    tokens.release(threads_to_return);
+                    // A collect needs no trace buffer: the wait for one must not hold the threads
+                    // the collects behind it need.
+                    tokens.release(if release_tokens_after_collect { usize::MAX } else { threads_to_return });
 
                     timer_start_debug!(COMPUTING_WC, "COMPUTING_WC_{} [{}:{}]", instance_id, airgroup_id, air_id);
-                    if let Err(e) = wcm_clone.calculate_witness(
-                        1,
-                        &[instance_id],
-                        threads_to_use_witness,
-                        memory_handler_clone.as_ref(),
-                    ) {
+                    if let Err(e) = catch_witness_panic(instance_id, || {
+                        wcm_clone.calculate_witness(
+                            1,
+                            &[instance_id],
+                            threads_to_use_witness,
+                            memory_handler_clone.as_ref(),
+                        )
+                    }) {
                         cancellation_info_clone.write_recover().cancel(Some(e));
                         return;
                     }
@@ -6311,6 +6371,8 @@ where
         // true: no global challenge -- the transcript is seeded from this AIR's own
         // verkey + publics (see genProof's `recursive` branch).
         self_contained: bool,
+        // Stage-1 root from the contribution, or null.
+        contribution_root: *mut c_void,
     ) -> ProofmanResult<usize> {
         let (airgroup_id, air_id) = pctx.dctx_get_instance_info(instance_id)?;
         timer_start_debug!(GEN_PROOF, "GEN_PROOF_{} [{}:{}]", instance_id, airgroup_id, air_id);
@@ -6367,6 +6429,7 @@ where
             const_pols_tree_path,
             &custom_commits_fixed_path,
             self_contained,
+            contribution_root,
         );
         if proof_stream_id == u64::MAX {
             return Err(ProofmanError::ProofmanError(format!(
@@ -7088,6 +7151,23 @@ fn agree_on_reset(local: ProofmanResult<()>, all_ok: bool) -> ProofmanResult<()>
         Err(e) => Err(e),
         Ok(()) if all_ok => Ok(()),
         Ok(()) => Err(ProofmanError::MpiCancellation("a peer rank failed to reset before the job".into())),
+    }
+}
+
+#[cfg(test)]
+mod witness_panic_tests {
+    use super::*;
+
+    #[test]
+    fn a_step_that_panics_becomes_an_error_naming_the_instance() {
+        assert!(catch_witness_panic(7, || Ok(())).is_ok());
+        let failed = catch_witness_panic(7, || Err(ProofmanError::InvalidProof("bad".into())));
+        assert!(matches!(failed, Err(ProofmanError::InvalidProof(message)) if message == "bad"));
+        let panicked = catch_witness_panic(7, || panic!("out of rows"));
+        assert!(matches!(
+            panicked,
+            Err(ProofmanError::ProofmanError(message)) if message == "the witness of instance 7 panicked"
+        ));
     }
 }
 

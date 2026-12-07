@@ -17,8 +17,7 @@ use proofman_hints::{
 
 use crate::{
     get_global_hint_field_constant_a_as, get_global_hint_field_constant_as, DebugData, DebugDataInfo, DebugDataFast,
-    DebugDataFastGlobal, STD_MODE_DEFAULT, STD_MODE_ONE_INSTANCE, extract_hint_fields, print_std_debug_info,
-    parse_debug_values_to_hashes,
+    STD_MODE_DEFAULT, STD_MODE_ONE_INSTANCE, extract_hint_fields, print_std_debug_info, parse_debug_values_to_hashes,
 };
 
 pub struct StdSum<F: PrimeField64> {
@@ -29,7 +28,6 @@ pub struct StdSum<F: PrimeField64> {
     debug_data: RwLock<DebugData>,
     debug_data_info: RwLock<DebugDataInfo>,
     debug_data_fast: RwLock<DebugDataFast>,
-    debug_data_fast_global: RwLock<DebugDataFastGlobal>,
     _phantom: std::marker::PhantomData<F>,
 }
 
@@ -47,7 +45,6 @@ impl<F: PrimeField64> StdSum<F> {
                 debug_data: RwLock::new(FxHashMap::default()),
                 debug_data_info: RwLock::new(FxHashMap::default()),
                 debug_data_fast: RwLock::new(DebugDataFast::new()),
-                debug_data_fast_global: RwLock::new(DebugDataFastGlobal::new()),
                 _phantom: std::marker::PhantomData,
             }));
         };
@@ -65,7 +62,6 @@ impl<F: PrimeField64> StdSum<F> {
             debug_data: RwLock::new(FxHashMap::default()),
             debug_data_info: RwLock::new(FxHashMap::default()),
             debug_data_fast: RwLock::new(DebugDataFast::new()),
-            debug_data_fast_global: RwLock::new(DebugDataFastGlobal::new()),
             _phantom: std::marker::PhantomData,
         }))
     }
@@ -90,7 +86,7 @@ impl<F: PrimeField64> StdSum<F> {
             let den_inv =
                 get_hint_field(pctx, setup, instance_id, hint as usize, "denominator", HintFieldOptions::inverse())?;
             for i in 0..n_rows {
-                total = total + num.get(i) * den_inv.get(i);
+                total += num.get(i) * den_inv.get(i);
             }
         }
 
@@ -99,7 +95,7 @@ impl<F: PrimeField64> StdSum<F> {
                 get_hint_field(pctx, setup, instance_id, hint as usize, "numerator", HintFieldOptions::default())?;
             let den_inv =
                 get_hint_field(pctx, setup, instance_id, hint as usize, "denominator", HintFieldOptions::inverse())?;
-            total = total + num.get(0) * den_inv.get(0);
+            total += num.get(0) * den_inv.get(0);
         }
 
         set_hint_field_val(pctx, sctx, instance_id, gkr_bus_hint, "result", total)?;
@@ -281,7 +277,6 @@ impl<F: PrimeField64> WitnessComponent<F> for StdSum<F> {
                         &mut self.debug_data.write().unwrap(),
                         &mut self.debug_data_info.write().unwrap(),
                         &self.debug_data_fast,
-                        &self.debug_data_fast_global,
                         true,
                         false,
                         &debug_hashes,
@@ -296,7 +291,6 @@ impl<F: PrimeField64> WitnessComponent<F> for StdSum<F> {
                         &mut self.debug_data.write().unwrap(),
                         &mut self.debug_data_info.write().unwrap(),
                         &self.debug_data_fast,
-                        &self.debug_data_fast_global,
                         false,
                         false,
                         &debug_hashes,
@@ -318,7 +312,6 @@ impl<F: PrimeField64> WitnessComponent<F> for StdSum<F> {
                 &self.debug_data,
                 &self.debug_data_info,
                 &self.debug_data_fast,
-                &self.debug_data_fast_global,
                 debug_info,
                 false,
                 &debug_hashes,

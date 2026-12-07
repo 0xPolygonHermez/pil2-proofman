@@ -15,8 +15,8 @@ use crate::{
     check_invalid_opids, get_global_hint_field, get_global_hint_field_constant_as, get_hint_field_constant_as,
     get_hint_field_constant_as_string, get_hint_field_constant_a_as_string, get_hint_field_constant_as_field,
     get_row_field_value, max_positive_multiplicity, print_debug_info, update_debug_data, update_debug_data_fast,
-    DebugData, DebugDataFast, DebugDataFastGlobal, DebugDataInfo, HintMetadata, hash_vals, normalize_vals,
-    PIOP_TYPE_ASSUMES, PIOP_TYPE_FREE, PIOP_TYPE_PROVES,
+    DebugData, DebugDataFast, DebugDataInfo, HintMetadata, hash_vals, normalize_vals, PIOP_TYPE_ASSUMES,
+    PIOP_TYPE_FREE, PIOP_TYPE_PROVES,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -26,7 +26,6 @@ pub fn extract_global_hint_fields<F: PrimeField64>(
     debug_data: &mut DebugData,
     debug_data_info: &mut DebugDataInfo,
     debug_data_fast: &mut DebugDataFast,
-    debug_data_fast_global: &mut DebugDataFastGlobal,
     fast_mode: bool,
     is_prod: bool,
     debug_hashes: &[u64],
@@ -82,15 +81,8 @@ pub fn extract_global_hint_fields<F: PrimeField64>(
             let norm_vals = normalize_vals(&expr);
             let hash = hash_vals(norm_vals);
             if fast_mode {
-                update_debug_data_fast(
-                    debug_data_fast,
-                    debug_data_fast_global,
-                    opid,
-                    hash,
-                    is_proves,
-                    num_reps.as_canonical_u64(),
-                    true,
-                )?;
+                // Every global hint is its own bus term, even with a value another one has.
+                update_debug_data_fast(debug_data_fast, opid, hash, is_proves, num_reps.as_canonical_u64())?;
             } else {
                 update_debug_data(
                     debug_data,
@@ -124,7 +116,6 @@ pub fn extract_hint_fields<F: PrimeField64>(
     debug_data: &mut DebugData,
     debug_data_info: &mut DebugDataInfo,
     debug_data_fast: &RwLock<DebugDataFast>,
-    debug_data_fast_global: &RwLock<DebugDataFastGlobal>,
     fast_mode: bool,
     is_prod: bool,
     debug_hashes: &[u64],
@@ -230,7 +221,6 @@ pub fn extract_hint_fields<F: PrimeField64>(
         hint_metadatas.par_iter().try_for_each(|hint_metadata| -> ProofmanResult<()> {
             // Directly acquire write lock and work with it
             let mut local_debug_data = DebugDataFast::new();
-            let mut local_debug_data_global = DebugDataFastGlobal::new();
 
             // If both the expression and the mul are of degree zero, then simply update the bus once
             if hint_metadata.deg_expr.is_zero() && hint_metadata.deg_mul.is_zero() {
@@ -242,8 +232,6 @@ pub fn extract_hint_fields<F: PrimeField64>(
                     &hint_metadata.expressions,
                     0,
                     &mut local_debug_data,
-                    &mut local_debug_data_global,
-                    false,
                 )?;
             }
             // Otherwise, update the bus for each row
@@ -257,18 +245,12 @@ pub fn extract_hint_fields<F: PrimeField64>(
                         &hint_metadata.expressions,
                         j,
                         &mut local_debug_data,
-                        &mut local_debug_data_global,
-                        false,
                     )?;
                 }
             }
 
             let mut shared = debug_data_fast.write().unwrap();
             local_debug_data.merge_into(&mut shared);
-            let mut shared_global = debug_data_fast_global.write().unwrap();
-            for (opid, hashes) in local_debug_data_global.into_iter() {
-                shared_global.entry(opid).or_default().extend(hashes);
-            }
             Ok(())
         })?;
     } else {
@@ -405,8 +387,6 @@ fn update_bus_fast<F: PrimeField64>(
     expressions: &HintFieldValuesVec<F>,
     row: usize,
     debug_data_fast: &mut DebugDataFast,
-    debug_data_fast_global: &mut DebugDataFastGlobal,
-    is_global: bool,
 ) -> ProofmanResult<()> {
     let opid = get_row_field_value(busid, row, "busid")?;
     if !op_ids.is_empty() && !op_ids.contains(&opid.as_canonical_u64()) {
@@ -437,15 +417,7 @@ fn update_bus_fast<F: PrimeField64>(
     let norm_vals = normalize_vals(&expr);
     let hash = hash_vals(norm_vals);
 
-    update_debug_data_fast(
-        debug_data_fast,
-        debug_data_fast_global,
-        opid.as_canonical_u64(),
-        hash,
-        is_proves,
-        num_reps.as_canonical_u64(),
-        is_global,
-    )
+    update_debug_data_fast(debug_data_fast, opid.as_canonical_u64(), hash, is_proves, num_reps.as_canonical_u64())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -455,7 +427,6 @@ pub fn print_std_debug_info<F: PrimeField64>(
     debug_data: &RwLock<DebugData>,
     debug_data_info: &RwLock<DebugDataInfo>,
     debug_data_fast: &RwLock<DebugDataFast>,
-    debug_data_fast_global: &RwLock<DebugDataFastGlobal>,
     debug_info: &DebugInfo,
     is_prod: bool,
     debug_hashes: &[u64],
@@ -464,7 +435,6 @@ pub fn print_std_debug_info<F: PrimeField64>(
 
     if fast_mode {
         let mut debug_data_fast = debug_data_fast.write().unwrap();
-        let mut debug_data_fast_global = debug_data_fast_global.write().unwrap();
 
         // Perform the global hint update
         extract_global_hint_fields(
@@ -473,7 +443,6 @@ pub fn print_std_debug_info<F: PrimeField64>(
             &mut FxHashMap::default(),
             &mut FxHashMap::default(),
             &mut debug_data_fast,
-            &mut debug_data_fast_global,
             fast_mode,
             is_prod,
             debug_hashes,
@@ -489,7 +458,6 @@ pub fn print_std_debug_info<F: PrimeField64>(
             &mut debug_data_t,
             &mut debug_data_info_t,
             &mut DebugDataFast::new(),
-            &mut DebugDataFastGlobal::new(),
             fast_mode,
             is_prod,
             debug_hashes,

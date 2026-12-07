@@ -147,8 +147,8 @@ mod tests {
 
         let w = Goldilocks::new(Goldilocks::W[n_bits]);
         let mut x = Goldilocks::ONE;
-        for i in 0..n {
-            assert_eq!(evals[i], eval_naive(&coeffs, x), "mismatch at index {i}");
+        for (i, e) in evals.iter().enumerate() {
+            assert_eq!(*e, eval_naive(&coeffs, x), "mismatch at index {i}");
             x *= w;
         }
     }

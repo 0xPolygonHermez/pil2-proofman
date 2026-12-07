@@ -45,7 +45,7 @@ StirParams blake3Stir(std::vector<uint64_t> k, std::vector<uint64_t> d, std::vec
     StirParams p;
     p.logFoldingFactors = k; p.logDegrees = d; p.logDomainSizes = L; p.numOodSamples = 1;
     p.numQueries = t; p.grindingBitsQueries.assign(k.size(), 24);
-    p.merkleTreeArity = 2; p.lastLevelVerification = 4; p.merkleTreeCustom = true; p.transcriptArity = 2; p.hashCommits = true;
+    p.merkleTreeArity = 2; p.lastLevelVerification = 4; p.merkleTreeCustom = true; p.transcriptArity = 2;
     return p;
 }
 
@@ -127,8 +127,8 @@ struct StirGpu {
         CHECKCUDAERR(cudaMemcpy(pristine->p, f0.data(), fSize * 8, cudaMemcpyHostToDevice));
         io = StirGpuIo{b, l, b + oF, (uint64_t *)(b + oRaw), (uint64_t *)(b + oPerm), (uint64_t *)(b + oNonce),
                        (uint64_t *)(b + oBlocks), (uint64_t *)(b + oIn), b + oQ, stride};
-        t = std::make_unique<TranscriptGL_GPU>(p.transcriptArity, p.merkleTreeCustom, s);
-        h = std::make_unique<TranscriptGL_GPU>(p.transcriptArity, p.merkleTreeCustom, s);
+        t = std::make_unique<TranscriptGL_GPU>(p.transcriptArity, s);
+        h = std::make_unique<TranscriptGL_GPU>(p.transcriptArity, s);
         seed = std::make_unique<DevBuf>(4);
         CHECKCUDAERR(cudaMemcpy(seed->p, SEED, 4 * 8, cudaMemcpyHostToDevice));
         timer.init(s);
@@ -180,8 +180,8 @@ struct FriGpu {
         base = std::make_unique<DevBuf>(at);
         pristine = std::make_unique<DevBuf>(fSize);
         CHECKCUDAERR(cudaMemcpy(pristine->p, f0.data(), fSize * 8, cudaMemcpyHostToDevice));
-        t = std::make_unique<TranscriptGL_GPU>(g.transcriptArity, g.merkleTreeCustom, s);
-        h = std::make_unique<TranscriptGL_GPU>(g.transcriptArity, g.merkleTreeCustom, s);
+        t = std::make_unique<TranscriptGL_GPU>(g.transcriptArity, s);
+        h = std::make_unique<TranscriptGL_GPU>(g.transcriptArity, s);
         seed = std::make_unique<DevBuf>(4);
         CHECKCUDAERR(cudaMemcpy(seed->p, SEED, 4 * 8, cudaMemcpyHostToDevice));
         timer.init(s);
@@ -207,7 +207,7 @@ struct FriGpu {
                                    (1ull << (L[step] - L[step + 1])) * 3, 1ull << L[step + 1], Layout::RowMajor, s);
                 t->put((Goldilocks::Element *)at(oNodes[step] + nNodes[step] - HASH_SIZE), HASH_SIZE, s);
             } else {
-                // hashCommits: absorb hash(final evaluations), as calculateHash does
+                // absorb hash(final evaluations), as calculateHash does
                 h->reset(s);
                 h->put((Goldilocks::Element *)at(oF), (1ull << L[step]) * 3, s);
                 h->getState((Goldilocks::Element *)at(oHash), s);
@@ -511,13 +511,13 @@ TEST_F(StirBench, DISABLED_BenchSanityBlake3PermutationsMatchCpu)
 {
     // nBits 20/22/17/13 do not divide 63, so queries straddle field boundaries.
     for (auto [n, nBits] : std::vector<std::pair<uint64_t, uint64_t>>{{211, 20}, {53, 22}, {7, 17}, {300, 13}, {1, 21}}) {
-        TranscriptGL cpu(2, true);
+        TranscriptGL cpu(2);
         cpu.put((Goldilocks::Element *)SEED, 4);
         std::vector<uint64_t> want(n);
         cpu.getPermutations(want.data(), n, nBits);
         uint64_t wantNext[3]; cpu.getField(wantNext);
 
-        TranscriptGL_GPU gpu(2, true, 0);
+        TranscriptGL_GPU gpu(2, 0);
         DevBuf seed(4), res(n), scratch((n * nBits + 62) / 63 + 1), next(3);
         CHECKCUDAERR(cudaMemcpy(seed.p, SEED, 4 * sizeof(uint64_t), cudaMemcpyHostToDevice));
         gpu.put((Goldilocks::Element *)seed.p, 4, 0);

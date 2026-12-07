@@ -41,8 +41,7 @@ fn load(name: &str) -> Fixture {
     let grinding_bits_queries = take(&words, &mut p, m);
     let arity = words[p];
     let last_level_verification = words[p + 1];
-    let hash_commits = words[p + 2] != 0;
-    p += 3;
+    p += 2;
     let seed_words = take(&words, &mut p, 4);
     let seed = [
         Goldilocks::new(seed_words[0]),
@@ -68,7 +67,6 @@ fn load(name: &str) -> Fixture {
         grinding_bits_queries,
         arity,
         last_level_verification,
-        hash_commits,
     };
     assert_eq!(section.len(), stir_section_size_words(&params), "{path} section size mismatch");
     Fixture { params, seed, claims, section }
@@ -155,11 +153,11 @@ fn check_fixture(name: &str) {
 }
 
 #[test]
-fn cpp_fixture_plain() {
-    check_fixture("stir_plain.bin");
+fn cpp_fixture_llv0() {
+    check_fixture("stir_llv0.bin");
 }
 
 #[test]
-fn cpp_fixture_hashed_final_pol_and_last_levels() {
-    check_fixture("stir_hashed_llv.bin");
+fn cpp_fixture_llv2() {
+    check_fixture("stir_llv2.bin");
 }

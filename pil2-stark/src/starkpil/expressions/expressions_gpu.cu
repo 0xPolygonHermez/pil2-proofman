@@ -32,6 +32,15 @@ ExpressionsGPU::ExpressionsGPU(SetupCtx &setupCtx, uint32_t nRowsPack, uint32_t 
     
     h_deviceArgs.zi_offset = setupCtx.starkInfo.mapOffsets[std::make_pair("zi", true)];
 
+    {
+        auto &offs = setupCtx.starkInfo.mapOffsets;
+        auto tmp1 = offs.find(std::make_pair(std::string("tmp1"), false));
+        auto destVals = offs.find(std::make_pair(std::string("destVals"), false));
+        if (tmp1 != offs.end() && destVals != offs.end()) {
+            interpScratchElems = destVals->second + 2 * FIELD_EXTENSION * uint64_t(nRowsPack) * nBlocks - tmp1->second;
+        }
+    }
+
     CHECKCUDAERR(cudaMalloc(&h_deviceArgs.mapOffsets, ns * sizeof(uint64_t)));
     CHECKCUDAERR(cudaMalloc(&h_deviceArgs.mapOffsetsExtended, ns * sizeof(uint64_t)));
     CHECKCUDAERR(cudaMalloc(&h_deviceArgs.mapOffsetsCustomFixed, nCustoms * sizeof(uint64_t)));
@@ -155,6 +164,9 @@ static const ParserParams &parserParamsOf(SetupCtx &setupCtx, const Params &p, b
     return constraints ? setupCtx.expressionsBin.constraintsInfoDebug.at(p.expId)
                        : setupCtx.expressionsBin.expressionsInfo.at(p.expId);
 }
+
+// Grid cap for a constraint check; beyond it the GPU is full anyway.
+constexpr uint64_t MAX_CONSTRAINT_BLOCKS = 4096;
 
 void ExpressionsGPU::calculateExpressions_gpu(StepsParams *d_params, Dest dest, uint64_t domainSize, bool domainExtended, ExpsArguments *d_expsArgs, DestParamsGPU *d_destParams, Goldilocks::Element *pinned_exps_params, Goldilocks::Element *pinned_exps_args, uint64_t& countId, TimerGPU &timer, cudaStream_t stream, bool constraints)
 {
@@ -297,19 +309,36 @@ void ExpressionsGPU::calculateExpressions_gpu(StepsParams *d_params, Dest dest, 
         h_dest_params[j].argsOffset =parserParams.argsOffset;
     }
 
+    size_t ptrMem = 32 * sizeof(Goldilocks::Element);
+    size_t tmpMem = (h_expsArgs.maxTemp1Size + h_expsArgs.maxTemp3Size) * sizeof(Goldilocks::Element);
+    bool useTmpInShared = tmpMem <= 40960 && tmpMem > 0;
+    size_t sharedMem = useTmpInShared ? (ptrMem + tmpMem) : ptrMem;
+
+    // A constraint needs far less scratch per block than the expression nBlocks was sized for: run
+    // as many blocks as the same scratch holds (the big airs were down to 64, a fraction of the GPU).
+    uint64_t gridBlocks = nBlocks;
+    if (constraints && interpScratchElems != 0) {
+        // Temps in shared memory take no global scratch: destVals then starts at tmp1.
+        const uint64_t tmp1 = useTmpInShared ? 0 : h_expsArgs.maxTemp1Size;
+        const uint64_t tmp3 = useTmpInShared ? 0 : h_expsArgs.maxTemp3Size;
+        const uint64_t perBlock = tmp1 + tmp3 + h_expsArgs.dest_nParams * FIELD_EXTENSION * nrowsPack;
+        const uint64_t fit = std::min<uint64_t>(interpScratchElems / perBlock, MAX_CONSTRAINT_BLOCKS);
+        if (fit > nBlocks) {
+            gridBlocks = fit;
+            h_expsArgs.offsetTmp3 = h_expsArgs.offsetTmp1 + fit * tmp1;
+            h_expsArgs.offsetDestVals = h_expsArgs.offsetTmp3 + fit * tmp3;
+        }
+    }
+
     stageExpsSlot(pinned_exps_params, pinned_exps_args, countId, h_dest_params, h_expsArgs, d_destParams, d_expsArgs, stream);
     delete[] h_dest_params;
 
-    uint32_t nblocks_ = static_cast<uint32_t>(std::min<uint64_t>(static_cast<uint64_t>(nBlocks),(domainSize + nrowsPack - 1) / nrowsPack));
+    uint32_t nblocks_ = static_cast<uint32_t>(std::min<uint64_t>(gridBlocks, (domainSize + nrowsPack - 1) / nrowsPack));
     uint32_t nthreads_ = nblocks_ == 1 ? domainSize : nrowsPack;
     dim3 nBlocks_ =  nblocks_;
     dim3 nThreads_ = nthreads_;
 
     assert(bufferCommitSize  + 9  < 32);
-    size_t ptrMem = 32 * sizeof(Goldilocks::Element);
-    size_t tmpMem = (h_expsArgs.maxTemp1Size + h_expsArgs.maxTemp3Size) * sizeof(Goldilocks::Element);
-    bool useTmpInShared = tmpMem <= 40960 && tmpMem > 0;
-    size_t sharedMem = useTmpInShared ? (ptrMem + tmpMem) : ptrMem;
 
     TimerStartCategoryGPU(timer, EXPRESSIONS);
     computeExpressions_<<<nBlocks_, nThreads_, sharedMem, stream>>>(d_params, d_deviceArgs, d_expsArgs, d_destParams, constraints);

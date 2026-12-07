@@ -35,7 +35,7 @@ inline void grind(uint64_t &nonce, const uint64_t *challenge, uint32_t grindingB
     }
 }
 
-inline StirParams testParams(bool hashCommits = false, uint64_t lastLevelVerification = 0)
+inline StirParams testParams(uint64_t lastLevelVerification = 0)
 {
     StirParams p;
     p.logFoldingFactors = {3, 3, 2};        // k_i
@@ -48,7 +48,6 @@ inline StirParams testParams(bool hashCommits = false, uint64_t lastLevelVerific
     p.lastLevelVerification = lastLevelVerification;
     p.merkleTreeCustom = true;
     p.transcriptArity = 4;
-    p.hashCommits = hashCommits;
     return p;
 }
 
@@ -70,7 +69,7 @@ inline const Goldilocks::Element SEED[4] = {Goldilocks::fromU64(1), Goldilocks::
 
 inline TranscriptGL freshTranscript(const StirParams &params)
 {
-    TranscriptGL t(params.transcriptArity, params.merkleTreeCustom);
+    TranscriptGL t(params.transcriptArity);
     t.put((Goldilocks::Element *)SEED, 4);
     return t;
 }

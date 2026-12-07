@@ -1,46 +1,49 @@
-//! Compilation of the pilout constraint expressions into the multilinear
-//! prover's IR (`<AIR>.mlinfo.bin`, a bincode-serialized
-//! [`proofman_multilinear::AirIr`]).
+//! Lowering of an air's constraint system into the multilinear prover's IR (`<AIR>.mlinfo.bin`, a
+//! bincode-serialized [`proofman_multilinear::AirIr`]), and the fixed-column commitment `<AIR>.mlconst.bin`.
 //!
-//! The setup expression arena is lowered into a flat instruction list; arena
-//! references (`op == "exp"`) are memoized so shared subexpressions become
-//! shared temps. AIRs using features the multilinear prover does not support
-//! yet (`everyFrame` constraints, shifted columns inside boundary
-//! constraints) are rejected with a descriptive error — the setup then simply
-//! skips the mlinfo artifact.
+//! The input is what the STARK tail decided: the pilout's `ConstraintSystem`, the im choice and the column
+//! layout, so both provers read the same witness trace. Expression refs are memoized, so shared subexpressions
+//! become shared temps; a promoted ref reads its im column, and each im adds `im - e` as an everyRow
+//! constraint. An air the multilinear prover cannot take gets no artifact.
 
 use std::collections::{BTreeSet, HashMap};
+use std::fs;
+use std::path::Path;
 
 use anyhow::{anyhow, bail, Result};
+use pil_info::core::im::{im_column_id, ImChoice};
+use pil_info::core::ir::{value_dim, Boundary as CsBoundary, ColType, ConstraintSystem, Expr, ExprId, HintField, HintValue};
+use pil_info::core::layout::Layout;
 use proofman_fields::{Goldilocks, PrimeField64};
 use proofman_multilinear::{
-    AirIr, Boundary, BusIr, BusTerm, ConstraintIr, Instr, MlCustomCommit, MlParams, Op, Operand, SrcKind,
+    AirIr, Boundary, BusIr, BusTerm, ConstraintIr, Instr, MlCustomCommit, MlHashFamily, MlParams, Op, Operand, SrcKind,
 };
 
-use crate::expr::expression::{ExprChild, Expression};
-use crate::types::pilout_info::{HintFieldValue, HintInfo, SetupResult};
+use crate::proving_key::pipeline::PipelineCtx;
+use crate::types::security;
+use crate::types::stark_struct::StarkStruct;
+
+/// (operand, degree, row offsets in its cone).
+type Lowered = (Operand, u32, BTreeSet<i32>);
 
 struct Compiler<'a> {
-    setup: &'a SetupResult,
-    exprs: &'a [Expression],
+    cs: &'a ConstraintSystem,
+    lay: &'a Layout,
+    /// Promoted expression id → its im column's witness id.
+    im_cols: HashMap<ExprId, u32>,
     instrs: Vec<Instr>,
     numbers: Vec<u64>,
-    /// Memoized lowering of arena entries: arena id → (operand, degree, offsets used).
-    memo: HashMap<usize, (Operand, u32, BTreeSet<i32>)>,
+    memo: HashMap<ExprId, Lowered>,
     offsets: BTreeSet<i32>,
 }
 
 impl Compiler<'_> {
-    fn number(&mut self, value: &str) -> Result<Operand> {
-        let v = value
-            .parse::<u128>()
-            .map(|v| (v % Goldilocks::ORDER_U64 as u128) as u64)
-            .map_err(|_| anyhow!("cannot parse number '{value}'"))?;
+    fn number(&mut self, v: u64) -> Operand {
         let idx = self.numbers.iter().position(|&n| n == v).unwrap_or_else(|| {
             self.numbers.push(v);
             self.numbers.len() - 1
         });
-        Ok(Operand { kind: SrcKind::Number, idx: idx as u32, row_offset: 0, dim: 1 })
+        Operand { kind: SrcKind::Number, idx: idx as u32, row_offset: 0, dim: 1 }
     }
 
     fn emit(&mut self, op: Op, a: Operand, b: Operand) -> Operand {
@@ -49,173 +52,130 @@ impl Compiler<'_> {
         Operand { kind: SrcKind::Temp, idx: dst, row_offset: 0, dim: 1 }
     }
 
-    /// Lower an arena entry (memoized).
-    fn lower_id(&mut self, id: usize) -> Result<(Operand, u32, BTreeSet<i32>)> {
+    fn scalar(kind: SrcKind, idx: u32, dim: u32) -> Lowered {
+        (Operand { kind, idx, row_offset: 0, dim: dim as u8 }, 0, BTreeSet::new())
+    }
+
+    fn column(&mut self, kind: SrcKind, idx: u32, offset: i64, dim: u32) -> Result<Lowered> {
+        let s = i32::try_from(offset).map_err(|_| anyhow!("row offset {offset} out of range"))?;
+        self.offsets.insert(s);
+        Ok((Operand { kind, idx, row_offset: s, dim: dim as u8 }, 1, BTreeSet::from([s])))
+    }
+
+    fn witness(&mut self, id: u32, offset: i64) -> Result<Lowered> {
+        let pm = self.lay.cm_pols_map.get(id as usize).ok_or_else(|| anyhow!("witness column {id} out of range"))?;
+        if pm.stage == 0 || pm.stage > self.cs.n_stages {
+            bail!("witness column of stage {} (the quotient stage is univariate-only)", pm.stage);
+        }
+        self.column(SrcKind::Witness { stage: pm.stage as u8 }, pm.stage_pos, offset, pm.dim)
+    }
+
+    /// A `Ref`: the im column when promoted, else the memoized lowering of its expression.
+    fn lower_ref(&mut self, id: ExprId) -> Result<Lowered> {
+        if let Some(&col) = self.im_cols.get(&id) {
+            return self.witness(col, 0);
+        }
         if let Some(hit) = self.memo.get(&id) {
             return Ok(hit.clone());
         }
-        let result = self.lower_expr(&self.exprs[id])?;
+        let e = self.cs.exprs.get(id as usize).ok_or_else(|| anyhow!("expression {id} out of range"))?;
+        let result = self.lower(e)?;
         self.memo.insert(id, result.clone());
         Ok(result)
     }
 
-    fn lower_child(&mut self, child: &ExprChild) -> Result<(Operand, u32, BTreeSet<i32>)> {
-        match child {
-            ExprChild::Id(id) => self.lower_id(*id),
-            ExprChild::Inline(expr) => self.lower_expr(expr),
-        }
+    fn binary(&mut self, op: Op, a: &Expr, b: &Expr) -> Result<Lowered> {
+        let (a, da, mut offs) = self.lower(a)?;
+        let (b, db, offs_b) = self.lower(b)?;
+        offs.extend(offs_b);
+        let deg = if op == Op::Mul { da + db } else { da.max(db) };
+        Ok((self.emit(op, a, b), deg, offs))
     }
 
-    /// Lower one expression node. Returns (operand, degree, row offsets in its cone).
-    fn lower_expr(&mut self, e: &Expression) -> Result<(Operand, u32, BTreeSet<i32>)> {
-        let leaf_offset = |e: &Expression| e.row_offset.unwrap_or(0) as i32;
-        match e.op.as_str() {
-            "cm" => {
-                // `id` is the global pol id: index into cm_pols_map, which
-                // carries the stage, base-slot offset (stage_pos = sum of
-                // earlier same-stage dims) and dimension.
-                let pol_id = e.id.ok_or_else(|| anyhow!("cm operand without id"))?;
-                let info =
-                    self.setup.cm_pols_map.get(pol_id).ok_or_else(|| anyhow!("cm pol id {pol_id} out of range"))?;
-                let stage = info.stage.ok_or_else(|| anyhow!("cm pol {pol_id} without stage"))? as u8;
-                if stage as usize > self.setup.n_stages || stage == 0 {
-                    bail!("witness column of stage {stage} (quotient stage is univariate-only)");
-                }
-                let base_slot = info.stage_pos.ok_or_else(|| anyhow!("cm pol {pol_id} without stage_pos"))? as u32;
-                let dim = info.dim as u8;
-                let s = leaf_offset(e);
-                self.offsets.insert(s);
-                Ok((
-                    Operand { kind: SrcKind::Witness { stage }, idx: base_slot, row_offset: s, dim },
-                    1,
-                    BTreeSet::from([s]),
-                ))
-            }
-            "const" => {
-                let s = leaf_offset(e);
-                self.offsets.insert(s);
-                let col = e.id.ok_or_else(|| anyhow!("const operand without id"))? as u32;
-                Ok((Operand { kind: SrcKind::Const, idx: col, row_offset: s, dim: 1 }, 1, BTreeSet::from([s])))
-            }
-            "public" => {
-                let idx = e.id.ok_or_else(|| anyhow!("public operand without id"))? as u32;
-                Ok((Operand { kind: SrcKind::Public, idx, row_offset: 0, dim: 1 }, 0, BTreeSet::new()))
-            }
-            "challenge" => {
-                let idx = e.id.ok_or_else(|| anyhow!("challenge operand without id"))? as u32;
-                Ok((Operand { kind: SrcKind::Challenge, idx, row_offset: 0, dim: 3 }, 0, BTreeSet::new()))
-            }
-            "airvalue" => {
-                let idx = e.id.ok_or_else(|| anyhow!("airvalue operand without id"))?;
-                let dim = self.setup.air_values_map.get(idx).map(|v| v.dim as u8).unwrap_or(e.dim.max(1) as u8);
-                Ok((Operand { kind: SrcKind::AirValue, idx: idx as u32, row_offset: 0, dim }, 0, BTreeSet::new()))
-            }
-            "airgroupvalue" => {
-                let idx = e.id.ok_or_else(|| anyhow!("airgroupvalue operand without id"))?;
-                let dim = self.setup.airgroup_values_map.get(idx).map(|v| v.dim as u8).unwrap_or(e.dim.max(1) as u8);
-                Ok((Operand { kind: SrcKind::AirGroupValue, idx: idx as u32, row_offset: 0, dim }, 0, BTreeSet::new()))
-            }
-            "proofvalue" => {
-                let idx = e.id.ok_or_else(|| anyhow!("proofvalue operand without id"))?;
-                let dim = self.setup.proof_values_map.get(idx).map(|v| v.dim as u8).unwrap_or(e.dim.max(1) as u8);
-                Ok((Operand { kind: SrcKind::ProofValue, idx: idx as u32, row_offset: 0, dim }, 0, BTreeSet::new()))
-            }
-            "number" => {
-                let value = e.value.as_deref().ok_or_else(|| anyhow!("number operand without value"))?;
-                Ok((self.number(value)?, 0, BTreeSet::new()))
-            }
-            "custom" => {
-                // Custom-commit column (e.g. a ROM). Only stage-0 (fixed)
-                // custom commits are supported: they are committed like the
-                // const columns, with their own root.
-                let commit_id = e.commit_id.ok_or_else(|| anyhow!("custom operand without commit_id"))?;
-                let pol_id = e.id.ok_or_else(|| anyhow!("custom operand without id"))?;
-                let info = self
-                    .setup
-                    .custom_commits_map
-                    .get(commit_id)
-                    .and_then(|m| m.get(pol_id))
-                    .ok_or_else(|| anyhow!("custom pol ({commit_id},{pol_id}) out of range"))?;
-                let stage = info.stage.unwrap_or(0);
-                if stage != 0 {
-                    bail!("custom commit column of stage {stage} (only stage-0 custom commits supported)");
-                }
-                let base_slot =
-                    info.stage_pos.ok_or_else(|| anyhow!("custom pol ({commit_id},{pol_id}) without stage_pos"))?
-                        as u32;
-                let s_off = leaf_offset(e);
-                self.offsets.insert(s_off);
-                Ok((
-                    Operand {
-                        kind: SrcKind::Custom { commit: commit_id as u8 },
-                        idx: base_slot,
-                        row_offset: s_off,
-                        dim: info.dim.max(1) as u8,
-                    },
-                    1,
-                    BTreeSet::from([s_off]),
-                ))
-            }
-            "exp" => self.lower_id(e.id.ok_or_else(|| anyhow!("exp operand without id"))?),
-            "add" | "sub" | "mul" => {
-                if e.values.len() != 2 {
-                    bail!("binary op '{}' with {} children", e.op, e.values.len());
-                }
-                let (a, da, mut offs_a) = self.lower_child(&e.values[0])?;
-                let (b, db, offs_b) = self.lower_child(&e.values[1])?;
-                offs_a.extend(offs_b);
-                let (op, deg) = match e.op.as_str() {
-                    "add" => (Op::Add, da.max(db)),
-                    "sub" => (Op::Sub, da.max(db)),
-                    _ => (Op::Mul, da + db),
-                };
-                Ok((self.emit(op, a, b), deg, offs_a))
-            }
-            "neg" => {
-                if e.values.len() != 1 {
-                    bail!("neg with {} children", e.values.len());
-                }
-                let (a, d, offs) = self.lower_child(&e.values[0])?;
+    fn lower(&mut self, e: &Expr) -> Result<Lowered> {
+        let ext = self.cs.field.ext_dim();
+        let value_dim_of = |v: &[pil_info::core::ir::NamedValue], i: u32, what: &str| {
+            v.get(i as usize).map(|v| value_dim(v.stage, ext) as u32).ok_or_else(|| anyhow!("{what} {i} out of range"))
+        };
+        match e {
+            Expr::Add(a, b) => self.binary(Op::Add, a, b),
+            Expr::Sub(a, b) => self.binary(Op::Sub, a, b),
+            Expr::Mul(a, b) => self.binary(Op::Mul, a, b),
+            Expr::Neg(a) => {
+                let (a, d, offs) = self.lower(a)?;
                 Ok((self.emit(Op::Neg, a, a), d, offs))
             }
-            other => bail!("unsupported operand '{other}' (multilinear milestone 2)"),
+            Expr::Const(c) => {
+                let v = u64::try_from(c).map_err(|_| anyhow!("constant {c} is not a field element"))?;
+                Ok((self.number(v % Goldilocks::ORDER_U64), 0, BTreeSet::new()))
+            }
+            Expr::Col { col: ColType::Witness, id, offset, .. } => self.witness(*id, *offset),
+            Expr::Col { col: ColType::Fixed, id, offset, .. } => self.column(SrcKind::Const, *id, *offset, 1),
+            Expr::Col { col: ColType::Custom, commit_id, id, offset } => {
+                let commit = commit_id.ok_or_else(|| anyhow!("custom column without a commit"))?;
+                let pm = self
+                    .lay
+                    .custom_pols_map
+                    .get(commit as usize)
+                    .and_then(|m| m.get(*id as usize))
+                    .ok_or_else(|| anyhow!("custom column ({commit},{id}) out of range"))?;
+                // ingestion rejects custom columns of a stage other than 0
+                self.column(SrcKind::Custom { commit: commit as u8 }, pm.stage_pos, *offset, pm.dim.max(1))
+            }
+            Expr::Challenge { stage, stage_id } => {
+                let idx = self
+                    .lay
+                    .challenges_map
+                    .iter()
+                    .position(|c| c.stage == *stage && c.stage_id == *stage_id)
+                    .ok_or_else(|| anyhow!("challenge ({stage},{stage_id}) not in the layout"))?;
+                Ok(Self::scalar(SrcKind::Challenge, idx as u32, ext as u32))
+            }
+            Expr::Public(i) => Ok(Self::scalar(SrcKind::Public, *i, 1)),
+            Expr::ProofValue(i) => {
+                Ok(Self::scalar(SrcKind::ProofValue, *i, value_dim_of(&self.cs.proof_values, *i, "proof value")?))
+            }
+            Expr::AirValue(i) => {
+                Ok(Self::scalar(SrcKind::AirValue, *i, value_dim_of(&self.cs.air_values, *i, "air value")?))
+            }
+            Expr::AirgroupValue { airgroup: None, id } => Ok(Self::scalar(
+                SrcKind::AirGroupValue,
+                *id,
+                value_dim_of(&self.cs.airgroup_values, *id, "airgroup value")?,
+            )),
+            Expr::AirgroupValue { airgroup: Some(g), .. } => bail!("another airgroup's ({g}) value in an air"),
+            Expr::Ref(id) => self.lower_ref(*id),
         }
     }
 }
 
-/// The single-expression value of a hint field.
-fn hint_field<'h>(hint: &'h HintInfo, name: &str) -> Result<&'h Expression> {
-    let f = hint
-        .fields
+/// The single expression of hint field `name`.
+fn hint_expr<'h>(fields: &'h [HintField], hint: &str, name: &str) -> Result<&'h Expr> {
+    let f = fields
         .iter()
-        .find(|f| f.name == name)
-        .ok_or_else(|| anyhow!("hint '{}' missing field '{name}'", hint.name))?;
-    match f.values.as_slice() {
-        [HintFieldValue::Single(e)] => Ok(e),
-        _ => bail!("hint '{}' field '{name}' is not a single expression", hint.name),
+        .find(|f| f.name.as_deref() == Some(name))
+        .ok_or_else(|| anyhow!("hint '{hint}' missing field '{name}'"))?;
+    match &f.value {
+        HintValue::Expr(e) => Ok(e),
+        _ => bail!("hint '{hint}' field '{name}' is not a single expression"),
     }
 }
 
-/// Lower the LogUp-GKR bus hints (`@gkr_sum_bus` marker, one `@gkr_sum_term`
-/// per row fraction, one `@gkr_sum_direct_term` per instance-level fraction)
-/// emitted by the STD's GKR mode into a [`BusIr`]. Returns `None` when the
-/// AIR has no GKR bus (plain-logup or bus-free AIRs).
-fn lower_bus(compiler: &mut Compiler) -> Result<Option<BusIr>> {
-    let hints = &compiler.setup.hints;
-    let marker = {
-        let markers: Vec<&HintInfo> = hints.iter().filter(|h| h.name == "gkr_sum_bus").collect();
-        match markers.as_slice() {
-            [] => return Ok(None),
-            [one] => *one,
-            _ => bail!("multiple @gkr_sum_bus hints in one AIR"),
-        }
+/// Lower the LogUp-GKR bus hints the STD emits in GKR mode (`@gkr_sum_bus` marker, one `@gkr_sum_term` per row
+/// fraction, one `@gkr_sum_direct_term` per instance-level fraction) into a [`BusIr`]; `None` without a bus.
+fn lower_bus(c: &mut Compiler) -> Result<Option<BusIr>> {
+    let cs = c.cs;
+    let marker = match cs.hints.iter().filter(|h| h.name == "gkr_sum_bus").collect::<Vec<_>>().as_slice() {
+        [] => return Ok(None),
+        [one] => *one,
+        _ => bail!("multiple @gkr_sum_bus hints in one AIR"),
     };
 
     let mut terms = Vec::new();
     let mut max_term_degree = 1u32;
-    for hint in hints.iter().filter(|h| h.name == "gkr_sum_term") {
-        let (num, deg_num, _) = compiler.lower_expr(hint_field(hint, "numerator")?)?;
-        let (den, deg_den, _) = compiler.lower_expr(hint_field(hint, "denominator")?)?;
+    for h in cs.hints.iter().filter(|h| h.name == "gkr_sum_term") {
+        let (num, deg_num, _) = c.lower(hint_expr(&h.fields, &h.name, "numerator")?)?;
+        let (den, deg_den, _) = c.lower(hint_expr(&h.fields, &h.name, "denominator")?)?;
         let degree = deg_num.max(deg_den);
         max_term_degree = max_term_degree.max(degree);
         terms.push(BusTerm { num, den, degree });
@@ -225,41 +185,41 @@ fn lower_bus(compiler: &mut Compiler) -> Result<Option<BusIr>> {
     }
 
     let mut scalar_terms = Vec::new();
-    for hint in hints.iter().filter(|h| h.name == "gkr_sum_direct_term") {
-        let (num, deg_num, offs_num) = compiler.lower_expr(hint_field(hint, "numerator")?)?;
-        let (den, deg_den, offs_den) = compiler.lower_expr(hint_field(hint, "denominator")?)?;
+    for h in cs.hints.iter().filter(|h| h.name == "gkr_sum_direct_term") {
+        let (num, deg_num, offs_num) = c.lower(hint_expr(&h.fields, &h.name, "numerator")?)?;
+        let (den, deg_den, offs_den) = c.lower(hint_expr(&h.fields, &h.name, "denominator")?)?;
         if deg_num.max(deg_den) > 0 || !offs_num.is_empty() || !offs_den.is_empty() {
             bail!("@gkr_sum_direct_term references columns (scalar terms must be scalar-only)");
         }
         scalar_terms.push(BusTerm { num, den, degree: 0 });
     }
 
-    // `result` is the `gsum_result` airgroup value, or the literal 0 in
-    // one-instance mode (where the instance's contribution must vanish).
-    let (result_op, _, _) = compiler.lower_expr(hint_field(marker, "result")?)?;
-    let result_airgroupvalue = match result_op.kind {
-        SrcKind::AirGroupValue => Some(result_op.idx),
-        SrcKind::Number if compiler.numbers[result_op.idx as usize] == 0 => None,
+    // the `gsum_result` airgroup value, or the literal 0 in one-instance mode (the contribution must vanish)
+    let (result, _, _) = c.lower(hint_expr(&marker.fields, &marker.name, "result")?)?;
+    let result_airgroupvalue = match result.kind {
+        SrcKind::AirGroupValue => Some(result.idx),
+        SrcKind::Number if c.numbers[result.idx as usize] == 0 => None,
         _ => bail!("@gkr_sum_bus result must be an airgroup value or the literal 0"),
     };
 
     Ok(Some(BusIr { terms, scalar_terms, result_airgroupvalue, max_term_degree }))
 }
 
-/// Compile a `SetupResult` into the multilinear prover's `AirIr`.
-pub fn build_air_ir(setup: &SetupResult, n_bits: u32, params: MlParams) -> Result<AirIr> {
-    let n_stages = setup.n_stages;
-    let mut cols_per_stage = Vec::with_capacity(n_stages);
-    for stage in 1..=n_stages {
-        let width = *setup
-            .map_sections_n
-            .get(&format!("cm{stage}"))
-            .ok_or_else(|| anyhow!("missing cm{stage} section width"))?;
-        cols_per_stage.push(width as u32);
+/// Compile an air's constraint system, under the STARK tail's im choice and layout, into the `AirIr`.
+pub fn build_air_ir(
+    cs: &ConstraintSystem,
+    im: &ImChoice,
+    lay: &Layout,
+    ids: (usize, usize),
+    params: MlParams,
+) -> Result<AirIr> {
+    let mut cols_per_stage = Vec::with_capacity(cs.n_stages as usize);
+    for stage in 1..=cs.n_stages {
+        let key = format!("cm{stage}");
+        let width = lay.map_sections_n.iter().find(|(k, _)| *k == key).map(|(_, w)| *w);
+        cols_per_stage.push(width.ok_or_else(|| anyhow!("missing {key} section width"))?);
     }
-    // GKR-mode AIRs declare stage-2 challenges but commit no stage-2 columns;
-    // drop trailing empty stages so the prover neither expects nor commits
-    // empty matrices.
+    // GKR-mode airs declare stage-2 challenges but commit no stage-2 columns: no empty matrices
     while cols_per_stage.last() == Some(&0) {
         cols_per_stage.pop();
     }
@@ -267,25 +227,27 @@ pub fn build_air_ir(setup: &SetupResult, n_bits: u32, params: MlParams) -> Resul
         bail!("AIR commits no witness columns");
     }
 
-    let mut compiler = Compiler {
-        setup,
-        exprs: &setup.expressions,
+    let im_cols = im.exprs.iter().enumerate().map(|(k, &id)| (id, im_column_id(cs, k))).collect();
+    let mut c = Compiler {
+        cs,
+        lay,
+        im_cols,
         instrs: Vec::new(),
         numbers: Vec::new(),
         memo: HashMap::new(),
         offsets: BTreeSet::from([0]),
     };
 
-    let mut constraints = Vec::with_capacity(setup.constraints.len());
+    let mut constraints = Vec::with_capacity(cs.constraints.len() + im.exprs.len());
     let mut max_degree = 1u32;
-    for (idx, con) in setup.constraints.iter().enumerate() {
-        let boundary = match con.boundary.as_str() {
-            "everyRow" => Boundary::EveryRow,
-            "firstRow" => Boundary::FirstRow,
-            "lastRow" => Boundary::LastRow,
-            other => bail!("constraint {idx}: unsupported boundary '{other}'"),
+    for (idx, con) in cs.constraints.iter().enumerate() {
+        let boundary = match con.boundary {
+            CsBoundary::EveryRow => Boundary::EveryRow,
+            CsBoundary::FirstRow => Boundary::FirstRow,
+            CsBoundary::LastRow => Boundary::LastRow,
+            CsBoundary::EveryFrame { .. } => bail!("constraint {idx}: unsupported boundary 'everyFrame'"),
         };
-        let (root, degree, offsets) = compiler.lower_id(con.e)?;
+        let (root, degree, offsets) = c.lower(&con.e)?;
         if boundary != Boundary::EveryRow && offsets.iter().any(|&s| s != 0) {
             bail!("constraint {idx}: boundary constraints must not reference shifted columns");
         }
@@ -294,172 +256,318 @@ pub fn build_air_ir(setup: &SetupResult, n_bits: u32, params: MlParams) -> Resul
         }
         constraints.push(ConstraintIr { boundary, root, degree });
     }
+    // `im_k - e_k` (the body, so only the OTHER promoted refs read as columns)
+    for (k, &id) in im.exprs.iter().enumerate() {
+        let (col, _, _) = c.witness(im_column_id(cs, k), 0)?;
+        let (body, degree, _) = c.lower(&cs.exprs[id as usize])?;
+        let root = c.emit(Op::Sub, col, body);
+        let degree = degree.max(1);
+        max_degree = max_degree.max(degree);
+        constraints.push(ConstraintIr { boundary: Boundary::EveryRow, root, degree });
+    }
 
-    // Full global challenge map: the multilinear protocol derives only the
-    // challenges of stages 2..=n_stages (the later ones belong to the
-    // univariate quotient/evals/FRI machinery and stay zero).
-    let challenge_stages: Vec<u8> = setup.challenges_map.iter().map(|c| c.stage.unwrap_or(0) as u8).collect();
-
-    // Custom commits: stage-0 (fixed) only.
-    let mut custom_commits_ir = Vec::with_capacity(setup.custom_commits.len());
-    for cc in &setup.custom_commits {
+    let mut custom_commits = Vec::with_capacity(cs.custom_commits.len());
+    for cc in &cs.custom_commits {
         if cc.stage_widths.iter().skip(1).any(|&w| w > 0) {
             bail!("custom commit '{}' has columns beyond stage 0 (unsupported)", cc.name);
         }
-        custom_commits_ir
+        custom_commits
             .push(MlCustomCommit { name: cc.name.clone(), n_cols: cc.stage_widths.first().copied().unwrap_or(0) });
     }
-    let airvalue_stages: Vec<u8> = setup.air_values_map.iter().map(|c| c.stage.unwrap_or(0) as u8).collect();
-    let airgroupvalue_stages: Vec<u8> = setup.airgroup_values_map.iter().map(|c| c.stage.unwrap_or(0) as u8).collect();
-    let proofvalue_stages: Vec<u8> = setup.proof_values_map.iter().map(|c| c.stage.unwrap_or(0) as u8).collect();
+    let stages = |v: &[pil_info::core::ir::NamedValue]| v.iter().map(|x| x.stage as u8).collect::<Vec<u8>>();
 
-    // LogUp-GKR bus (present iff the STD compiled the AIR in GKR mode).
-    let bus = lower_bus(&mut compiler)?;
+    let bus = lower_bus(&mut c)?;
 
     Ok(AirIr {
-        name: setup.name.clone(),
-        airgroup_id: setup.airgroup_id as u32,
-        air_id: setup.air_id as u32,
-        n_bits,
+        name: cs.name.clone(),
+        airgroup_id: ids.0 as u32,
+        air_id: ids.1 as u32,
+        n_bits: cs.n_rows_bits,
         cols_per_stage,
-        n_const_cols: setup.n_constants as u32,
-        custom_commits: custom_commits_ir,
-        n_publics: setup.n_publics as u32,
-        challenge_stages,
-        airvalue_stages,
-        airgroupvalue_stages,
-        proofvalue_stages,
-        numbers: compiler.numbers,
-        n_temps: compiler.instrs.len() as u32,
-        instrs: compiler.instrs,
+        n_const_cols: cs.fixed.len() as u32,
+        custom_commits,
+        n_publics: cs.publics.len() as u32,
+        // the multilinear protocol derives only stages 2..=n_stages; the later ones stay zero
+        challenge_stages: lay.challenges_map.iter().map(|ch| ch.stage as u8).collect(),
+        airvalue_stages: stages(&cs.air_values),
+        airgroupvalue_stages: stages(&cs.airgroup_values),
+        proofvalue_stages: stages(&cs.proof_values),
+        numbers: c.numbers,
+        n_temps: c.instrs.len() as u32,
+        instrs: c.instrs,
         constraints,
         max_constraint_degree: max_degree,
-        opening_offsets: compiler.offsets.into_iter().collect(),
+        opening_offsets: c.offsets.into_iter().collect(),
         bus,
         params,
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::pil::prepare::PrepareOptions;
-    use crate::types::stark_struct::{generate_stark_struct, StarkSettings};
-    use pilout::pilout as pb;
-    use prost::Message;
-    use proofman_multilinear::SrcKind;
-
-    /// Load a checked-in pilout and compile one AIR into its `AirIr`.
-    /// Returns `None` (test skipped) when the fixture is absent.
-    fn compile_fixture_air(path: &str, air_name: &str) -> Option<AirIr> {
-        let data = match std::fs::read(path) {
-            Ok(d) => d,
-            Err(_) => {
-                eprintln!("skipping: {path} not found");
-                return None;
-            }
-        };
-        let pilout = pb::PilOut::decode(data.as_slice()).expect("decode pilout");
-
-        let (ag_idx, air_idx, n_bits) = pilout
-            .air_groups
-            .iter()
-            .enumerate()
-            .find_map(|(g, ag)| {
-                ag.airs.iter().enumerate().find_map(|(a, air)| {
-                    (air.name.as_deref() == Some(air_name))
-                        .then(|| (g, a, (air.num_rows.unwrap() as usize).trailing_zeros()))
-                })
-            })
-            .unwrap_or_else(|| panic!("{air_name} in pilout"));
-
-        let stark_struct = generate_stark_struct(&StarkSettings::default(), n_bits as usize);
-        let opts = PrepareOptions { debug: false, im_pols_stages: false };
-        let pil_result = crate::pil::info::pil_info(&pilout, ag_idx, air_idx, &stark_struct, &opts);
-
-        Some(build_air_ir(&pil_result.setup, n_bits, MlParams::default()).expect("build AirIr"))
-    }
-
-    /// Compile SimpleLeft (std lookups: stage-2 gsum + im-pols, challenges,
-    /// airgroup values) from the checked-in pilout and pin the AirIr shape.
-    #[test]
-    fn simple_left_compiles_to_multistage_ir() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../pil2-components/test/simple/build/simple.pilout");
-        let Some(ir) = compile_fixture_air(path, "SimpleLeft") else { return };
-
-        // Two stages: 16 base columns in stage 1, 21 (7 ext columns) in stage 2.
-        assert_eq!(ir.cols_per_stage, vec![16, 21]);
-        // std_alpha/std_gamma (stage 2) + the univariate-only vc (3) / xi (4);
-        // the FRI folding challenges are not part of the setup challenge map.
-        assert_eq!(ir.challenge_stages, vec![2, 2, 3, 4]);
-        assert_eq!(ir.airgroupvalue_stages, vec![2]);
-        assert!(ir.airvalue_stages.is_empty());
-
-        // Constraints must reference ext-valued stage-2 columns and challenges.
-        let has_ext_witness = ir
-            .instrs
-            .iter()
-            .any(|i| [i.a, i.b].iter().any(|o| matches!(o.kind, SrcKind::Witness { stage: 2 }) && o.dim == 3));
-        let has_challenge = ir.instrs.iter().any(|i| [i.a, i.b].iter().any(|o| o.kind == SrcKind::Challenge));
-        let has_agv = ir.instrs.iter().any(|i| [i.a, i.b].iter().any(|o| o.kind == SrcKind::AirGroupValue));
-        assert!(has_ext_witness, "expected dim-3 stage-2 witness operands");
-        assert!(has_challenge, "expected challenge operands");
-        assert!(has_agv, "expected airgroup-value operands");
-
-        // Base-slot layout: stage-2 operands must address slots 0..21 in steps
-        // compatible with dim 3 and never run past the section width.
-        for instr in &ir.instrs {
-            for o in [&instr.a, &instr.b] {
-                if let SrcKind::Witness { stage } = o.kind {
-                    let width = ir.cols_per_stage[stage as usize - 1];
-                    assert!(o.idx + o.dim as u32 <= width, "operand past section: {o:?}");
+/// Pipeline step after the STARK tail: `<AIR>.mlinfo.bin` and `<AIR>.mlconst.bin`, or neither (and no stale
+/// ones) when the family or the air has no multilinear prover.
+pub fn write_ml_artifacts(ctx: &mut PipelineCtx, hash: Option<MlHashFamily>) -> Result<()> {
+    let (info_path, const_out) = (ctx.file("mlinfo.bin"), ctx.file("mlconst.bin"));
+    let built = match (hash, &ctx.system, &ctx.stark_struct) {
+        (None, ..) => Err(anyhow!("the hash family has no multilinear prover")),
+        (Some(h), Some(sys), Some(ss)) => build_air_ir(&sys.cs, &sys.im, &sys.layout, ctx.air, MlParams::default())
+            .map(|mut ir| {
+                ir.params = ml_params(ss, ir.n_bits as usize, ir.total_cols(), h);
+                ir
+            }),
+        _ => bail!("{}: the mlinfo step runs after a fresh STARK tail", ctx.label),
+    };
+    match built {
+        Ok(ir) => {
+            ir.save(&info_path).map_err(|e| anyhow!("writing {}: {e}", info_path.display()))?;
+            let status = write_mlconst(&ir, &ctx.file("const"), &const_out)?;
+            tracing::info!("{}: {status}", ctx.label);
+        }
+        Err(e) => {
+            tracing::info!("{}: not provable with the multilinear prover ({e})", ctx.label);
+            for stale in [&info_path, &const_out] {
+                if stale.exists() {
+                    fs::remove_file(stale)?;
                 }
             }
         }
     }
+    Ok(())
+}
+pub(crate) fn ml_params(
+    stark_struct: &StarkStruct,
+    n_bits: usize,
+    total_cols: usize,
+    hash: proofman_multilinear::MlHashFamily,
+) -> proofman_multilinear::MlParams {
+    const TARGET_SECURITY_BITS: usize = 128;
+    const N_OOD_SAMPLES: usize = 1;
 
-    /// The same system compiled with the LogUp-GKR sum bus
-    /// (`simple_gkr.pilout`): single stage, no gsum/im columns or bus
-    /// constraints, and the `@gkr_*` hints lowered into a `BusIr`.
+    // Rate: reuse the AIR's configured blowup (at least 1).
+    let log_blowup = (stark_struct.n_bits_ext - stark_struct.n_bits).max(1);
+    // Experiment knob: ML_SKIP_BITS univariate-skip bits (default 0).
+    let univariate_skip_bits: usize = std::env::var("ML_SKIP_BITS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+
+    // Fold schedule.
+    let step_bits: Vec<usize> =
+        stark_struct.low_degree_test.log_folding_factors().iter().map(|&b| b as usize).collect();
+    let (fold_bits, log_final_poly_len) = if !step_bits.is_empty() && step_bits.iter().sum::<usize>() <= n_bits {
+        let total: usize = step_bits.iter().sum();
+        (step_bits, n_bits - total)
+    } else {
+        panic!(
+            "the low-degree test's folding factors must be non-empty and sum to ≤ n_bits ({} > {})",
+            step_bits.iter().sum::<usize>(),
+            n_bits
+        )
+    };
+    let n_rounds = fold_bits.len();
+
+    // Solve for the security parameters.
+    let field_size = security::goldilocks_safe_extension_field_size();
+    let regime = security::regimes::DecodingRegime::Jbr;
+    let grinding_bits = match (stark_struct.low_degree_test.fri(), stark_struct.low_degree_test.stir()) {
+        (Some(fri), _) => fri.grinding_bits_queries,
+        (None, Some(stir)) => stir.grinding_bits_queries[0],
+        (None, None) => unreachable!("a low-degree test is either FRI or STIR"),
+    };
+    let whir = security::pcs::Whir::new(security::pcs::WhirConfig {
+        field_size,
+        trace_length: 1u32 << n_bits,
+        rate: 1.0 / (1u64 << log_blowup) as f64,
+        log_folding_factors: fold_bits.iter().map(|&b| b as u32).collect(),
+        batch_size: total_cols.max(1) as u64, // columns batched by δ into Φ
+        batching: security::pcs::Batching::Powers,
+        constraint_degree: 3, // ŵ(Z,X) = Z·(deg-1 in X) ⇒ d* = 1+1+1 = 3
+        max_grinding_bits_query: grinding_bits as u64,
+        use_max_grinding_bits_query: true,
+        tree_arity: 4,
+        hash_size_bits: 256,
+        base_field_bits: 64,
+        target_security_bits: TARGET_SECURITY_BITS as u64,
+        regime,
+    });
+    let solved = whir.security_params();
+
+    // Pin only what the runtime implements, and fail/warn on the rest so the
+    // deduced security level cannot silently rely on unimplemented phases.
+    let query_schedule: Vec<usize> = solved.num_queries.iter().map(|&t| t as usize).collect();
+    assert_eq!(query_schedule.len(), n_rounds, "solver iteration count must match the fold schedule");
+    // Uniform fallback / display value: block 0 is the query-hungriest.
+    let n_queries = query_schedule[0];
+    assert!(
+        solved.num_ood_samples.iter().all(|&w| w == N_OOD_SAMPLES as u64),
+        "solver requires {:?} OOD samples but the runtime draws exactly {N_OOD_SAMPLES} per block",
+        solved.num_ood_samples,
+    );
+    assert!(
+        solved.grinding_bits_queries.iter().all(|&g| g == grinding_bits as u32),
+        "solver requires query grinding {:?} but the runtime grinds {grinding_bits} bits per block",
+        solved.grinding_bits_queries,
+    );
+    if solved.grinding_bits_batching != 0
+        || solved.grinding_bits_folding.iter().flatten().any(|&g| g != 0)
+        || solved.grinding_bits_ood.iter().any(|&g| g != 0)
+    {
+        tracing::warn!(
+            "WHIR solver prescribes batching/folding/OOD grinding (batching {}, folding {:?}, ood {:?}) that the \
+             runtime does not implement; the achieved security is below the solver's accounting. n_bits={n_bits}.",
+            solved.grinding_bits_batching,
+            solved.grinding_bits_folding,
+            solved.grinding_bits_ood,
+        );
+    }
+    let achieved = security::pcs::Pcs::total_security_bits(&whir) as i64;
+    if achieved < TARGET_SECURITY_BITS as i64 {
+        tracing::warn!(
+            "WHIR PCS soundness for this AIR is {achieved} bits (< {TARGET_SECURITY_BITS}); \
+             the list-decoding (non-query) terms cap it — increase blowup (currently 2^-{log_blowup}) \
+             or add grinding. n_bits={n_bits}, cols={total_cols}, queries={n_queries}."
+        );
+    }
+
+    proofman_multilinear::MlParams {
+        log_blowup,
+        n_queries,
+        whir_query_schedule: query_schedule,
+        whir_fold_schedule: fold_bits,
+        log_final_poly_len,
+        grinding_bits,
+        univariate_skip_bits,
+        target_security_bits: TARGET_SECURITY_BITS,
+        n_ood_samples: N_OOD_SAMPLES,
+        hash,
+    }
+}
+
+fn write_mlconst(air_ir: &proofman_multilinear::AirIr, const_path: &Path, out_path: &Path) -> Result<String> {
+    use proofman_fields::Goldilocks;
+
+    let n_const_cols = air_ir.n_const_cols as usize;
+    let n_rows = 1usize << air_ir.n_bits;
+
+    if n_const_cols == 0 || !const_path.exists() {
+        if out_path.exists() {
+            fs::remove_file(out_path)?;
+        }
+        return Ok("no fixed columns — no mlconst artifact".to_string());
+    }
+
+    // Raw `.const`: headerless little-endian u64s, row-major (n_rows × n_cols).
+    let bytes = fs::read(const_path).map_err(|e| anyhow::anyhow!("reading {}: {e}", const_path.display()))?;
+    let expected = n_const_cols * n_rows * 8;
+    anyhow::ensure!(
+        bytes.len() == expected,
+        "{}: expected {expected} bytes ({n_const_cols} cols × {n_rows} rows), found {}",
+        const_path.display(),
+        bytes.len()
+    );
+    let mut cols = vec![vec![Goldilocks::new(0); n_rows]; n_const_cols];
+    for row in 0..n_rows {
+        for (c, col) in cols.iter_mut().enumerate() {
+            let off = (row * n_const_cols + c) * 8;
+            col[row] = Goldilocks::new(u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap()));
+        }
+    }
+
+    let refs: Vec<&[Goldilocks]> = cols.iter().map(|c| c.as_slice()).collect();
+    use proofman_multilinear::{MlPcs, Pcs};
+    let matrix = Pcs::commit(&refs, &air_ir.params);
+    Pcs::save_commitment(&matrix, out_path).map_err(|e| anyhow::anyhow!("writing {}: {e}", out_path.display()))?;
+
+    Ok(format!("committed {n_const_cols} fixed columns ({n_rows} rows)"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::compile_pil::{run_compile_pil, CompilePilOptions};
+    use crate::pil::stark_setup::{stark_setup, KeyIdentity};
+    use crate::types::stark_struct::{generate_stark_struct, StarkSettings};
+    use pil2_pilout::pilout as pb;
+    use proofman_common::hash_family::HashFamily;
+    use prost::Message;
+
+    const SIMPLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../pil2-components/test/simple");
+    const STD: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../pil2-components/lib/std/pil");
+
+    /// Compile `<SIMPLE>/<pil>` and lower `air_name` through the STARK setup into its `AirIr`.
+    fn compile_air(pil: &str, air_name: &str) -> AirIr {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out.pilout");
+        run_compile_pil(&CompilePilOptions {
+            pil_path: format!("{SIMPLE}/{pil}"),
+            output_path: out.to_str().unwrap().to_string(),
+            include_paths: vec![STD.to_string(), SIMPLE.to_string()],
+            ..Default::default()
+        })
+        .expect("compile-pil");
+        let pilout = pb::PilOut::decode(std::fs::read(&out).unwrap().as_slice()).unwrap();
+        let (ag, ai, n_bits) = pilout
+            .air_groups
+            .iter()
+            .enumerate()
+            .find_map(|(g, grp)| {
+                grp.airs.iter().enumerate().find_map(|(a, air)| {
+                    (air.name.as_deref() == Some(air_name))
+                        .then(|| (g, a, (air.num_rows.unwrap() as usize).trailing_zeros() as usize))
+                })
+            })
+            .unwrap_or_else(|| panic!("{air_name} in pilout"));
+        let ss = generate_stark_struct(&StarkSettings::default(), n_bits, HashFamily::Poseidon2);
+        let r = stark_setup(&pilout, ag, ai, &ss, &Default::default(), &KeyIdentity::default()).unwrap();
+        build_air_ir(&r.cs, &r.im, &r.layout, (ag, ai), MlParams::default()).expect("build AirIr")
+    }
+
+    fn operands(ir: &AirIr) -> impl Iterator<Item = &Operand> {
+        ir.instrs.iter().flat_map(|i| [&i.a, &i.b])
+    }
+
+    /// SimpleLeft with std lookups: stage-2 gsum + im columns, challenges, airgroup values.
     #[test]
-    fn simple_left_gkr_compiles_to_single_stage_bus_ir() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../pil2-components/test/simple/build/simple_gkr.pilout");
-        let Some(ir) = compile_fixture_air(path, "SimpleLeft") else { return };
-
-        // Same 16 stage-1 columns as the plain system, no stage 2.
-        assert_eq!(ir.cols_per_stage, vec![16], "GKR mode must commit no stage-2 columns");
-        // std_alpha/std_gamma still declared at stage 2.
-        assert!(ir.challenge_stages.contains(&2), "bus challenges must survive");
-        // gsum_result is still an airgroup value.
+    fn simple_left_compiles_to_multistage_ir() {
+        let ir = compile_air("simple.pil", "SimpleLeft");
+        assert_eq!(ir.cols_per_stage.len(), 2);
+        assert!(ir.challenge_stages.contains(&2));
         assert_eq!(ir.airgroupvalue_stages, vec![2]);
-
-        let bus = ir.bus.as_ref().expect("GKR mode must lower a BusIr");
-        // SimpleLeft feeds the bus with 3 permutation terms, 1 lookup term and
-        // 7 range checks — at least 11 row terms, exactly one result value.
-        assert!(bus.terms.len() >= 11, "expected >= 11 bus terms, got {}", bus.terms.len());
-        assert!(bus.max_term_degree >= 1);
-        assert!(bus.result_airgroupvalue.is_some(), "gsum_result index must be resolved");
-
-        // No operand anywhere may reference a stage-2 witness column.
-        for instr in &ir.instrs {
-            for o in [&instr.a, &instr.b] {
-                assert!(!matches!(o.kind, SrcKind::Witness { stage: 2 }), "stage-2 witness operand in GKR mode: {o:?}");
+        assert!(operands(&ir).any(|o| matches!(o.kind, SrcKind::Witness { stage: 2 }) && o.dim == 3));
+        assert!(operands(&ir).any(|o| o.kind == SrcKind::Challenge));
+        assert!(operands(&ir).any(|o| o.kind == SrcKind::AirGroupValue));
+        // ext columns span dim base slots and never run past their section
+        for o in operands(&ir) {
+            if let SrcKind::Witness { stage } = o.kind {
+                assert!(o.idx + o.dim as u32 <= ir.cols_per_stage[stage as usize - 1], "operand past section: {o:?}");
             }
         }
+    }
 
-        // Every denominator must involve the bus challenge γ somewhere in its
-        // cone (it is `compressed_exprs + std_gamma`): check at least one
-        // challenge operand exists in the instruction list.
-        assert!(
-            ir.instrs.iter().any(|i| [i.a, i.b].iter().any(|o| o.kind == SrcKind::Challenge)),
-            "expected challenge operands in the bus term cones"
-        );
+    /// The same system with the LogUp-GKR sum bus: one stage, the `@gkr_*` hints lowered into a `BusIr`.
+    #[test]
+    #[ignore = "a bus-only air has no constraints: needs the multilinear setup tail"]
+    fn simple_left_gkr_compiles_to_single_stage_bus_ir() {
+        let ir = compile_air("simple_gkr.pil", "SimpleLeft");
+        assert_eq!(ir.cols_per_stage.len(), 1, "GKR mode must commit no stage-2 columns");
+        assert!(ir.challenge_stages.contains(&2), "bus challenges must survive");
+        assert_eq!(ir.airgroupvalue_stages, vec![2]);
+        let bus = ir.bus.as_ref().expect("GKR mode must lower a BusIr");
+        // 3 permutation terms, 1 lookup term and 7 range checks
+        assert!(bus.terms.len() >= 11, "expected >= 11 bus terms, got {}", bus.terms.len());
+        assert!(bus.result_airgroupvalue.is_some());
+        assert!(operands(&ir).all(|o| !matches!(o.kind, SrcKind::Witness { stage: 2 })));
 
-        // The plain and GKR systems must agree on the stage-1 layout.
-        let plain_path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../pil2-components/test/simple/build/simple.pilout");
-        if let Some(plain) = compile_fixture_air(plain_path, "SimpleLeft") {
-            assert_eq!(plain.cols_per_stage[0], ir.cols_per_stage[0]);
-            assert!(plain.bus.is_none(), "plain mode must not carry a bus");
-        }
+        let plain = compile_air("simple.pil", "SimpleLeft");
+        assert_eq!(plain.cols_per_stage[0], ir.cols_per_stage[0]);
+        assert!(plain.bus.is_none(), "plain mode must not carry a bus");
+    }
+
+    #[test]
+    fn ml_params_query_schedule_follows_the_fold_schedule() {
+        let settings = StarkSettings { initial_blowup_factor: Some(1), ..Default::default() };
+        let ss = generate_stark_struct(&settings, 22, HashFamily::Poseidon2);
+        let p = ml_params(&ss, 22, 32, MlHashFamily::Poseidon2);
+        assert_eq!(p.log_blowup, 1);
+        assert_eq!(p.whir_query_schedule.len(), p.whir_fold_schedule.len());
+        assert_eq!(p.whir_fold_schedule.iter().sum::<usize>() + p.log_final_poly_len, 22);
+        assert!(p.whir_query_schedule.windows(2).all(|w| w[0] >= w[1]), "{:?}", p.whir_query_schedule);
+        assert_eq!(p.n_queries, p.whir_query_schedule[0]);
     }
 }

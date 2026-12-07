@@ -1,4 +1,5 @@
 mod air_instance;
+mod cancellation;
 mod verbose_mode;
 mod distribution_ctx;
 mod gpu_stream_layout;
@@ -15,6 +16,8 @@ pub mod global_info;
 pub mod hash_family;
 pub mod publics_info;
 pub mod stark_info;
+pub mod deep;
+pub mod proof_inputs;
 pub mod utils;
 pub mod custom_commits;
 pub mod constraints;
@@ -28,6 +31,7 @@ pub mod final_witness;
 pub mod circuit_type;
 
 pub use air_instance::*;
+pub use cancellation::*;
 pub use verbose_mode::*;
 pub use proof_ctx::*;
 pub use prover::*;

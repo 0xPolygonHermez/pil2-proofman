@@ -358,6 +358,9 @@ pub fn ext_values_by_stage<F: PrimeField64>(
     Ok(out)
 }
 
+/// One proven instance: (air name, n_bits, prove ms, verify ms, proof bytes).
+pub type MlStat = (String, u32, f64, f64, usize);
+
 /// One multilinear proving run riding the verify-constraints witness flow: every instance gets its
 /// witness (stage 1, `<==` columns, stage 2) exactly as verify-constraints computes it and is
 /// captured as an [`MlJob`]; the jobs are proven once every witness is done, since publics are only
@@ -372,7 +375,7 @@ pub struct MlRun<F> {
     pub pool: rayon::ThreadPool,
     pub jobs: Mutex<Vec<MlJob>>,
     /// (air name, n_bits, prove ms, verify ms, proof bytes) per proven instance.
-    pub stats: Mutex<Vec<(String, u32, f64, f64, usize)>>,
+    pub stats: Mutex<Vec<MlStat>>,
 }
 
 /// One instance's prover inputs, owned, captured before its trace buffer is recycled.
@@ -433,7 +436,15 @@ pub fn ml_capture_instance<F: PrimeField64>(
         &pctx.get_air_instance_airgroup_values(airgroup_id, air_id, air_instance_id)?,
         &ir.airgroupvalue_stages,
     )?;
-    run.jobs.lock().unwrap().push(MlJob { airgroup_id, air_id, air_instance_id, ir, witness, air_values, airgroup_values });
+    run.jobs.lock().unwrap().push(MlJob {
+        airgroup_id,
+        air_id,
+        air_instance_id,
+        ir,
+        witness,
+        air_values,
+        airgroup_values,
+    });
     Ok(())
 }
 

@@ -1007,8 +1007,8 @@ mod tests {
         // still verify but the folded values disagree with the honest claim.
         let mut codewords = s.mats[0].codewords();
         let n0 = codewords[0].len();
-        for j in 0..n0 / 2 {
-            codewords[0][j] += Goldilocks::ONE;
+        for v in &mut codewords[0][..n0 / 2] {
+            *v += Goldilocks::ONE;
         }
         let k = s.mats[0].folding_factor;
         let (leaves, leaf_width) = pack_base_kary_flat(&codewords, k);

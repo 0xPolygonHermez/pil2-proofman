@@ -11,6 +11,8 @@
 #include "gpu_timer.cuh"
 #include "cuda_graph_cache.cuh"
 #include "stir/stir_gpu.cuh"
+#include "blake3_goldilocks.cuh"
+#include "stream_commit.cuh"
 #include <iomanip>
 
 // TOTO list: //rick
@@ -87,7 +89,8 @@ void calculateWitnessSTD_gpu(SetupCtx& setupCtx, StepsParams& h_params, StepsPar
     updateAirgroupValueGPU(setupCtx, h_params, d_params, hint[0], hintFieldNameAirgroupVal, "numerator_direct", "denominator_direct", options1, options2, !prod, expressionsCtxGPU, d_expsArgs, d_destParams, pinned_exps_params, pinned_exps_args, countId, timer, stream);
 }
 
-void genProof_gpu(SetupCtx& setupCtx, gl64_t *d_aux_trace, gl64_t *d_const_pols, gl64_t *d_const_tree, uint32_t stream_id, uint64_t instance_id, DeviceCommitBuffers *d_buffers, AirInstanceInfo *air_instance_info, TimerGPU &timer, cudaStream_t stream, bool recursive = false, bool reuse_constants = false, bool fixedTreePending = false) {
+// cm1Upper: this proof's upper stage-1 tree from its slot commit; uploaded instead of built.
+void genProof_gpu(SetupCtx& setupCtx, gl64_t *d_aux_trace, gl64_t *d_const_pols, gl64_t *d_const_tree, uint32_t stream_id, uint64_t instance_id, DeviceCommitBuffers *d_buffers, AirInstanceInfo *air_instance_info, TimerGPU &timer, cudaStream_t stream, bool recursive = false, bool reuse_constants = false, bool fixedTreePending = false, const Cm1UpperTree *cm1Upper = nullptr) {
     const bool stirLdt = setupCtx.starkInfo.starkStruct.lowDegreeTest == LowDegreeTestKind::STIR;
     if (stirLdt && setupCtx.starkInfo.starkStruct.verificationHashType != "GL") {
         zklog.error("genProof_gpu: STIR supports GL verification hashes only");
@@ -218,7 +221,6 @@ void genProof_gpu(SetupCtx& setupCtx, gl64_t *d_aux_trace, gl64_t *d_const_pols,
         airgroupValues : (Goldilocks::Element *)d_aux_trace + offsetAirgroupValues,
         airValues : (Goldilocks::Element *)d_aux_trace + offsetAirValues,
         evals : (Goldilocks::Element *)d_aux_trace + offsetEvals,
-        xDivXSub : nullptr,
         pConstPolsAddress: d_const_pols_unpacked,
         pConstPolsExtendedTreeAddress,
         pCustomCommitsFixed,
@@ -245,15 +247,8 @@ void genProof_gpu(SetupCtx& setupCtx, gl64_t *d_aux_trace, gl64_t *d_const_pols,
         d_transcript->put(air_instance_info->verkeyRoot, HASH_SIZE, stream);
         if (setupCtx.starkInfo.nPublics > 0)
         {
-            if (!setupCtx.starkInfo.starkStruct.hashCommits)
-            {
-                d_transcript->put(h_params.publicInputs, setupCtx.starkInfo.nPublics, stream);
-            }
-            else
-            {
-                calculateHash(d_transcript_helper, h_params.challenges, setupCtx, h_params.publicInputs, setupCtx.starkInfo.nPublics, stream);
-                d_transcript->put(h_params.challenges, HASH_SIZE, stream);
-            }
+            calculateHash(d_transcript_helper, h_params.challenges, setupCtx, h_params.publicInputs, setupCtx.starkInfo.nPublics, stream);
+            d_transcript->put(h_params.challenges, HASH_SIZE, stream);
         }
     } else {
        if (air_instance_info->d_circuitType == nullptr || setupCtx.starkInfo.nStages < 2) {
@@ -279,11 +274,31 @@ void genProof_gpu(SetupCtx& setupCtx, gl64_t *d_aux_trace, gl64_t *d_const_pols,
 
     // In place, cm1 is extended over itself, so it commits after the stage-2 witness has read it.
     // The transcript is unchanged: a non-recursive proof never absorbs the cm1 root.
+    const uint64_t NExtCm1 = 1ull << setupCtx.starkInfo.starkStruct.nBitsExt;
+    uint64_t *cm1UpperPinned = nullptr;
+    uint64_t cm1UpperAt = 0;
+    if (cm1Upper != nullptr && !recursive && !stirLdt && d_buffers->streamsData[stream_id].pinned_cm1_upper != nullptr &&
+        cm1Upper->words.size() <= CM1_UPPER_LEVEL_MAX_WORDS) {
+        const uint64_t fullAt = streamCommitUpperOffset(NExtCm1, CM1_UPPER_LEVEL);
+        if (fullAt >= NExtCm1 * HASH_SIZE &&
+            fullAt - NExtCm1 * HASH_SIZE + cm1Upper->words.size() == setupCtx.starkInfo.getNumNodesMTCommit(NExtCm1)) {
+            cm1UpperAt = fullAt - NExtCm1 * HASH_SIZE;
+            cm1UpperPinned = d_buffers->streamsData[stream_id].pinned_cm1_upper + (uint64_t)pipeSlot * CM1_UPPER_LEVEL_MAX_WORDS;
+            memcpy(cm1UpperPinned, cm1Upper->words.data(), cm1Upper->words.size() * sizeof(uint64_t));
+        }
+    }
+    gl64_t *d_nodesCm1 = d_aux_trace + setupCtx.starkInfo.mapOffsets[std::make_pair("mt1", true)];
     auto commitStage1 = [&] {
         TimerStartGPU(timer, STARK_COMMIT_STAGE_1);
-        cudagraph::run(cudagraph::key(0x434d5431ULL, graphCtxId, recursive), countId, stream, [&] {
-        commitStage_inplace(1, setupCtx, starks.treesGL, (gl64_t*) h_params.trace, (gl64_t*)h_params.aux_trace, recursive ? d_transcript : nullptr, timer, stream);
+        const bool upload = cm1UpperPinned != nullptr;
+        cudagraph::run(cudagraph::key(0x434d5431ULL, graphCtxId, recursive, upload), countId, stream, [&] {
+        commitStage_inplace(1, setupCtx, starks.treesGL, (gl64_t*) h_params.trace, (gl64_t*)h_params.aux_trace, recursive ? d_transcript : nullptr, timer, stream, 0, upload);
         });
+        if (upload) {
+            // After the LDE, which uses the tree area as scratch.
+            CHECKCUDAERR(cudaMemcpyAsync(d_nodesCm1 + cm1UpperAt, cm1UpperPinned, cm1Upper->words.size() * sizeof(uint64_t),
+                                         cudaMemcpyHostToDevice, stream));
+        }
         TimerStopGPU(timer, STARK_COMMIT_STAGE_1);
     };
     if (!setupCtx.starkInfo.inplaceStageCommit) commitStage1();
@@ -374,18 +389,16 @@ void genProof_gpu(SetupCtx& setupCtx, gl64_t *d_aux_trace, gl64_t *d_const_pols,
     TimerStopGPU(timer, STARK_STEP_Q);
     TimerStartGPU(timer, STARK_STEP_EVALS);
     
-    uint64_t xiChallengeIndex = 0;
     TimerStartCategoryGPU(timer, TRANSCRIPT);
     for (uint64_t i = 0; i < setupCtx.starkInfo.challengesMap.size(); i++)
     {
         if(setupCtx.starkInfo.challengesMap[i].stage == setupCtx.starkInfo.nStages + 2) {
-            if(setupCtx.starkInfo.challengesMap[i].stageId == 0) xiChallengeIndex = i;
             d_transcript->getField((uint64_t *)&h_params.challenges[i * FIELD_EXTENSION], stream);
         }
     }
     TimerStopCategoryGPU(timer, TRANSCRIPT);
 
-    Goldilocks::Element *d_xiChallenge = &h_params.challenges[xiChallengeIndex * FIELD_EXTENSION];
+    Goldilocks::Element *d_xiChallenge = &h_params.challenges[setupCtx.starkInfo.deepTables->xiIdx * FIELD_EXTENSION];
     gl64_t * d_LEv = (gl64_t *) h_params.aux_trace +setupCtx.starkInfo.mapOffsets[std::make_pair("lev", false)];
 
     cudagraph::run(cudagraph::key(0x4556414cULL, graphCtxId), countId, stream, [&] {
@@ -393,12 +406,8 @@ void genProof_gpu(SetupCtx& setupCtx, gl64_t *d_aux_trace, gl64_t *d_const_pols,
     evmap_inplace(setupCtx, h_params, air_instance_info, (Goldilocks::Element*)d_LEv, timer, stream);
     
     TimerStartCategoryGPU(timer, TRANSCRIPT);
-    if(!setupCtx.starkInfo.starkStruct.hashCommits) {
-        d_transcript->put(h_params.evals, setupCtx.starkInfo.evMap.size() * FIELD_EXTENSION, stream);
-    } else {
-        calculateHash(d_transcript_helper, d_challenge, setupCtx, h_params.evals, setupCtx.starkInfo.evMap.size() * FIELD_EXTENSION, stream);
-        d_transcript->put(d_challenge, HASH_SIZE, stream);
-    }
+    calculateHash(d_transcript_helper, d_challenge, setupCtx, h_params.evals, setupCtx.starkInfo.evMap.size() * FIELD_EXTENSION, stream);
+    d_transcript->put(d_challenge, HASH_SIZE, stream);
 
     // Challenges for the DEEP polynomial
     for (uint64_t i = 0; i < setupCtx.starkInfo.challengesMap.size(); i++)
@@ -472,12 +481,8 @@ void genProof_gpu(SetupCtx& setupCtx, gl64_t *d_aux_trace, gl64_t *d_const_pols,
                 }
                 else
                 {
-                    if(!setupCtx.starkInfo.starkStruct.hashCommits) {
-                        d_transcript->put((Goldilocks::Element *)d_deepPol, (1 << setupCtx.starkInfo.starkStruct.logDomainSizes[step]) * FIELD_EXTENSION, stream);
-                    } else {
-                        calculateHash(d_transcript_helper, d_challenge, setupCtx, (Goldilocks::Element *)d_deepPol, (1 << setupCtx.starkInfo.starkStruct.logDomainSizes[step]) * FIELD_EXTENSION, stream);
-                        d_transcript->put(d_challenge, HASH_SIZE, stream);
-                    }
+                    calculateHash(d_transcript_helper, d_challenge, setupCtx, (Goldilocks::Element *)d_deepPol, (1 << setupCtx.starkInfo.starkStruct.logDomainSizes[step]) * FIELD_EXTENSION, stream);
+                    d_transcript->put(d_challenge, HASH_SIZE, stream);
                 }
                 d_transcript->getField((uint64_t *)d_challenge, stream);
             });
@@ -497,6 +502,14 @@ void genProof_gpu(SetupCtx& setupCtx, gl64_t *d_aux_trace, gl64_t *d_const_pols,
         d_transcript_helper->put2(d_challenge, FIELD_EXTENSION, d_nonce, 1, stream);
         Goldilocks::Element *permScratch = (Goldilocks::Element *)d_aux_trace + setupCtx.starkInfo.mapOffsets[std::make_pair("fri_queries_perm", false)];
         d_transcript_helper->getPermutations(friQueries_gpu, setupCtx.starkInfo.starkStruct.nQueries, setupCtx.starkInfo.starkStruct.logDomainSizes[0], permScratch, stream);
+        if (cm1UpperPinned != nullptr) {
+            // Rebuild the lower levels the queries open.
+            const uint64_t nColsCm1 = setupCtx.starkInfo.mapSectionsN["cm1"];
+            Blake3GoldilocksGPU::rebuildQueriedSubtreesNoLeaves(
+                (uint64_t *)d_nodesCm1, (const uint64_t *)(d_aux_trace + setupCtx.starkInfo.mapOffsets[std::make_pair("cm1", true)]),
+                nColsCm1, NExtCm1, resolveLayout(setupCtx.starkInfo.starkStruct.nBits, nColsCm1), friQueries_gpu,
+                setupCtx.starkInfo.starkStruct.nQueries, CM1_UPPER_LEVEL, stream);
+        }
 
         // d_const_tree joins the key: preloaded const trees give the same air a different
         // (but per-stream-stable) tree pointer, and the query kernels read through it.

@@ -91,7 +91,10 @@ impl ProveMultilinearCmd {
                 None => per_air.push((name, n_bits, 1, prove_ms, verify_ms, bytes)),
             }
         }
-        println!("{:<24} {:>6} {:>5} {:>12} {:>12} {:>12}", "air", "n_bits", "inst", "prove ms", "verify ms", "proof B");
+        println!(
+            "{:<24} {:>6} {:>5} {:>12} {:>12} {:>12}",
+            "air", "n_bits", "inst", "prove ms", "verify ms", "proof B"
+        );
         for (name, n_bits, inst, p, v, b) in per_air {
             println!("{name:<24} {n_bits:>6} {inst:>5} {p:>12.1} {v:>12.1} {b:>12}");
         }

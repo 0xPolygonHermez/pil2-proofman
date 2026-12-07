@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use crate::{plan_stream_layout, StreamClass, StreamLayout};
 use crate::{plan_buffer, BufferPlan, BufferPlanInput, CacheInput, CONST_CACHE_SLOTS_PLAN_MAX};
+use crate::{CancellationInfo, CancellationInfoExt};
 use crate::{GpuWitnessAir, GpuWitnessAirs, MpiCtx, ProofmanError};
 use borsh::{BorshDeserialize, BorshSerialize};
 use std::fs::File;
@@ -448,6 +449,9 @@ pub struct ProofCtx<F: PrimeField64> {
     /// This prover's GPU witness declarations, copied from the options at startup: the one source the
     /// witness side asks before staging kernel inputs.
     pub gpu_witness_airs: GpuWitnessAirs,
+    /// The cancellation of the current proof, shared with `Proofman`, which cancels and resets it;
+    /// see [`Self::is_cancelled`].
+    cancellation_info: Arc<RwLock<CancellationInfo>>,
 }
 
 pub const MAX_INSTANCES: u64 = 1 << 17;
@@ -497,7 +501,7 @@ impl<F: PrimeField64> ProofCtx<F> {
         let n_proof_values = global_info
             .proof_values_map
             .as_ref()
-            .map(|map| map.iter().filter(|entry| entry.stage == 1).count())
+            .map(|map| map.iter().map(|entry| if entry.stage == 1 { 1 } else { 3 }).sum())
             .unwrap_or(0);
         let n_challenges = global_info.n_challenges.iter().sum::<usize>();
 
@@ -511,6 +515,7 @@ impl<F: PrimeField64> ProofCtx<F> {
         Ok(Self {
             prover_owned_tables: RwLock::new(Vec::new()),
             gpu_witness_airs: GpuWitnessAirs::default(),
+            cancellation_info: Arc::new(RwLock::new(CancellationInfo::default())),
             device_owned_table_airs: RwLock::new(Vec::new()),
             prover_counts: RwLock::new(HashMap::new()),
             mpi_ctx,
@@ -579,6 +584,20 @@ impl<F: PrimeField64> ProofCtx<F> {
 
     pub fn set_witness_tx(&self, witness_tx: Option<crossbeam_channel::Sender<usize>>) {
         *self.witness_tx.write().unwrap() = witness_tx;
+    }
+
+    /// Whether the current proof was cancelled: by the caller, by an error in any of its stages, or
+    /// by another process. A witness component that waits inside a proofman call reads it to stop
+    /// waiting for work that will no longer be done. Cleared when the next proof starts.
+    pub fn is_cancelled(&self) -> bool {
+        self.cancellation_info.read_recover().token.is_cancelled()
+    }
+
+    /// The cancellation [`Self::is_cancelled`] reads. Only for `Proofman`, which cancels and resets
+    /// it; nothing else may write it.
+    #[doc(hidden)]
+    pub fn cancellation_info(&self) -> Arc<RwLock<CancellationInfo>> {
+        self.cancellation_info.clone()
     }
 
     /// Queue this instance for dispatch, at most once per proof; urgency is its declared
@@ -1041,6 +1060,12 @@ impl<F: PrimeField64> ProofCtx<F> {
             .collect()
     }
 
+    /// Size of a per-instance buffer indexed by `dctx_get_instance_local_idx`: every instance this
+    /// process was assigned, skipped ones included, since skips happen during the run.
+    pub fn dctx_n_process_instances(&self) -> usize {
+        self.dctx.read().unwrap().process_instances.len()
+    }
+
     pub fn dctx_skip_process_instance(&self, instance_id: usize) {
         let mut dctx = self.dctx.write().unwrap();
         dctx.skip_instance(instance_id);
@@ -1264,7 +1289,7 @@ impl<F: PrimeField64> ProofCtx<F> {
         global_challenge_guard[1] = global_challenge[1];
         global_challenge_guard[2] = global_challenge[2];
 
-        let mut transcript = new_transcript::<F>(&self.global_info.hash);
+        let mut transcript = new_transcript::<F>(self.global_info.hash.as_str());
 
         transcript.put(global_challenge);
         let mut challenges_guard = self.challenges.values.write().unwrap();
@@ -1357,7 +1382,6 @@ impl<F: PrimeField64> ProofCtx<F> {
             airgroup_values: air_instance.get_airgroup_values_ptr(),
             airvalues: air_instance.get_airvalues_ptr(),
             evals: air_instance.get_evals_ptr(),
-            xdivxsub: std::ptr::null_mut(),
             p_const_pols: const_pols,
             p_const_tree: std::ptr::null_mut(),
             custom_commits_fixed: air_instance.get_custom_commits_fixed_ptr(),
@@ -1826,7 +1850,7 @@ impl<F: PrimeField64> ProofCtx<F> {
         // Pad the unified buffer up to the snark floor (see GPU_UNIFIED_BUFFER_MIN_SNARK_BYTES),
         // taking only the layout's unused slack. Runs without a wrapper skip it, and so do blake3
         // keys': their final SNARK carves no BN128 recursivef nor rapidsnark prover.
-        let unified_buffer_pad_area: u64 = if gpu && final_snark && self.global_info.hash != "blake3" {
+        let unified_buffer_pad_area: u64 = if gpu && final_snark && !self.global_info.hash.is_blake3() {
             let below_aux_bytes = (total_const_area + prefetch_region_area) * 8 + late_region_bytes;
             let above_aux_elems = aux_trace_sizes.iter().sum::<u64>()
                 + if self.phase_b {

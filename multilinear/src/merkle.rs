@@ -205,13 +205,29 @@ mod tests {
         for idx in [0usize, 1, 5, 15, 20] {
             let mp = tree.path(idx as u64);
             assert!(
-                verify_mt::<Goldilocks, Poseidon1_16, Poseidon1_16>(&root, &[], &mp.concat(), idx as u64, &leaves[idx], 4, 0),
+                verify_mt::<Goldilocks, Poseidon1_16, Poseidon1_16>(
+                    &root,
+                    &[],
+                    &mp.concat(),
+                    idx as u64,
+                    &leaves[idx],
+                    4,
+                    0
+                ),
                 "path for leaf {idx} must verify"
             );
             // Wrong leaf data must fail
             let mut bad = leaves[idx].clone();
             bad[0] += Goldilocks::ONE;
-            assert!(!verify_mt::<Goldilocks, Poseidon1_16, Poseidon1_16>(&root, &[], &mp.concat(), idx as u64, &bad, 4, 0));
+            assert!(!verify_mt::<Goldilocks, Poseidon1_16, Poseidon1_16>(
+                &root,
+                &[],
+                &mp.concat(),
+                idx as u64,
+                &bad,
+                4,
+                0
+            ));
         }
     }
 }

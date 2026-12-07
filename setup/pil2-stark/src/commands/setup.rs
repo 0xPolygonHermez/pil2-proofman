@@ -1,7 +1,7 @@
 //! Non-recursive setup command: the main orchestrator for the setup pipeline.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
@@ -9,12 +9,12 @@ use rayon::prelude::*;
 
 use pil2_pilout::pilout::{self as pb};
 use prost::Message;
-use crate::output::global_info::{build_global_info_json, write_global_constraints, write_global_info_json};
-use crate::pil::prepare::PrepareOptions;
+use crate::output::global_info::{global_info_json, write_global_constraints, write_global_info_json};
+use pil_info::PrepareOptions;
+use crate::commands::common::push_im_pols_stats;
 use crate::commands::recursive_setup::run_recursive_setup;
-use crate::types::security;
-use crate::types::stark_struct::{generate_basic_stark_struct, StarkStruct, StarkStructsConfig};
-use crate::output::stark_info::{build_starkinfo_output, collect_opening_points, solve_low_degree_test};
+use crate::proving_key::pipeline::{self, kinds, PipelineCtx};
+use crate::types::stark_struct::{generate_basic_stark_struct, StarkStructsConfig};
 
 /// Setup options parsed from CLI args.
 pub struct SetupOptions {
@@ -34,11 +34,10 @@ pub struct SetupOptions {
     /// Optional path to write per-AIR stats (same format as `proofman-setup stats`).
     /// If None, no stats file is written.
     pub stats_output_path: Option<String>,
-    pub hash: String,
-    /// Proofs each recursive2 circuit aggregates. 2 or 3.
+    pub hash: proofman_common::hash_family::HashFamily,
+    /// Proofs each recursive2 circuit aggregates: 2, 3 or 4.
     pub agg_arity: usize,
-    /// Build the `vadcop_final_compressed` stage. Defaults per family -- see
-    /// `hash_family::compressed_final_by_default` -- and can be added later with the
+    /// Build the `vadcop_final_compressed` stage (default true); it can be added later with the
     /// `setup-compressed-final` subcommand.
     pub compressed_final: bool,
     /// Label written as `setupVersion` in globalInfo.json; the consumer (ZisK) checks it at load.
@@ -82,7 +81,7 @@ pub(crate) fn nvcc_present() -> bool {
 
 /// Run the non-recursive setup pipeline.
 pub fn run_setup(opts: &SetupOptions) -> Result<()> {
-    proofman_starks_lib_c::set_hash_family_c(&opts.hash);
+    proofman_starks_lib_c::set_hash_family_c(opts.hash.commitment_hash().ffi_id());
     let pilout_data = fs::read(&opts.airout_path)?;
     let pilout = pb::PilOut::decode(pilout_data.as_slice())?;
     let pilout_name = pilout.name.clone().unwrap_or_else(|| "pilout".to_string());
@@ -144,11 +143,14 @@ pub fn run_setup(opts: &SetupOptions) -> Result<()> {
 
     tracing::info!("Processing {} AIRs", work_items.len());
 
-    // Hash family for the multilinear artifacts, taken from the same setting as
-    // the univariate/recursion layer so the transcripts and Merkle trees agree.
-    // Not every family has a multilinear implementation (blake3 does not): then the setup simply
-    // writes no multilinear artifacts.
-    let ml_hash = match proofman_multilinear::MlHashFamily::from_id(&opts.hash) {
+    let pilout = Arc::new(pilout);
+    let settings_map = Arc::new(settings_map);
+    let build_dir = opts.build_dir.clone();
+    let fixed_dir = opts.fixed_dir.clone();
+    let pilout_name_shared = pilout_name.clone();
+    let family = opts.hash;
+    // Not every family has a multilinear prover (blake3 does not): then no ML artifacts are written.
+    let ml_hash = match proofman_multilinear::MlHashFamily::from_id(family.as_str()) {
         Ok(h) => Some(h),
         Err(e) => {
             tracing::info!("No multilinear artifacts: {e}");
@@ -156,23 +158,18 @@ pub fn run_setup(opts: &SetupOptions) -> Result<()> {
         }
     };
 
-    let pilout = Arc::new(pilout);
-    let settings_map = Arc::new(settings_map);
-    let build_dir = opts.build_dir.clone();
-    let fixed_dir = opts.fixed_dir.clone();
-    let pilout_name_shared = pilout_name.clone();
-
     // Always write globalConstraints first — run_recursive_setup reads them from disk.
     // globalInfo.json is written now only for the non-recursive path; for recursive it is
     // written once at the end after hasCompressor flags are known.
-    write_global_constraints(&pilout, &pilout_name, &opts.build_dir, &settings_map)?;
+    let header = pil_info::core::pilout_core::PiloutCore::header_of(&pilout)?;
+    write_global_constraints(&header, &opts.build_dir)?;
     if !opts.recursive {
         write_global_info_json(
-            &pilout,
+            &header,
             &pilout_name,
             &opts.build_dir,
             &settings_map,
-            &opts.hash,
+            opts.hash,
             opts.agg_arity,
             opts.compressed_final,
             opts.setup_version.as_deref(),
@@ -196,12 +193,19 @@ pub fn run_setup(opts: &SetupOptions) -> Result<()> {
                 // every line pil_info, the const-tree builder and the expression codegen emit from
                 // inside here would otherwise be unattributable. Entering it prefixes them all.
                 let _span = tracing::info_span!("air", name = %item.air_name).entered();
-                let n_bits = log2_usize(item.num_rows);
+                let n_bits = crate::proving_key::util::exact_log2(item.num_rows as u64)
+                    .with_context(|| format!("air '{}' row count", item.air_name))?;
                 tracing::info!("Computing setup for air '{}'", item.air_name);
 
                 let air_settings = settings_map.resolve(&item.airgroup_name, &item.air_name);
+                // The recursion circuits verify a basic air's proof with the chain's hash.
+                if let Some(h) =
+                    air_settings.commitment_hash.filter(|&h| opts.recursive && h != family.commitment_hash())
+                {
+                    anyhow::bail!("air '{}' commits with {h}, but its recursion verifies {family}", item.air_name);
+                }
 
-                let stark_struct = generate_basic_stark_struct(&air_settings, n_bits, &opts.hash);
+                let stark_struct = generate_basic_stark_struct(&air_settings, n_bits, opts.hash);
 
                 let files_dir = PathBuf::from(&build_dir)
                     .join("provingKey")
@@ -210,174 +214,25 @@ pub fn run_setup(opts: &SetupOptions) -> Result<()> {
                     .join("airs")
                     .join(&item.air_name)
                     .join("air");
-                fs::create_dir_all(&files_dir)?;
-
-                let const_path = files_dir.join(format!("{}.const", item.air_name));
-
-                // A path that cannot produce `.const` must drop any file an earlier run
-                // left, or the `const_path.exists()` check below builds the const tree
-                // and verkey from stale fixed columns and still exits 0. The verkey pair
-                // goes too: it is only rewritten when `.const` exists.
-                let drop_stale_const = |why: &str| -> Result<()> {
-                    let mut dropped = false;
-                    for stale in [
-                        const_path.clone(),
-                        files_dir.join(format!("{}.verkey.json", item.air_name)),
-                        files_dir.join(format!("{}.verkey.bin", item.air_name)),
-                    ] {
-                        if stale.exists() {
-                            fs::remove_file(&stale)
-                                .with_context(|| format!("removing stale {} ({})", stale.display(), why))?;
-                            dropped = true;
-                        }
-                    }
-                    if dropped {
-                        tracing::warn!(
-                            "Air '{}': dropped stale .const/.verkey in {} — {}",
-                            item.air_name,
-                            files_dir.display(),
-                            why
-                        );
-                    }
-                    Ok(())
+                let mut ctx = PipelineCtx::new(PathBuf::from(&build_dir), files_dir, &item.air_name, family);
+                ctx.label = format!("Air '{}'", item.air_name);
+                ctx.pilout = Some(pilout.clone());
+                ctx.air = (item.ag_idx, item.air_idx);
+                ctx.fixed_dir = fixed_dir.as_ref().map(PathBuf::from);
+                ctx.stark_struct = Some(stark_struct);
+                ctx.prepare = PrepareOptions { im_pols_stages: false, inplace_stage_commit: true };
+                ctx.key = crate::pil::stark_setup::KeyIdentity {
+                    name: Some(item.air_name.clone()),
+                    circuit_type: Some(proofman_common::circuit_type_of(item.ag_idx as u64, item.air_idx as u64 + 1)),
+                    ..Default::default()
                 };
-
-                // `.const` comes from `<fixed_dir>/<air>.fixed` when present, else from the
-                // pilout's inline fixed_cols. An air whose fixed columns neither source can
-                // supply is an error: without `.const` there is no verkey, and the key would
-                // only fail at prove time.
-                let air = &pilout.air_groups[item.ag_idx].airs[item.air_idx];
-                let fixed_file = fixed_dir.as_ref().map(|fd| Path::new(fd).join(format!("{}.fixed", item.air_name)));
-                if let Some(src) = fixed_file.as_ref().filter(|src| src.exists()) {
-                    fs::copy(src, &const_path)?;
-                } else if air.fixed_cols.is_empty() {
-                    tracing::debug!("Air '{}': no fixed columns — skipping .const generation", item.air_name);
-                    drop_stale_const("the air has no fixed columns")?;
-                } else if air.fixed_cols.iter().all(|fc| !fc.values.is_empty()) {
-                    crate::io::fixed_cols::write_const_file(
-                        const_path.to_str().unwrap_or(""),
-                        air,
-                        &[], // no external plonk polynomial values needed
-                    )?;
-                    tracing::info!(
-                        "Generated .const from pilout inline fixed_cols for air '{}' ({} columns, {} rows)",
-                        item.air_name,
-                        air.fixed_cols.len(),
-                        air.num_rows.unwrap_or(0)
-                    );
-                } else {
-                    drop_stale_const("its fixed columns have no source")?;
-                    match fixed_file {
-                        Some(src) => anyhow::bail!(
-                            "Air '{}': fixed file not found: {} (its fixed columns are not inline in the pilout)",
-                            item.air_name,
-                            src.display()
-                        ),
-                        None => anyhow::bail!(
-                            "Air '{}': some fixed columns have no inline values in the pilout; \
-                             provide --fixed-dir (-u) with its .fixed file",
-                            item.air_name
-                        ),
-                    }
-                }
-
-                let starkinfo_path = files_dir.join(format!("{}.starkinfo.json", item.air_name));
-
-                let prepare_opts = PrepareOptions { debug: false, im_pols_stages: false, inplace_stage_commit: true };
-                let pil_result =
-                    crate::pil::info::pil_info(&pilout, item.ag_idx, item.air_idx, &stark_struct, &prepare_opts)?;
-                let setup_result = &pil_result.setup;
-                let pil_code = &pil_result.pil_code;
-
-                let opening_points = collect_opening_points(setup_result);
-                let ldt = solve_low_degree_test(&stark_struct, pil_code.fri_batch_size.max(1) as u64);
-
-                let starkinfo_output = build_starkinfo_output(
-                    setup_result,
-                    &stark_struct,
-                    pil_code,
-                    &opening_points,
-                    &ldt,
-                    item.ag_idx,
-                    item.air_idx,
-                    Some(proofman_common::circuit_type_of(item.ag_idx as u64, item.air_idx as u64 + 1)),
-                    &item.air_name,
-                    pil_result.c_exp_id,
-                    pil_result.deep_exp_id,
-                    pil_result.q_deg,
-                );
-
-                // Say which low-degree test this air runs, with the solved schedule.
-                tracing::info!(
-                    "Air '{}' low-degree test: {}",
-                    item.air_name,
-                    starkinfo_output.stark_struct.low_degree_test.describe()
-                );
-
-                let starkinfo_json = crate::output::json::to_json_string(&starkinfo_output)?;
-                fs::write(&starkinfo_path, &starkinfo_json)?;
-
-                // Multilinear prover artifact.
-                let mlinfo_path = files_dir.join(format!("{}.mlinfo.bin", item.air_name));
-                let mlconst_path = files_dir.join(format!("{}.mlconst.bin", item.air_name));
-                let air_ir = match ml_hash {
-                    Some(h) => crate::output::mlinfo::build_air_ir(
-                        setup_result,
-                        n_bits as u32,
-                        proofman_multilinear::MlParams::default(),
-                    )
-                    .map(|ir| (ir, h)),
-                    None => Err(anyhow::anyhow!("hash family '{}' has no multilinear prover", opts.hash)),
-                };
-                match air_ir {
-                    Ok((mut air_ir, ml_hash)) => {
-                        air_ir.params = ml_params(&stark_struct, n_bits, air_ir.total_cols(), ml_hash);
-                        air_ir
-                            .save(&mlinfo_path)
-                            .map_err(|e| anyhow::anyhow!("writing {}: {e}", mlinfo_path.display()))?;
-                        // Prebuild the fixed-column commitment.
-                        let status = write_mlconst(&air_ir, &const_path, &mlconst_path)?;
-                        tracing::info!("Air '{}': {status}", item.air_name);
-                    }
-                    Err(e) => {
-                        tracing::info!("Air '{}': not provable with the multilinear prover ({e})", item.air_name);
-                        // Never leave a stale artifact from a previous setup
-                        if mlinfo_path.exists() {
-                            fs::remove_file(&mlinfo_path)?;
-                        }
-                        if mlconst_path.exists() {
-                            fs::remove_file(&mlconst_path)?;
-                        }
-                    }
-                }
-
-                fs::write(
-                    files_dir.join(format!("{}.expressionsinfo.json", item.air_name)),
-                    &crate::output::json::to_json_string(&pil_code.expressions_info)?,
-                )?;
-                fs::write(
-                    files_dir.join(format!("{}.verifierinfo.json", item.air_name)),
-                    &crate::output::json::to_json_string(&pil_code.verifier_info)?,
-                )?;
-
-                let verkey_json_path = files_dir.join(format!("{}.verkey.json", item.air_name));
-                if const_path.exists() {
-                    let const_root = crate::proving_key::bctree::compute_const_tree(
-                        const_path.to_str().unwrap_or(""),
-                        starkinfo_path.to_str().unwrap_or(""),
-                        verkey_json_path.to_str().unwrap_or(""),
-                    )?;
-                    let verkey_bin: Vec<u8> = const_root.iter().flat_map(|v| v.to_le_bytes()).collect();
-                    fs::write(files_dir.join(format!("{}.verkey.bin", item.air_name)), &verkey_bin)?;
-                }
-
-                write_bin_files_from_pil_code(
-                    &starkinfo_json,
-                    &pil_code.expressions_info,
-                    &pil_code.verifier_info,
-                    &files_dir.join(format!("{}.bin", item.air_name)),
-                    &files_dir.join(format!("{}.verifier.bin", item.air_name)),
-                )?;
+                let mut steps = kinds::steps_for_basic(&kinds::BasicCfg { user_fixed: fixed_dir.is_some() });
+                steps.push(pipeline::Step::Custom {
+                    name: "mlinfo",
+                    run: Box::new(move |c| crate::output::mlinfo::write_ml_artifacts(c, ml_hash)),
+                });
+                pipeline::run(&steps, &mut ctx)?;
+                let (summary, im_pols_info) = ctx.stats.take().context("basic setup produced no stats")?;
 
                 tracing::info!("Setup for air '{}' complete", item.air_name);
                 Ok((
@@ -385,8 +240,8 @@ pub fn run_setup(opts: &SetupOptions) -> Result<()> {
                     item.air_idx,
                     item.airgroup_name.clone(),
                     item.air_name.clone(),
-                    pil_result.summary.clone(),
-                    pil_result.im_pols_info.clone(),
+                    summary,
+                    im_pols_info,
                 ))
             })
             .collect()
@@ -411,19 +266,7 @@ pub fn run_setup(opts: &SetupOptions) -> Result<()> {
         for (_, _, airgroup_name, air_name, summary, (base_field, extended_field)) in &stats_entries {
             stats_lines.push(format!("Airgroup: {} Air: {}", airgroup_name, air_name));
             stats_lines.push(format!("Summary: {}", summary));
-            if !base_field.is_empty() {
-                stats_lines.push("Intermediate polynomials baseField:".to_string());
-                for pol in base_field {
-                    stats_lines.push(format!("    {}", pol));
-                }
-            }
-            if !extended_field.is_empty() {
-                stats_lines.push("Intermediate polynomials extendedField:".to_string());
-                for pol in extended_field {
-                    stats_lines.push(format!("    {}", pol));
-                }
-            }
-            stats_lines.push(String::new());
+            push_im_pols_stats(&mut stats_lines, base_field, extended_field);
         }
 
         fs::write(stats_path, stats_lines.join("\n"))?;
@@ -432,16 +275,16 @@ pub fn run_setup(opts: &SetupOptions) -> Result<()> {
 
     if opts.recursive {
         tracing::info!("Starting recursive setup...");
-        let global_info_base = build_global_info_json(
-            &pilout,
+        let global_info_base = global_info_json(
+            &header,
             &pilout_name,
             &settings_map,
-            &opts.hash,
+            opts.hash,
             opts.agg_arity,
             opts.compressed_final,
             opts.setup_version.as_deref(),
             &Default::default(),
-        );
+        )?;
         let summary = run_recursive_setup(&pilout, &pilout_name, opts, &settings_map, global_info_base)?;
 
         // Build final settings map: start from user-supplied settings and overlay any
@@ -452,11 +295,11 @@ pub fn run_setup(opts: &SetupOptions) -> Result<()> {
             final_settings.set_has_compressor(air_name);
         }
         write_global_info_json(
-            &pilout,
+            &header,
             &pilout_name,
             &opts.build_dir,
             &final_settings,
-            &opts.hash,
+            opts.hash,
             opts.agg_arity,
             opts.compressed_final,
             opts.setup_version.as_deref(),
@@ -473,224 +316,12 @@ pub fn run_setup(opts: &SetupOptions) -> Result<()> {
             chunk: opts.exps_chunk,
             stark_src: opts.exps_stark_src.clone().map(std::path::PathBuf::from),
         };
-        // Non-fatal: setup itself succeeded and the provingKey is valid; the
-        // prover falls back to the interpreter for any AIR without a .so.
-        if let Err(e) = crate::commands::gen_exps::run_gen_exps(&gen_opts) {
-            tracing::error!("Expression kernel codegen failed (continuing): {:#}", e);
-        }
+        // A kernel that does not compile is a generator or toolchain bug; skips are only warned.
+        crate::commands::gen_exps::run_gen_exps(&gen_opts).context("expression kernel codegen")?;
     }
 
     tracing::info!("Setup complete");
     Ok(())
-}
-
-/// Write binary files using in-memory generate_pil_code structs (no disk round-trip).
-fn write_bin_files_from_pil_code(
-    starkinfo_json: &str,
-    expressions_info: &crate::pil::gen_code::ExpressionsInfo,
-    verifier_info: &crate::pil::gen_code::VerifierInfo,
-    bin_output: &Path,
-    verifier_bin_output: &Path,
-) -> Result<()> {
-    use crate::types::stark_info::StarkInfo;
-
-    let si_json: serde_json::Value = serde_json::from_str(starkinfo_json)?;
-    let stark_info = StarkInfo::from_json(&si_json)?;
-
-    let ei = crate::types::stark_info::ExpressionsInfo::try_from(expressions_info)?;
-    crate::io::bin_file::write_expressions_bin_file(bin_output.to_str().unwrap_or(""), &stark_info, &ei)?;
-
-    let vi = crate::types::stark_info::VerifierInfo::try_from(verifier_info)?;
-    crate::io::bin_file::write_verifier_expressions_bin_file(
-        verifier_bin_output.to_str().unwrap_or(""),
-        &stark_info,
-        &vi,
-    )?;
-
-    Ok(())
-}
-
-/// Compute floor(log2(n)) for a nonzero usize.
-fn log2_usize(n: usize) -> usize {
-    assert!(n > 0, "log2_usize: n must be positive");
-    (usize::BITS - 1 - n.leading_zeros()) as usize
-}
-
-/// Soundness-driven multilinear (PCS) parameters for one AIR.
-pub(crate) fn ml_params(
-    stark_struct: &StarkStruct,
-    n_bits: usize,
-    total_cols: usize,
-    hash: proofman_multilinear::MlHashFamily,
-) -> proofman_multilinear::MlParams {
-    const TARGET_SECURITY_BITS: usize = 128;
-    const N_OOD_SAMPLES: usize = 1;
-
-    // Rate: reuse the AIR's configured blowup (at least 1).
-    let log_blowup = (stark_struct.n_bits_ext - stark_struct.n_bits).max(1);
-    // Experiment knob: ML_SKIP_BITS univariate-skip bits (default 0).
-    let univariate_skip_bits: usize = std::env::var("ML_SKIP_BITS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
-
-    // Fold schedule.
-    let step_bits: Vec<usize> = stark_struct.low_degree_test.log_folding_factors().iter().map(|&b| b as usize).collect();
-    let (fold_bits, log_final_poly_len) = if !step_bits.is_empty() && step_bits.iter().sum::<usize>() <= n_bits {
-        let total: usize = step_bits.iter().sum();
-        (step_bits, n_bits - total)
-    } else {
-        panic!(
-            "the low-degree test's folding factors must be non-empty and sum to ≤ n_bits ({} > {})",
-            step_bits.iter().sum::<usize>(),
-            n_bits
-        )
-    };
-    let n_rounds = fold_bits.len();
-
-    // Solve for the security parameters.
-    let field_size = security::goldilocks_safe_extension_field_size();
-    let regime = security::regimes::DecodingRegime::Jbr;
-    let grinding_bits = match (stark_struct.low_degree_test.fri(), stark_struct.low_degree_test.stir()) {
-        (Some(fri), _) => fri.grinding_bits_queries,
-        (None, Some(stir)) => stir.grinding_bits_queries[0],
-        (None, None) => unreachable!("a low-degree test is either FRI or STIR"),
-    };
-    let whir = security::pcs::Whir::new(security::pcs::WhirConfig {
-        field_size,
-        trace_length: 1u32 << n_bits,
-        rate: 1.0 / (1u64 << log_blowup) as f64,
-        log_folding_factors: fold_bits.iter().map(|&b| b as u32).collect(),
-        batch_size: total_cols.max(1) as u64, // columns batched by δ into Φ
-        batching: security::pcs::Batching::Powers,
-        constraint_degree: 3, // ŵ(Z,X) = Z·(deg-1 in X) ⇒ d* = 1+1+1 = 3
-        max_grinding_bits_query: grinding_bits as u64,
-        use_max_grinding_bits_query: true,
-        tree_arity: 4,
-        hash_size_bits: 256,
-        base_field_bits: 64,
-        target_security_bits: TARGET_SECURITY_BITS as u64,
-        regime,
-    });
-    let solved = whir.security_params();
-
-    // Pin only what the runtime implements, and fail/warn on the rest so the
-    // deduced security level cannot silently rely on unimplemented phases.
-    let query_schedule: Vec<usize> = solved.num_queries.iter().map(|&t| t as usize).collect();
-    assert_eq!(query_schedule.len(), n_rounds, "solver iteration count must match the fold schedule");
-    // Uniform fallback / display value: block 0 is the query-hungriest.
-    let n_queries = query_schedule[0];
-    assert!(
-        solved.num_ood_samples.iter().all(|&w| w == N_OOD_SAMPLES as u64),
-        "solver requires {:?} OOD samples but the runtime draws exactly {N_OOD_SAMPLES} per block",
-        solved.num_ood_samples,
-    );
-    assert!(
-        solved.grinding_bits_queries.iter().all(|&g| g == grinding_bits as u32),
-        "solver requires query grinding {:?} but the runtime grinds {grinding_bits} bits per block",
-        solved.grinding_bits_queries,
-    );
-    if solved.grinding_bits_batching != 0
-        || solved.grinding_bits_folding.iter().flatten().any(|&g| g != 0)
-        || solved.grinding_bits_ood.iter().any(|&g| g != 0)
-    {
-        tracing::warn!(
-            "WHIR solver prescribes batching/folding/OOD grinding (batching {}, folding {:?}, ood {:?}) that the \
-             runtime does not implement; the achieved security is below the solver's accounting. n_bits={n_bits}.",
-            solved.grinding_bits_batching,
-            solved.grinding_bits_folding,
-            solved.grinding_bits_ood,
-        );
-    }
-    let achieved = security::pcs::Pcs::total_security_bits(&whir) as i64;
-    if achieved < TARGET_SECURITY_BITS as i64 {
-        tracing::warn!(
-            "WHIR PCS soundness for this AIR is {achieved} bits (< {TARGET_SECURITY_BITS}); \
-             the list-decoding (non-query) terms cap it — increase blowup (currently 2^-{log_blowup}) \
-             or add grinding. n_bits={n_bits}, cols={total_cols}, queries={n_queries}."
-        );
-    }
-
-    proofman_multilinear::MlParams {
-        log_blowup,
-        n_queries,
-        whir_query_schedule: query_schedule,
-        whir_fold_schedule: fold_bits,
-        log_final_poly_len,
-        grinding_bits,
-        univariate_skip_bits,
-        target_security_bits: TARGET_SECURITY_BITS,
-        n_ood_samples: N_OOD_SAMPLES,
-        hash,
-    }
-}
-
-/// WHIR per-block query counts for an arbitrary fold schedule (same solver config as `ml_params`).
-pub(crate) fn whir_query_schedule(
-    n_vars: usize,
-    log_blowup: usize,
-    fold_bits: &[usize],
-    batch_size: usize,
-    grinding_bits: usize,
-) -> Vec<usize> {
-    let whir = security::pcs::Whir::new(security::pcs::WhirConfig {
-        field_size: security::goldilocks_safe_extension_field_size(),
-        trace_length: 1u32 << n_vars,
-        rate: 1.0 / (1u64 << log_blowup) as f64,
-        log_folding_factors: fold_bits.iter().map(|&b| b as u32).collect(),
-        batch_size: batch_size.max(1) as u64,
-        batching: security::pcs::Batching::Powers,
-        constraint_degree: 3,
-        max_grinding_bits_query: grinding_bits as u64,
-        use_max_grinding_bits_query: true,
-        tree_arity: 4,
-        hash_size_bits: 256,
-        base_field_bits: 64,
-        target_security_bits: 128,
-        regime: security::regimes::DecodingRegime::Jbr,
-    });
-    whir.security_params().num_queries.iter().map(|&t| t as usize).collect()
-}
-
-/// Build the multilinear prover's fixed-column commitment `<AIR>.mlconst.bin`
-/// from the just-written raw `.const` file.
-///
-/// The univariate `.consttree` can't be reused: it commits a different object
-/// (row-major leaves, univariate FRI order, its own arity/hash) and the PCS
-/// opening also needs the raw RS codewords.
-fn write_mlconst(air_ir: &proofman_multilinear::AirIr, const_path: &Path, out_path: &Path) -> Result<String> {
-    use proofman_fields::Goldilocks;
-
-    let n_const_cols = air_ir.n_const_cols as usize;
-    let n_rows = 1usize << air_ir.n_bits;
-
-    if n_const_cols == 0 || !const_path.exists() {
-        if out_path.exists() {
-            fs::remove_file(out_path)?;
-        }
-        return Ok("no fixed columns — no mlconst artifact".to_string());
-    }
-
-    // Raw `.const`: headerless little-endian u64s, row-major (n_rows × n_cols).
-    let bytes = fs::read(const_path).map_err(|e| anyhow::anyhow!("reading {}: {e}", const_path.display()))?;
-    let expected = n_const_cols * n_rows * 8;
-    anyhow::ensure!(
-        bytes.len() == expected,
-        "{}: expected {expected} bytes ({n_const_cols} cols × {n_rows} rows), found {}",
-        const_path.display(),
-        bytes.len()
-    );
-    let mut cols = vec![vec![Goldilocks::new(0); n_rows]; n_const_cols];
-    for row in 0..n_rows {
-        for (c, col) in cols.iter_mut().enumerate() {
-            let off = (row * n_const_cols + c) * 8;
-            col[row] = Goldilocks::new(u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap()));
-        }
-    }
-
-    let refs: Vec<&[Goldilocks]> = cols.iter().map(|c| c.as_slice()).collect();
-    use proofman_multilinear::{MlPcs, Pcs};
-    let matrix = Pcs::commit(&refs, &air_ir.params);
-    Pcs::save_commitment(&matrix, out_path).map_err(|e| anyhow::anyhow!("writing {}: {e}", out_path.display()))?;
-
-    Ok(format!("committed {n_const_cols} fixed columns ({n_rows} rows)"))
 }
 
 #[cfg(test)]
@@ -711,7 +342,7 @@ mod tests {
             recursive_jobs: 1,
             setup_jobs: 1,
             stats_output_path: None,
-            hash: "Poseidon2".to_string(),
+            hash: proofman_common::hash_family::HashFamily::Poseidon2,
             agg_arity: 3,
             recursive_n_bits: None,
             compressed_final: true,
@@ -726,36 +357,6 @@ mod tests {
         assert_eq!(o.exps_arch, "auto");
         assert_eq!(o.exps_cap, 60000);
         assert!(o.exps_chunk.is_none());
-    }
-
-    #[test]
-    fn ml_params_query_schedule_decreases_with_rate() {
-        // Rate 1/2 (blowup 1), folds [3,3,3,3] (steps 22→19→16→13→10),
-        // grinding 16, target 128: the per-block rates are 2^-1, 2^-3, 2^-5,
-        // 2^-7, so the schedule must match the security module's pinned
-        // solver values [228, 76, 46, 33].
-        let stark_struct = crate::types::stark_struct::StarkStruct {
-            n_bits: 22,
-            n_bits_ext: 23,
-            merkle_tree_arity: 4,
-            transcript_arity: 4,
-            merkle_tree_custom: false,
-            hash_commits: false,
-            verification_hash_type: "GL".to_string(),
-            last_level_verification: 0,
-            pow_bits: 16,
-            steps: [22, 19, 16, 13, 10]
-                .into_iter()
-                .map(|n_bits| crate::types::stark_struct::StarkStep { n_bits })
-                .collect(),
-            n_queries: 0,
-        };
-        let params = ml_params(&stark_struct, 22, 32, proofman_multilinear::MlHashFamily::Poseidon2);
-        assert_eq!(params.log_blowup, 1);
-        assert_eq!(params.whir_fold_schedule, vec![3, 3, 3, 3]);
-        assert_eq!(params.whir_query_schedule, vec![228, 76, 46, 33]);
-        assert_eq!(params.n_queries, 228);
-        assert_eq!(params.grinding_bits, 16);
     }
 
     #[test]
@@ -783,6 +384,7 @@ mod tests {
                 stage,
                 ..Default::default()
             }],
+            num_proof_values: vec![1],
             ..Default::default()
         };
         let mut buf = Vec::new();
@@ -800,7 +402,7 @@ mod tests {
             recursive_jobs: 1,
             setup_jobs: 1,
             stats_output_path: None,
-            hash: "Poseidon2".to_string(),
+            hash: proofman_common::hash_family::HashFamily::Poseidon2,
             agg_arity: 3,
             recursive_n_bits: None,
             compressed_final: true,
@@ -919,7 +521,7 @@ mod tests {
             recursive_jobs: 1,
             setup_jobs: 1,
             stats_output_path: None,
-            hash: "Poseidon2".to_string(),
+            hash: proofman_common::hash_family::HashFamily::Poseidon2,
             agg_arity: 3,
             recursive_n_bits: None,
             compressed_final: true,
@@ -968,7 +570,7 @@ mod tests {
             recursive_jobs: 1,
             setup_jobs: 1,
             stats_output_path: None,
-            hash: "Poseidon2".to_string(),
+            hash: proofman_common::hash_family::HashFamily::Poseidon2,
             agg_arity: 3,
             recursive_n_bits: None,
             compressed_final: true,

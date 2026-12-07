@@ -47,7 +47,10 @@ impl<F: PrimeField64> WitnessComponent<F> for FibonacciSquare {
         if stage == 1 {
             let instance_id = instance_ids[0];
 
-            let mut publics = BuildPublicValues::from_vec_guard(pctx.get_publics());
+            tracing::debug!("··· Starting witness computation stage {}", 1);
+
+            // `out` is set in register_witness, on every rank: publics must agree across MPI ranks.
+            let publics = BuildPublicValues::from_vec_guard(pctx.get_publics());
 
             let module = F::as_canonical_u64(&publics.module);
             let mut a = F::as_canonical_u64(&publics.in1);
@@ -67,7 +70,7 @@ impl<F: PrimeField64> WitnessComponent<F> for FibonacciSquare {
                 trace[i].b = F::from_u64(b);
             }
 
-            publics.out = trace[trace.num_rows() - 1].b;
+            debug_assert_eq!(publics.out, trace[trace.num_rows() - 1].b);
 
             let mut air_values = FibonacciSquareAirValues::<F>::new();
             air_values.fibo1[0] = F::from_u64(1);
@@ -87,7 +90,7 @@ impl<F: PrimeField64> WitnessComponent<F> for FibonacciSquare {
     }
 
     fn gen_custom_commits_fixed(&self, pctx: Arc<ProofCtx<F>>, sctx: Arc<SetupCtx<F>>) -> ProofmanResult<()> {
-        proofman_starks_lib_c::set_hash_family_c(&pctx.global_info.hash);
+        proofman_starks_lib_c::set_hash_family_c(pctx.global_info.hash.commitment_hash().ffi_id());
 
         let buffer = vec![F::ZERO; FibonacciSquareRomTrace::<F>::ROW_SIZE * FibonacciSquareRomTrace::<F>::NUM_ROWS];
         let mut trace_rom = FibonacciSquareRomTrace::new_from_vec_zeroes(buffer)?;
@@ -101,7 +104,7 @@ impl<F: PrimeField64> WitnessComponent<F> for FibonacciSquare {
 
         let setup = sctx.get_setup(trace_rom.airgroup_id(), trace_rom.air_id())?;
         let blowup_factor = 1 << (setup.stark_info.stark_struct.n_bits_ext - setup.stark_info.stark_struct.n_bits);
-        init_gpu_setup(&pctx.global_info.hash, pctx.gpu)?;
+        init_gpu_setup(pctx.global_info.hash, pctx.gpu)?;
         let merkle_tree_arity = setup.stark_info.stark_struct.merkle_tree_arity as u64;
         write_custom_commit_trace::<F>(&pctx, &mut trace_rom, blowup_factor, merkle_tree_arity, &file_name)?;
         Ok(())
