@@ -40,6 +40,23 @@ pub fn aggregate_airgroupvals<F: PrimeField64>(
     pctx: &ProofCtx<F>,
     airgroup_values: &[Vec<F>],
 ) -> ProofmanResult<Vec<Vec<u64>>> {
+    // `airgroup_values` is indexed by local index, as every caller fills it: the skipped instances
+    // filtered out of `my_instances` keep their slots, so an enumerate position would drift.
+    let mut by_instance = Vec::new();
+    for instance_id in pctx.dctx_get_process_instances().iter() {
+        let (airgroup_id, _) = pctx.dctx_get_instance_info(*instance_id)?;
+        if let Some(values) = airgroup_values.get(pctx.dctx_get_instance_local_idx(*instance_id)?) {
+            by_instance.push((airgroup_id, values.as_slice()));
+        }
+    }
+    aggregate_airgroupvals_of(pctx, &by_instance)
+}
+
+/// Each airgroup's aggregated values over `(airgroup_id, expanded airgroup values)` instances.
+pub fn aggregate_airgroupvals_of<F: PrimeField64>(
+    pctx: &ProofCtx<F>,
+    instances: &[(usize, &[F])],
+) -> ProofmanResult<Vec<Vec<u64>>> {
     const FIELD_EXTENSION: usize = 3;
 
     let mut airgroupvalues = Vec::new();
@@ -53,59 +70,36 @@ pub fn aggregate_airgroupvals<F: PrimeField64>(
         airgroupvalues.push(values);
     }
 
-    let my_instances = pctx.dctx_get_process_instances();
-
-    // `airgroup_values` is indexed by local index, as every caller fills it: the skipped instances
-    // filtered out of `my_instances` keep their slots, so an enumerate position would drift.
-    for instance_id in my_instances.iter() {
-        let (airgroup_id, _) = pctx.dctx_get_instance_info(*instance_id)?;
-        let Some(instance_values) = airgroup_values.get(pctx.dctx_get_instance_local_idx(*instance_id)?) else {
-            continue;
+    for &(airgroup_id, instance_values) in instances {
+        let Some(agg_types) = pctx.global_info.agg_types.get(airgroup_id) else {
+            return Err(ProofmanError::InvalidProof(format!("airgroup {airgroup_id} does not exist")));
         };
-        for (idx, agg_type) in pctx.global_info.agg_types[airgroup_id].iter().enumerate() {
-            let mut acc = CubicExtensionField {
-                value: [
-                    airgroupvalues[airgroup_id][idx * FIELD_EXTENSION],
-                    airgroupvalues[airgroup_id][idx * FIELD_EXTENSION + 1],
-                    airgroupvalues[airgroup_id][idx * FIELD_EXTENSION + 2],
-                ],
-            };
-
-            if !instance_values.is_empty() {
-                let instance_airgroup_val = CubicExtensionField {
-                    value: [
-                        instance_values[idx * FIELD_EXTENSION],
-                        instance_values[idx * FIELD_EXTENSION + 1],
-                        instance_values[idx * FIELD_EXTENSION + 2],
-                    ],
-                };
-                if agg_type.agg_type == 0 {
-                    acc += instance_airgroup_val;
-                } else {
-                    acc *= instance_airgroup_val;
-                }
-                airgroupvalues[airgroup_id][idx * FIELD_EXTENSION] = acc.value[0];
-                airgroupvalues[airgroup_id][idx * FIELD_EXTENSION + 1] = acc.value[1];
-                airgroupvalues[airgroup_id][idx * FIELD_EXTENSION + 2] = acc.value[2];
+        if instance_values.is_empty() {
+            continue;
+        }
+        if instance_values.len() < agg_types.len() * FIELD_EXTENSION {
+            return Err(ProofmanError::InvalidProof(format!(
+                "airgroup {airgroup_id}: {} airgroup values, {} expected",
+                instance_values.len(),
+                agg_types.len() * FIELD_EXTENSION
+            )));
+        }
+        for (idx, agg_type) in agg_types.iter().enumerate() {
+            let slot = idx * FIELD_EXTENSION..(idx + 1) * FIELD_EXTENSION;
+            let mut acc =
+                CubicExtensionField { value: std::array::from_fn(|k| airgroupvalues[airgroup_id][slot.start + k]) };
+            let instance_airgroup_val =
+                CubicExtensionField { value: std::array::from_fn(|k| instance_values[slot.start + k]) };
+            if agg_type.agg_type == 0 {
+                acc += instance_airgroup_val;
+            } else {
+                acc *= instance_airgroup_val;
             }
+            airgroupvalues[airgroup_id][slot].copy_from_slice(&acc.value);
         }
     }
 
-    let mut airgroupvalues_u64 = Vec::new();
-    for (id, agg_types) in pctx.global_info.agg_types.iter().enumerate() {
-        let mut values = vec![0; agg_types.len() * FIELD_EXTENSION];
-        for idx in 0..agg_types.len() {
-            values[idx * FIELD_EXTENSION] =
-                airgroupvalues[id][idx * FIELD_EXTENSION].to_string().parse::<u64>().unwrap();
-            values[idx * FIELD_EXTENSION + 1] =
-                airgroupvalues[id][idx * FIELD_EXTENSION + 1].to_string().parse::<u64>().unwrap();
-            values[idx * FIELD_EXTENSION + 2] =
-                airgroupvalues[id][idx * FIELD_EXTENSION + 2].to_string().parse::<u64>().unwrap();
-        }
-        airgroupvalues_u64.push(values);
-    }
-
-    Ok(airgroupvalues_u64)
+    Ok(airgroupvalues.iter().map(|v| v.iter().map(|x| x.as_canonical_u64()).collect()).collect())
 }
 
 fn get_global_hint_f<F: PrimeField64>(

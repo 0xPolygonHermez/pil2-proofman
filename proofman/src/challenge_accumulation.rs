@@ -65,39 +65,10 @@ where
     values.par_iter_mut().zip(my_instances.par_iter()).for_each(|(values_row, instance_id)| {
         // SAFETY: every commit of this proof has completed.
         let root_contribution = unsafe { roots_contributions.get(*instance_id) };
-
         let mut values_to_hash =
             values_contributions[*instance_id].lock().expect("Missing values_contribution").clone();
         values_to_hash[4..8].copy_from_slice(&root_contribution[..4]);
-
-        let mut hash = new_transcript::<F>(pctx.global_info.hash.as_str());
-        hash.put(&values_to_hash);
-        // The chain width, not the digest width: see TranscriptDyn::get_chain_state. For a
-        // sponge these are the same; for BLAKE3 the chain is a whole XOF block.
-        let contribution = hash.get_chain_state();
-
-        if pctx.global_info.curve != CurveType::None {
-            for (i, v) in contribution.iter().enumerate().take(10) {
-                values_row[i] = *v;
-            }
-        } else {
-            let w = contribution.len();
-            assert!(
-                w > 0 && w <= W_MAX && contributions_size >= w && contributions_size % w == 0,
-                "contributions_size ({contributions_size}) must be a non-zero multiple of the transcript width ({w}, max {W_MAX})"
-            );
-            for (i, v) in contribution.iter().enumerate().take(w) {
-                values_row[i] = *v;
-            }
-            let n_hashes = contributions_size / w - 1;
-            let mut state = [F::ZERO; W_MAX];
-            for j in 0..n_hashes {
-                let base = j * w;
-                state[..w].copy_from_slice(&values_row[base..base + w]);
-                hash_state(pctx.global_info.hash.as_str(), &mut state[..w]);
-                values_row[(j + 1) * w..(j + 2) * w].copy_from_slice(&state[..w]);
-            }
-        }
+        *values_row = instance_contribution(pctx, &values_to_hash);
     });
 
     // Sum contributions per airgroup (the circuit absorbs one stage1Hash per airgroup).
@@ -113,6 +84,46 @@ where
     timer_stop_and_log_debug!(CALCULATE_INTERNAL_CONTRIBUTION);
 
     per_airgroup
+}
+
+/// One instance's contribution from `[rootC | root1 | circuitType | stage-1 airvalues]`: its hash,
+/// as many elements as a curve point or the lattice takes.
+pub fn instance_contribution<F>(pctx: &ProofCtx<F>, values_to_hash: &[F]) -> Vec<F>
+where
+    F: PrimeField64,
+    GoldilocksQuinticExtension: ExtensionField<F>,
+{
+    let contributions_size = contribution_width(pctx);
+    let mut values_row = vec![F::ZERO; contributions_size];
+    let mut hash = new_transcript::<F>(pctx.global_info.hash.as_str());
+    hash.put(values_to_hash);
+    // The chain width, not the digest width: see TranscriptDyn::get_chain_state. For a
+    // sponge these are the same; for BLAKE3 the chain is a whole XOF block.
+    let contribution = hash.get_chain_state();
+
+    if pctx.global_info.curve != CurveType::None {
+        for (i, v) in contribution.iter().enumerate().take(10) {
+            values_row[i] = *v;
+        }
+    } else {
+        let w = contribution.len();
+        assert!(
+            w > 0 && w <= W_MAX && contributions_size >= w && contributions_size.is_multiple_of(w),
+            "contributions_size ({contributions_size}) must be a non-zero multiple of the transcript width ({w}, max {W_MAX})"
+        );
+        for (i, v) in contribution.iter().enumerate().take(w) {
+            values_row[i] = *v;
+        }
+        let n_hashes = contributions_size / w - 1;
+        let mut state = [F::ZERO; W_MAX];
+        for j in 0..n_hashes {
+            let base = j * w;
+            state[..w].copy_from_slice(&values_row[base..base + w]);
+            hash_state(pctx.global_info.hash.as_str(), &mut state[..w]);
+            values_row[(j + 1) * w..(j + 2) * w].copy_from_slice(&state[..w]);
+        }
+    }
+    values_row
 }
 
 pub fn calculate_global_challenge<F>(

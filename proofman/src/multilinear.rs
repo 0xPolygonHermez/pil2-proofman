@@ -429,7 +429,7 @@ pub fn ml_stage1_root<F: PrimeField64>(
 }
 
 /// What every instance of an AIR proves against: fixed and custom columns with their commitments,
-/// the publics, the proof values, the seed and the verkey.
+/// the publics, the proof values and the seed.
 struct MlAirInputs {
     consts: Arc<Vec<Vec<Goldilocks>>>,
     const_matrix: Option<Arc<PcsCommitment>>,
@@ -437,7 +437,6 @@ struct MlAirInputs {
     publics: Vec<Goldilocks>,
     proof_values: Vec<proofman_multilinear::Ext>,
     seed: proofman_multilinear::MlSeed,
-    verkey: [Goldilocks; 4],
 }
 
 fn ml_air_inputs<F: PrimeField64>(
@@ -468,7 +467,6 @@ fn ml_air_inputs<F: PrimeField64>(
         .map(|cc| pctx.get_custom_commits_fixed_buffer(&cc.name, true))
         .collect::<ProofmanResult<_>>()?;
     let custom = cache.custom_data((setup.airgroup_id, setup.air_id), ir, &custom_paths)?;
-    let vk = setup.get_vk();
     Ok(MlAirInputs {
         consts,
         const_matrix,
@@ -476,7 +474,6 @@ fn ml_air_inputs<F: PrimeField64>(
         publics: to_goldilocks(&pctx.get_publics()),
         proof_values: ext_values_by_stage(&pctx.get_proof_values(), &ir.proofvalue_stages)?,
         seed: proofman_multilinear::MlSeed::Global(global_challenge),
-        verkey: std::array::from_fn(|i| Goldilocks::new(vk[i])),
     })
 }
 
@@ -535,14 +532,26 @@ pub fn ml_verify_instance<F: PrimeField64>(
             ir.name
         )));
     }
-    let inputs = ml_air_inputs(pctx, setup, &ir, &ml.cache)?;
+    ml_verify_proof(pctx, setup, &ir, proof)
+}
+
+/// Verify `proof` under the publics, proof values and global challenge of `pctx`; returns its
+/// airgroup values, expanded. The caller binds its stage-1 root to the global challenge.
+pub fn ml_verify_proof<F: PrimeField64>(
+    pctx: &proofman_common::ProofCtx<F>,
+    setup: &Setup<F>,
+    ir: &AirIr,
+    proof: &proofman_multilinear::MlProof,
+) -> ProofmanResult<Vec<F>> {
+    let gc = to_goldilocks(&pctx.get_global_challenge());
+    let vk = setup.get_vk();
     proofman_multilinear::verify_air(
-        &ir,
+        ir,
         proof,
-        &inputs.publics,
-        Some(&inputs.verkey),
-        inputs.seed,
-        Some(&inputs.proof_values),
+        &to_goldilocks(&pctx.get_publics()),
+        Some(&std::array::from_fn(|i| Goldilocks::new(vk[i]))),
+        proofman_multilinear::MlSeed::Global(proofman_multilinear::Ext::from_array(&[gc[0], gc[1], gc[2]])),
+        Some(&ext_values_by_stage(&pctx.get_proof_values(), &ir.proofvalue_stages)?),
     )
     .map_err(|e| ProofmanError::InvalidProof(format!("{}: multilinear proof rejected: {e}", ir.name)))?;
     Ok(proof.airgroup_values.iter().flat_map(|v| v.value).map(|g| F::from_u64(g.as_canonical_u64())).collect())

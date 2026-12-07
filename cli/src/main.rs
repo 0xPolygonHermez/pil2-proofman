@@ -12,6 +12,7 @@ use commands::verify_constraints::VerifyConstraintsCmd;
 use commands::debug_info::DebugInfoCmd;
 use commands::stats::StatsCmd;
 use commands::verify_stark::VerifyStark;
+use commands::verify_proofs::VerifyProofs;
 use commands::verify_snark::VerifySnark;
 use commands::prove_air::ProveAirCmd;
 use commands::execute::ExecuteCmd;
@@ -45,6 +46,7 @@ pub enum Commands {
     Stats(StatsCmd),
     Execute(ExecuteCmd),
     VerifyStark(VerifyStark),
+    VerifyProofs(VerifyProofs),
     VerifySnark(VerifySnark),
     GetConstraints(GetConstraintsCmd),
     GenCustomCommitsFixed(GenCustomCommitsFixedCmd),
@@ -83,6 +85,7 @@ fn main() {
             Commands::GenCustomCommitsFixed(args) => args.run(),
             Commands::GetConstraints(args) => args.run(),
             Commands::VerifyStark(args) => args.run(),
+            Commands::VerifyProofs(args) => args.run(),
             Commands::VerifySnark(args) => args.run(),
             Commands::Stats(args) => args.run(),
             Commands::Execute(args) => args.run(),

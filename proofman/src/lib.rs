@@ -8,6 +8,7 @@ mod proof_manager;
 mod verify_constraints;
 mod verify;
 mod challenge_accumulation;
+mod basic_proofs;
 mod snark_wrapper;
 mod pilfflonk_wrap;
 
@@ -20,4 +21,5 @@ pub use utils::*;
 pub use proof_manager::*;
 pub use verify_constraints::*;
 pub use verify::*;
+pub use basic_proofs::*;
 pub use snark_wrapper::*;

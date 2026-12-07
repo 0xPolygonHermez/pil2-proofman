@@ -190,6 +190,9 @@ impl ProveCmd {
             };
         } else {
             proofman.set_barrier();
+            // Without aggregation the proof is its basic proofs: keep them for basic_proofs.bin.
+            let save_basic = !self.aggregation && proofman.get_n_processes() == 1;
+            proofman.keep_basic_proofs(save_basic);
             let mut times = Vec::with_capacity(self.repeat as usize);
             for run in 0..self.repeat {
                 let started = std::time::Instant::now();
@@ -220,6 +223,10 @@ impl ProveCmd {
                         let snark_proof = proofman.generate_final_snark_proof(wrapper, &vadcop_final_proof, None)?;
                         snark_proof.save(self.output_dir.join("snark_proof.bin"))?;
                     }
+                }
+                if let Some(basic_proofs) = proofman.take_basic_proofs() {
+                    std::fs::create_dir_all(&self.output_dir)?;
+                    basic_proofs.save(self.output_dir.join("basic_proofs.bin"))?;
                 }
                 times.push(started.elapsed());
             }

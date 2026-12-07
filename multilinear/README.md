@@ -100,12 +100,25 @@ instance:
 
 There is no aggregation (`-a`) or GPU support for multilinear airs yet.
 
+Without `-a`, `prove -o <dir>` writes `<dir>/basic_proofs.bin`: the publics, the
+proof values, the global challenge and every instance's proof (univariate words
+or an `MlProof`). `proofman-cli verify-proofs -k <provingKey> -p basic_proofs.bin`
+verifies it on its own:
+
+1. It derives each instance's contribution from its proof (rootC, root1,
+   circuitType, stage-1 air values), and from those the global challenge.
+   A file whose stored challenge differs is rejected.
+2. It verifies each instance with its own verifier under that challenge.
+3. It checks the global constraints over the airgroup values.
+
 `multilinear/e2e.sh` runs the end-to-end matrix from the repo root: hashes all
 multilinear (blake3, Poseidon2), and fibonacci-square all multilinear, mixed
-(`build_mixed.pil`: `Module` univariate) and univariate. It also runs the
-negative cases. These rebuild the CLI with the `proofman/ml-negtest` feature,
-which uses `PROOFMAN_ML_NEGTEST=root|proof|airgroup|drop` to tamper with one
-multilinear instance at verification.
+(`build_mixed.pil`: `Module` univariate) and univariate. Each case also runs
+`verify-proofs` on the file it wrote. It also runs the negative cases. These
+rebuild the CLI with the `proofman/ml-negtest` feature, which uses
+`PROOFMAN_ML_NEGTEST` to tamper with one multilinear instance at verification
+(`root|proof|airgroup|drop`) or with the loaded file
+(`file-root|file-regc|file-uni|file-public`).
 
 `examples/zcgen.rs` is a prototype that generates the CUDA code of the zerocheck
 from an `mlinfo`. It is a starting point for the GPU port.

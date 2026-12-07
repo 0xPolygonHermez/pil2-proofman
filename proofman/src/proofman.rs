@@ -691,6 +691,9 @@ pub struct ProofMan<F: PrimeField64> {
     values_contributions: Arc<Vec<Mutex<Vec<F>>>>,
     /// Multilinear (LogUp-GKR) airs: their prover, setups and proofs.
     ml: Arc<crate::MlProver<F>>,
+    /// Set by [`ProofMan::keep_basic_proofs`]: a non-aggregated proof keeps its basic proofs here.
+    keep_basic_proofs: AtomicBool,
+    basic_proofs: Mutex<Option<crate::BasicProofs>>,
     aux_trace: Arc<Vec<F>>,
     const_pols: Arc<Vec<F>>,
     const_tree: Arc<Vec<F>>,
@@ -2965,6 +2968,8 @@ where
             roots_contributions,
             values_contributions,
             ml: Arc::new(crate::MlProver::default()),
+            keep_basic_proofs: AtomicBool::new(false),
+            basic_proofs: Mutex::new(None),
             thread_budget,
             last_gate: Arc::new(AtomicUsize::new(usize::MAX)),
             witness_tx,
@@ -4868,6 +4873,10 @@ where
             }
         }
 
+        if !options.aggregation && phase == ProvePhase::Full && self.keep_basic_proofs.load(Ordering::Relaxed) {
+            *self.basic_proofs.lock().unwrap() = Some(self.collect_basic_proofs()?);
+        }
+
         if options.verify_proofs {
             if options.aggregation {
                 if self.mpi_ctx.rank == 0 {
@@ -5471,6 +5480,44 @@ where
         // The caller stores this owner for the service's lifetime; dropping it (in
         // `stop_outer_aggregations`) clears the registration and disconnects the consumers above.
         completions
+    }
+
+    /// Keep the basic proofs of every non-aggregated proof, for [`ProofMan::take_basic_proofs`].
+    pub fn keep_basic_proofs(&self, keep: bool) {
+        self.keep_basic_proofs.store(keep, Ordering::Relaxed);
+    }
+
+    /// The basic proofs of the last non-aggregated proof, if [`ProofMan::keep_basic_proofs`] is set.
+    pub fn take_basic_proofs(&self) -> Option<crate::BasicProofs> {
+        self.basic_proofs.lock().unwrap().take()
+    }
+
+    fn collect_basic_proofs(&self) -> ProofmanResult<crate::BasicProofs> {
+        if self.pctx.mpi_ctx.n_processes > 1 {
+            return Err(ProofmanError::ProofmanError("basic proofs are collected in a single process only".into()));
+        }
+        let mut instances = Vec::new();
+        for &instance_id in self.pctx.dctx_get_process_instances().iter() {
+            let (airgroup_id, air_id) = self.pctx.dctx_get_instance_info(instance_id)?;
+            let missing = || ProofmanError::ProofmanError(format!("no proof for instance {instance_id}"));
+            let proof = if self.sctx.get_setup(airgroup_id, air_id)?.stark_info.multilinear {
+                let proof = self.ml.proofs.lock().unwrap().get(&instance_id).cloned().ok_or_else(missing)?;
+                crate::BasicProof::Multilinear(Box::new(proof))
+            } else {
+                let proof = self.proofs[instance_id].read().unwrap().as_ref().map(|p| p.proof.clone());
+                crate::BasicProof::Univariate(proof.ok_or_else(missing)?)
+            };
+            instances.push(crate::BasicInstanceProof { airgroup_id, air_id, proof });
+        }
+        let canonical = |v: &[F]| v.iter().map(|x| x.as_canonical_u64()).collect::<Vec<u64>>();
+        let global_challenge = canonical(&self.pctx.get_global_challenge());
+        Ok(crate::BasicProofs {
+            hash: self.pctx.global_info.hash.as_str().to_string(),
+            publics: canonical(&self.pctx.get_publics()),
+            proof_values: canonical(&self.pctx.get_proof_values()),
+            global_challenge: [global_challenge[0], global_challenge[1], global_challenge[2]],
+            instances,
+        })
     }
 
     fn verify_proofs(&self) -> ProofmanResult<ProvePhaseResult> {

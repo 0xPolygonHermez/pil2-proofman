@@ -3,8 +3,9 @@
 #
 #   multilinear/e2e.sh [--keep-going]
 #
-# Run from the repo root. Each case: setup, `prove -y`, `verify-constraints`. The negative
-# cases rebuild proofman-cli with `ml-negtest` and expect each tampering to be rejected.
+# Run from the repo root. Each case: setup, `prove -y`, `verify-proofs` on the basic_proofs.bin
+# it wrote, `verify-constraints`. The negative cases rebuild proofman-cli with `ml-negtest` and
+# expect each tampering, in the prover's verifier or in the file, to be rejected.
 # Overwrites examples/{hashes,fibonacci-square}/build and the generated pil-helpers.
 set -uo pipefail
 
@@ -131,6 +132,10 @@ hashes_prove() { # <out> [extra prove flags]
 }
 hashes_vc() { $T/proofman-cli verify-constraints -w $T/libhashes.so -k $HASHES/build/provingKey; }
 
+verify_file() { # <out> <proving key>
+    $T/proofman-cli verify-proofs -p "$OUT/$1/basic_proofs.bin" -k "$2"
+}
+
 build
 
 # --- hashes: every air multilinear ---
@@ -138,7 +143,7 @@ for hash in blake3 Poseidon2; do
     c=hashes_ml_$hash
     run "$c.setup" setup_hashes main_gkr.pil $hash || continue
     expect_flags $c $HASHES/build Blake2b=True Blake3=True Sha2=True
-    run "$c.prove" hashes_prove $c
+    run "$c.prove" hashes_prove $c && run "$c.verify" verify_file $c $HASHES/build/provingKey
     run "$c.vc" hashes_vc
 done
 
@@ -151,7 +156,7 @@ for spec in "fib_ml:build_gkr.pil:Poseidon2:FibonacciSquare=True Module=True" \
     run "$c.setup" setup_fib "$pil" "$hash" || continue
     # shellcheck disable=SC2086
     expect_flags $c $FIB/build $flags
-    run "$c.prove" fib_prove $c
+    run "$c.prove" fib_prove $c && run "$c.verify" verify_file $c $FIB/build/provingKey
     run "$c.vc" fib_vc
 done
 
@@ -175,6 +180,16 @@ for mode in root proof airgroup drop; do
         drop) pattern="Not all global constraints were verified" ;;
     esac
     expect_fail "fib_mixed.neg.$mode" "$pattern" negtest $mode fib_prove neg_$mode
+done
+# The file: tampered after loading, so the prover's own proof is intact.
+run "fib_mixed.neg.file.prove" fib_prove neg_file
+for mode in file-root file-regc file-uni file-public; do
+    case $mode in
+        file-root | file-public) pattern="does not follow from the instances" ;;
+        file-regc) pattern="multilinear proof rejected" ;;
+        file-uni) pattern="was not verified" ;;
+    esac
+    expect_fail "fib_mixed.neg.$mode" "$pattern" negtest $mode verify_file neg_file $FIB/build/provingKey
 done
 # Leave a normal build behind.
 build
