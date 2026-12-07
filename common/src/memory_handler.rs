@@ -565,6 +565,10 @@ impl<F: PrimeField64 + Send + Sync + 'static> MemoryHandler<F> {
             let started = *started.get_or_insert_with(Instant::now);
             // Abort path: the awaited buffer may never be released (proof errored first), so return
             // a fresh buffer to unblock the worker and let the process tear down instead of spinning.
+            // The proof's own token too: a failed stage cancels it before anyone cancels the pool.
+            if self.pctx.is_cancelled() {
+                self.cancel();
+            }
             if self.pool.is_cancelled() {
                 let (waited, buffer) = (started.elapsed(), self.pool.fresh_buffer());
                 self.pool.charge_wait(&buffer, waited);

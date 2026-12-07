@@ -4445,7 +4445,12 @@ where
                                 }
                                 Err(e) => {
                                     cancellation_info_clone.write_recover().cancel(Some(e));
-                                    break;
+                                    // Hand the trace back (a witness may wait on it); the next turn drains the rest.
+                                    let (is_shared_buffer, witness_buffer) = pctx_clone.free_instance(instance_id);
+                                    if is_shared_buffer {
+                                        let _ = memory_handler_clone.release_buffer(witness_buffer);
+                                    }
+                                    continue;
                                 }
                             };
                             // Dequeue-ahead: refill the held queue (ready witnesses only -- the
