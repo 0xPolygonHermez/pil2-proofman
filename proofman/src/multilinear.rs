@@ -525,8 +525,16 @@ pub fn ml_verify_instance<F: PrimeField64>(
     setup: &Setup<F>,
     proof: &proofman_multilinear::MlProof,
     ml: &MlProver<F>,
+    contributed_root: [u64; 4],
 ) -> ProofmanResult<Vec<F>> {
     let ir = ml.cache.ir(setup)?;
+    // The global challenge binds the contributed root, so the proof must open that one.
+    if proof.stage_roots.first().map(|r| r.map(|v| v.as_canonical_u64())) != Some(contributed_root) {
+        return Err(ProofmanError::InvalidProof(format!(
+            "{}: multilinear proof rejected: its stage-1 root is not the contributed one",
+            ir.name
+        )));
+    }
     let inputs = ml_air_inputs(pctx, setup, &ir, &ml.cache)?;
     proofman_multilinear::verify_air(
         &ir,
@@ -538,4 +546,36 @@ pub fn ml_verify_instance<F: PrimeField64>(
     )
     .map_err(|e| ProofmanError::InvalidProof(format!("{}: multilinear proof rejected: {e}", ir.name)))?;
     Ok(proof.airgroup_values.iter().flat_map(|v| v.value).map(|g| F::from_u64(g.as_canonical_u64())).collect())
+}
+
+/// Test-only tampering of the first multilinear instance verified, picked by `PROOFMAN_ML_NEGTEST`:
+/// `root` (contributed root), `proof` (an opening), `airgroup` (a value in the proof), `drop` (its
+/// airgroup values, after verification, as if the instance were missing).
+#[cfg(feature = "ml-negtest")]
+pub mod negtest {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static FIRED: AtomicBool = AtomicBool::new(false);
+
+    fn fire(modes: &[&str]) -> Option<String> {
+        let mode = std::env::var("PROOFMAN_ML_NEGTEST").ok().filter(|m| modes.contains(&m.as_str()))?;
+        (!FIRED.swap(true, Ordering::SeqCst)).then(|| {
+            tracing::warn!("ml-negtest: tampering ({mode})");
+            mode
+        })
+    }
+
+    pub fn tamper_input(proof: &mut proofman_multilinear::MlProof, root: &mut [u64; 4]) {
+        match fire(&["root", "proof", "airgroup"]).as_deref() {
+            Some("root") => root[0] ^= 1,
+            Some("proof") => proof.claims[0][0] += proofman_multilinear::Ext::ONE,
+            Some("airgroup") => proof.airgroup_values[0] += proofman_multilinear::Ext::ONE,
+            _ => {}
+        }
+    }
+
+    pub fn tamper_output<F: proofman_fields::PrimeField64>(airgroup_values: &mut [F]) {
+        if fire(&["drop"]).is_some() {
+            airgroup_values.fill(F::ZERO);
+        }
+    }
 }

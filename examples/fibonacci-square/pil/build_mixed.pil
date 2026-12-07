@@ -1,0 +1,12 @@
+require "std_constants.pil"
+
+// Mixed proof: FibonacciSquare on the LogUp-GKR bus (multilinear), Module univariate.
+enable_gkr_sum_bus();
+
+require "fibonaccisq.pil"
+require "module.pil"
+
+airgroup FiboCPU {
+    FibonacciSquare(N: 2**22);
+    Module(N: 2**20, sum_bus_gkr: 0);
+}

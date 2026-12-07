@@ -4,7 +4,11 @@ const int MODULE_ID = 1;
 
 public module;
 
-airtemplate Module(const int N = 2**8) {
+// sum_bus_gkr: -1 follows the global bus mode, 0/1 picks it for this air (use_gkr_sum_bus).
+airtemplate Module(const int N = 2**8, const int sum_bus_gkr = -1) {
+    if (sum_bus_gkr != -1) {
+        use_gkr_sum_bus(sum_bus_gkr);
+    }
 
     col fixed SEGMENT_LN = [0...,1];
     col witness x, q, x_mod;

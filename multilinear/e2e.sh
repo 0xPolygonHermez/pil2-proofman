@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+# End-to-end matrix for multilinear (LogUp-GKR) airs inside `prove`, plus negative cases.
+#
+#   multilinear/e2e.sh [--keep-going]
+#
+# Run from the repo root. Each case: setup, `prove -y`, `verify-constraints`. The negative
+# cases rebuild proofman-cli with `ml-negtest` and expect each tampering to be rejected.
+# Overwrites examples/{hashes,fibonacci-square}/build and the generated pil-helpers.
+set -uo pipefail
+
+KEEP_GOING=0
+[[ "${1:-}" == "--keep-going" ]] && KEEP_GOING=1
+
+ROOT=$(git rev-parse --show-toplevel)
+cd "$ROOT"
+T=${CARGO_TARGET_DIR:-$ROOT/target}/release
+OUT=${ML_E2E_OUT:-$ROOT/target/ml-e2e}
+mkdir -p "$OUT"
+STD=pil2-components/lib/std/pil
+FAILED=()
+
+fail() {
+    echo "FAIL: $1"
+    FAILED+=("$1")
+    [[ $KEEP_GOING == 1 ]] || summary
+}
+
+summary() {
+    echo
+    if ((${#FAILED[@]})); then
+        echo "${#FAILED[@]} failed:"
+        printf '  %s\n' "${FAILED[@]}"
+        exit 1
+    fi
+    echo "all passed"
+    exit 0
+}
+
+# run <name> <cmd...>: run quietly into $OUT/<name>.log, report pass/fail.
+run() {
+    local name=$1
+    shift
+    if "$@" >"$OUT/$name.log" 2>&1; then
+        echo "ok:   $name"
+    else
+        fail "$name (see $OUT/$name.log)"
+        return 1
+    fi
+}
+
+# expect_fail <name> <pattern> <cmd...>: the command must fail and log <pattern>.
+expect_fail() {
+    local name=$1 pattern=$2
+    shift 2
+    if "$@" >"$OUT/$name.log" 2>&1; then
+        fail "$name: accepted (see $OUT/$name.log)"
+    elif grep -qE "$pattern" "$OUT/$name.log"; then
+        echo "ok:   $name (rejected)"
+    else
+        fail "$name: failed without /$pattern/ (see $OUT/$name.log)"
+    fi
+}
+
+# Every air's multilinear flag, as "Name=true|false ...".
+ml_flags() {
+    python3 - "$1" <<'EOF'
+import glob, json, sys
+for f in sorted(glob.glob(sys.argv[1] + "/**/airs/*/air/*.starkinfo.json", recursive=True)):
+    print(f"{f.split('/')[-1].split('.')[0]}={bool(json.load(open(f)).get('multilinear'))}", end=" ")
+EOF
+}
+
+# expect_flags <case> <build> <Name=bool...>
+expect_flags() {
+    local name=$1 build=$2
+    shift 2
+    local got
+    got=$(ml_flags "$build/provingKey")
+    for want in "$@"; do
+        [[ " $got " == *" $want "* ]] || fail "$name: expected $want, got: $got"
+    done
+}
+
+# One package set, always: building a witness lib alone unifies features differently, and the
+# CLI then loads a lib built against another proofman.
+FEATURES=()
+cargo_build() { cargo build --release -p proofman-cli -p pil2-stark-setup -p hashes -p fibonacci-square "${FEATURES[@]}"; }
+build() {
+    FEATURES=("$@")
+    cargo_build >"$OUT/build.log" 2>&1 || { fail "cargo build $* (see $OUT/build.log)"; summary; }
+}
+
+setup_hashes() { # <pil> <hash>
+    local EX=examples/hashes
+    rm -rf $EX/build
+    $T/proofman-setup compile-pil --pil $EX/pil/$1 -I $STD -I setup/stark-recurser/plonk2pil/pil -I $EX/pil \
+        -o $EX/pil/main.pilout -u $EX/build/fixed --fixed-to-file \
+        && $T/proofman-setup setup -a $EX/pil/main.pilout -b $EX/build -u $EX/build/fixed --hash "$2" -s $EX/pil/config.json \
+        && $T/proofman-cli pil-helpers --pilout $EX/pil/main.pilout --path $EX/src -o \
+        && cargo_build
+}
+
+setup_fib() { # <pil> <hash>
+    local EX=examples/fibonacci-square
+    rm -rf $EX/build
+    $T/proofman-setup compile-pil --pil $EX/pil/$1 -I $STD -o $EX/pil/build.pilout -u $EX/build/fixed --fixed-to-file \
+        && $T/proofman-setup setup -a $EX/pil/build.pilout -b $EX/build -u $EX/build/fixed --hash "$2" \
+        && $T/proofman-cli pil-helpers --pilout $EX/pil/build.pilout --path $EX/src -o \
+        && cargo_build \
+        && $T/proofman-cli gen-custom-commits-fixed --witness-lib $T/libfibonacci_square.so \
+            --proving-key $EX/build/provingKey --custom-commits rom=$EX/build/rom.bin
+}
+
+FIB=examples/fibonacci-square
+fib_prove() { # <out> [extra prove flags]
+    local o=$1
+    shift
+    $T/proofman-cli prove -w $T/libfibonacci_square.so -k $FIB/build/provingKey -i $FIB/src/inputs.json \
+        --custom-commits rom=$FIB/build/rom.bin -o "$OUT/$o" -y "$@"
+}
+fib_vc() {
+    $T/proofman-cli verify-constraints -w $T/libfibonacci_square.so -k $FIB/build/provingKey -p $FIB/src/inputs.json \
+        --custom-commits rom=$FIB/build/rom.bin
+}
+
+HASHES=examples/hashes
+hashes_prove() { # <out> [extra prove flags]
+    local o=$1
+    shift
+    $T/proofman-cli prove -w $T/libhashes.so -k $HASHES/build/provingKey -o "$OUT/$o" -y "$@"
+}
+hashes_vc() { $T/proofman-cli verify-constraints -w $T/libhashes.so -k $HASHES/build/provingKey; }
+
+build
+
+# --- hashes: every air multilinear ---
+for hash in blake3 Poseidon2; do
+    c=hashes_ml_$hash
+    run "$c.setup" setup_hashes main_gkr.pil $hash || continue
+    expect_flags $c $HASHES/build Blake2b=True Blake3=True Sha2=True
+    run "$c.prove" hashes_prove $c
+    run "$c.vc" hashes_vc
+done
+
+# --- fibonacci-square: all multilinear, mixed, univariate control ---
+for spec in "fib_ml:build_gkr.pil:Poseidon2:FibonacciSquare=True Module=True" \
+    "fib_mixed:build_mixed.pil:Poseidon2:FibonacciSquare=True Module=False" \
+    "fib_mixed_b3:build_mixed.pil:blake3:FibonacciSquare=True Module=False" \
+    "fib_uni:build.pil:Poseidon2:FibonacciSquare=False Module=False"; do
+    IFS=: read -r c pil hash flags <<<"$spec"
+    run "$c.setup" setup_fib "$pil" "$hash" || continue
+    # shellcheck disable=SC2086
+    expect_flags $c $FIB/build $flags
+    run "$c.prove" fib_prove $c
+    run "$c.vc" fib_vc
+done
+
+# --- negatives, on the mixed Poseidon2 proof ---
+run "fib_mixed.neg.setup" setup_fib build_mixed.pil Poseidon2
+GUARD="multilinear \(LogUp-GKR bus\)"
+expect_fail fib_mixed.neg.aggregation "$GUARD" fib_prove neg_agg -a
+expect_fail fib_mixed.neg.gpu "$GUARD" fib_prove neg_gpu --gpu
+
+negtest() { # <mode> <cmd...>
+    local mode=$1
+    shift
+    PROOFMAN_ML_NEGTEST=$mode "$@"
+}
+
+build --features proofman/ml-negtest
+for mode in root proof airgroup drop; do
+    case $mode in
+        root) pattern="not the contributed one" ;;
+        proof | airgroup) pattern="multilinear proof rejected" ;;
+        drop) pattern="Not all global constraints were verified" ;;
+    esac
+    expect_fail "fib_mixed.neg.$mode" "$pattern" negtest $mode fib_prove neg_$mode
+done
+# Leave a normal build behind.
+build
+
+summary

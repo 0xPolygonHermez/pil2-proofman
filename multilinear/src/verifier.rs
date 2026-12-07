@@ -664,6 +664,48 @@ mod tests {
         assert!(verify_air(&ir, &p4, &[], None, seed, None).is_err(), "tampered walk round");
     }
 
+    /// Inside a proof the global challenge binds the instance: another one, or the self-contained
+    /// seed, must not verify it, nor may its stage-1 root change.
+    #[test]
+    fn global_seed_binding() {
+        let n_bits = 4;
+        let ir = lookup_ir(n_bits, test_params(), false);
+        let (witness, consts) = lookup_trace(n_bits);
+        let seed = MlSeed::Global(random_gamma());
+        let proof =
+            prove_air(&ir, &witness, &consts, None, &[], None, &[], seed, &[], &[Ext::ZERO], &[]).expect("prove");
+        verify_air(&ir, &proof, &[], None, seed, None).expect("verify");
+
+        let other = MlSeed::Global(random_gamma() + Ext::ONE);
+        assert!(verify_air(&ir, &proof, &[], None, other, None).is_err(), "another global challenge");
+        assert!(verify_air(&ir, &proof, &[], None, MlSeed::SelfContained, None).is_err(), "self-contained seed");
+
+        let mut p = proof.clone();
+        p.stage_roots[0][0] += Goldilocks::ONE;
+        assert!(verify_air(&ir, &p, &[], None, seed, None).is_err(), "tampered stage-1 root");
+    }
+
+    /// The verifying key pins the fixed columns: a proof over other ones must not verify.
+    #[test]
+    fn wrong_verkey_rejected() {
+        let n_bits = 5;
+        let ir = fib_ir(n_bits, test_params());
+        let (witness, consts, publics) = fib_trace(n_bits);
+        let proof = prove_air(&ir, &witness, &consts, None, &[], None, &publics, MlSeed::SelfContained, &[], &[], &[])
+            .expect("prove");
+        let vk = proof.const_root;
+        verify_air(&ir, &proof, &publics, Some(&vk), MlSeed::SelfContained, None).expect("verify with its verkey");
+
+        let mut other = vk;
+        other[0] += Goldilocks::ONE;
+        assert!(verify_air(&ir, &proof, &publics, Some(&other), MlSeed::SelfContained, None).is_err());
+
+        // Forging the root to the expected key breaks the openings instead.
+        let mut forged = proof.clone();
+        forged.const_root = other;
+        assert!(verify_air(&ir, &forged, &publics, Some(&other), MlSeed::SelfContained, None).is_err());
+    }
+
     #[test]
     fn proof_serialization_roundtrip() {
         let n_bits = 4;

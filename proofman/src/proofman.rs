@@ -5484,10 +5484,18 @@ where
             let (airgroup_id, air_id) = self.pctx.dctx_get_instance_info(*instance_id)?;
             let setup = self.sctx.get_setup(airgroup_id, air_id)?;
             if setup.stark_info.multilinear {
-                let proof = self.ml.proofs.lock().unwrap().remove(instance_id).ok_or_else(|| {
+                #[allow(unused_mut)]
+                let mut proof = self.ml.proofs.lock().unwrap().remove(instance_id).ok_or_else(|| {
                     ProofmanError::ProofmanError(format!("no multilinear proof for instance {instance_id}"))
                 })?;
-                let airgroup_values = match crate::ml_verify_instance(&self.pctx, setup, &proof, &self.ml) {
+                // SAFETY: written at contribution, read-only from then on.
+                #[allow(unused_mut)]
+                let mut root = unsafe { *(self.roots_contributions.ptr(*instance_id) as *const [F; 4]) }
+                    .map(|v| v.as_canonical_u64());
+                #[cfg(feature = "ml-negtest")]
+                crate::negtest::tamper_input(&mut proof, &mut root);
+                #[allow(unused_mut)]
+                let mut airgroup_values = match crate::ml_verify_instance(&self.pctx, setup, &proof, &self.ml, root) {
                     Ok(v) => v,
                     Err(e) => {
                         tracing::error!("instance {instance_id} [{airgroup_id}:{air_id}]: {e}");
@@ -5495,6 +5503,8 @@ where
                         continue;
                     }
                 };
+                #[cfg(feature = "ml-negtest")]
+                crate::negtest::tamper_output(&mut airgroup_values);
                 airgroup_values_air_instances[self.pctx.dctx_get_instance_local_idx(*instance_id)?] = airgroup_values;
                 continue;
             }

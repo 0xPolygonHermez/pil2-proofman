@@ -47,3 +47,5 @@ mpi = { workspace = true, optional = true }
 default = ["mpi"]
 mpi = ["dep:mpi", "proofman-common/mpi"]
 diagnostic = ["proofman-macros/diagnostic", "proofman-common/diagnostic"]
+# Test-only: PROOFMAN_ML_NEGTEST tampers one multilinear instance at verification.
+ml-negtest = []

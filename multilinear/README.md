@@ -100,5 +100,12 @@ instance:
 
 There is no aggregation (`-a`) or GPU support for multilinear airs yet.
 
+`multilinear/e2e.sh` runs the end-to-end matrix from the repo root: hashes all
+multilinear (blake3, Poseidon2), and fibonacci-square all multilinear, mixed
+(`build_mixed.pil`: `Module` univariate) and univariate. It also runs the
+negative cases. These rebuild the CLI with the `proofman/ml-negtest` feature,
+which uses `PROOFMAN_ML_NEGTEST=root|proof|airgroup|drop` to tamper with one
+multilinear instance at verification.
+
 `examples/zcgen.rs` is a prototype that generates the CUDA code of the zerocheck
 from an `mlinfo`. It is a starting point for the GPU port.
