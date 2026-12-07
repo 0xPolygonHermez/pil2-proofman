@@ -149,14 +149,8 @@ pub fn run_setup(opts: &SetupOptions) -> Result<()> {
     let fixed_dir = opts.fixed_dir.clone();
     let pilout_name_shared = pilout_name.clone();
     let family = opts.hash;
-    // Not every family has a multilinear prover (blake3 does not): then no ML artifacts are written.
-    let ml_hash = match proofman_multilinear::MlHashFamily::from_id(family.as_str()) {
-        Ok(h) => Some(h),
-        Err(e) => {
-            tracing::info!("No multilinear artifacts: {e}");
-            None
-        }
-    };
+    // Not every family has a multilinear prover (blake3 does not): an air with a GKR bus then fails its setup.
+    let ml_hash = proofman_multilinear::MlHashFamily::from_id(family.as_str()).ok();
 
     // Always write globalConstraints first — run_recursive_setup reads them from disk.
     // globalInfo.json is written now only for the non-recursive path; for recursive it is
@@ -226,11 +220,30 @@ pub fn run_setup(opts: &SetupOptions) -> Result<()> {
                     circuit_type: Some(proofman_common::circuit_type_of(item.ag_idx as u64, item.air_idx as u64 + 1)),
                     ..Default::default()
                 };
-                let mut steps = kinds::steps_for_basic(&kinds::BasicCfg { user_fixed: fixed_dir.is_some() });
-                steps.push(pipeline::Step::Custom {
-                    name: "mlinfo",
-                    run: Box::new(move |c| crate::output::mlinfo::write_ml_artifacts(c, ml_hash)),
-                });
+                let cfg = kinds::BasicCfg { user_fixed: fixed_dir.is_some() };
+                let multilinear = has_gkr_bus(&pilout, item.ag_idx, item.air_idx);
+                if multilinear && opts.recursive {
+                    anyhow::bail!(
+                        "air '{}' has a LogUp-GKR bus: the multilinear prover has no recursion",
+                        item.air_name
+                    );
+                }
+                let steps = if multilinear {
+                    let Some(h) = ml_hash else {
+                        anyhow::bail!(
+                            "air '{}' has a LogUp-GKR bus, but {family} has no multilinear prover",
+                            item.air_name
+                        );
+                    };
+                    let mut s = kinds::steps_for_multilinear_basic(&cfg);
+                    s.push(pipeline::Step::Custom {
+                        name: "mlinfo",
+                        run: Box::new(move |c| crate::output::mlinfo::write_ml_artifacts(c, h)),
+                    });
+                    s
+                } else {
+                    kinds::steps_for_basic(&cfg)
+                };
                 pipeline::run(&steps, &mut ctx)?;
                 let (summary, im_pols_info) = ctx.stats.take().context("basic setup produced no stats")?;
 
@@ -322,6 +335,14 @@ pub fn run_setup(opts: &SetupOptions) -> Result<()> {
 
     tracing::info!("Setup complete");
     Ok(())
+}
+
+/// The air's bus is LogUp-GKR (the STD's `@gkr_sum_bus` marker): only the multilinear prover proves it.
+fn has_gkr_bus(pilout: &pb::PilOut, ag: usize, air: usize) -> bool {
+    pilout
+        .hints
+        .iter()
+        .any(|h| h.name == "gkr_sum_bus" && h.air_group_id == Some(ag as u32) && h.air_id == Some(air as u32))
 }
 
 #[cfg(test)]

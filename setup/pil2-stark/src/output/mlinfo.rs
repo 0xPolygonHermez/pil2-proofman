@@ -195,14 +195,24 @@ fn lower_bus(c: &mut Compiler) -> Result<Option<BusIr>> {
     }
 
     // the `gsum_result` airgroup value, or the literal 0 in one-instance mode (the contribution must vanish)
-    let (result, _, _) = c.lower(hint_expr(&marker.fields, &marker.name, "result")?)?;
-    let result_airgroupvalue = match result.kind {
-        SrcKind::AirGroupValue => Some(result.idx),
-        SrcKind::Number if c.numbers[result.idx as usize] == 0 => None,
-        _ => bail!("@gkr_sum_bus result must be an airgroup value or the literal 0"),
-    };
+    let result = hint_expr(&marker.fields, &marker.name, "result")?;
+    let result_airgroupvalue = bus_result(cs, result)?;
 
     Ok(Some(BusIr { terms, scalar_terms, result_airgroupvalue, max_term_degree }))
+}
+
+/// The airgroup value `@gkr_sum_bus` names as its result (`None` for the literal 0), through refs and the
+/// `+ 0` the compiler leaves around it.
+fn bus_result(cs: &ConstraintSystem, e: &Expr) -> Result<Option<u32>> {
+    let zero = |e: &Expr| matches!(e, Expr::Const(c) if *c == 0u32.into());
+    match e {
+        Expr::Ref(id) => bus_result(cs, cs.exprs.get(*id as usize).ok_or_else(|| anyhow!("expression {id}"))?),
+        Expr::Add(a, b) if zero(b) => bus_result(cs, a),
+        Expr::Add(a, b) if zero(a) => bus_result(cs, b),
+        Expr::AirgroupValue { airgroup: None, id } => Ok(Some(*id)),
+        c if zero(c) => Ok(None),
+        other => bail!("@gkr_sum_bus result must be an airgroup value or the literal 0, got {other:?}"),
+    }
 }
 
 /// Compile an air's constraint system, under the STARK tail's im choice and layout, into the `AirIr`.
@@ -303,34 +313,18 @@ pub fn build_air_ir(
     })
 }
 
-/// Pipeline step after the STARK tail: `<AIR>.mlinfo.bin` and `<AIR>.mlconst.bin`, or neither (and no stale
-/// ones) when the family or the air has no multilinear prover.
-pub fn write_ml_artifacts(ctx: &mut PipelineCtx, hash: Option<MlHashFamily>) -> Result<()> {
-    let (info_path, const_out) = (ctx.file("mlinfo.bin"), ctx.file("mlconst.bin"));
-    let built = match (hash, &ctx.system, &ctx.stark_struct) {
-        (None, ..) => Err(anyhow!("the hash family has no multilinear prover")),
-        (Some(h), Some(sys), Some(ss)) => build_air_ir(&sys.cs, &sys.im, &sys.layout, ctx.air, MlParams::default())
-            .map(|mut ir| {
-                ir.params = ml_params(ss, ir.n_bits as usize, ir.total_cols(), h);
-                ir
-            }),
-        _ => bail!("{}: the mlinfo step runs after a fresh STARK tail", ctx.label),
+/// Pipeline step after the multilinear tail: `<AIR>.mlinfo.bin` and `<AIR>.mlconst.bin`.
+pub fn write_ml_artifacts(ctx: &mut PipelineCtx, hash: MlHashFamily) -> Result<()> {
+    let (Some(sys), Some(ss)) = (&ctx.system, &ctx.stark_struct) else {
+        bail!("{}: the mlinfo step runs after the multilinear tail", ctx.label);
     };
-    match built {
-        Ok(ir) => {
-            ir.save(&info_path).map_err(|e| anyhow!("writing {}: {e}", info_path.display()))?;
-            let status = write_mlconst(&ir, &ctx.file("const"), &const_out)?;
-            tracing::info!("{}: {status}", ctx.label);
-        }
-        Err(e) => {
-            tracing::info!("{}: not provable with the multilinear prover ({e})", ctx.label);
-            for stale in [&info_path, &const_out] {
-                if stale.exists() {
-                    fs::remove_file(stale)?;
-                }
-            }
-        }
-    }
+    let mut ir = build_air_ir(&sys.cs, &sys.im, &sys.layout, ctx.air, MlParams::default())
+        .map_err(|e| anyhow!("{}: the multilinear prover cannot take it: {e}", ctx.label))?;
+    ir.params = ml_params(ss, ir.n_bits as usize, ir.total_cols(), hash);
+    let info_path = ctx.file("mlinfo.bin");
+    ir.save(&info_path).map_err(|e| anyhow!("writing {}: {e}", info_path.display()))?;
+    let status = write_mlconst(&ir, &ctx.file("const"), &ctx.file("mlconst.bin"))?;
+    tracing::info!("{}: {status}", ctx.label);
     Ok(())
 }
 pub(crate) fn ml_params(
@@ -481,7 +475,7 @@ fn write_mlconst(air_ir: &proofman_multilinear::AirIr, const_path: &Path, out_pa
 mod tests {
     use super::*;
     use crate::commands::compile_pil::{run_compile_pil, CompilePilOptions};
-    use crate::pil::stark_setup::{stark_setup, KeyIdentity};
+    use crate::pil::stark_setup::{multilinear_setup, stark_setup, KeyIdentity};
     use crate::types::stark_struct::{generate_stark_struct, StarkSettings};
     use pil2_pilout::pilout as pb;
     use proofman_common::hash_family::HashFamily;
@@ -490,8 +484,8 @@ mod tests {
     const SIMPLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../pil2-components/test/simple");
     const STD: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../pil2-components/lib/std/pil");
 
-    /// Compile `<SIMPLE>/<pil>` and lower `air_name` through the STARK setup into its `AirIr`.
-    fn compile_air(pil: &str, air_name: &str) -> AirIr {
+    /// Compile `<SIMPLE>/<pil>` and lower `air_name` through the STARK (or the multilinear) setup into its `AirIr`.
+    fn compile_air(pil: &str, air_name: &str, multilinear: bool) -> AirIr {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("out.pilout");
         run_compile_pil(&CompilePilOptions {
@@ -514,7 +508,11 @@ mod tests {
             })
             .unwrap_or_else(|| panic!("{air_name} in pilout"));
         let ss = generate_stark_struct(&StarkSettings::default(), n_bits, HashFamily::Poseidon2);
-        let r = stark_setup(&pilout, ag, ai, &ss, &Default::default(), &KeyIdentity::default()).unwrap();
+        let setup = if multilinear { multilinear_setup } else { stark_setup };
+        let r = setup(&pilout, ag, ai, &ss, &Default::default(), &KeyIdentity::default()).unwrap();
+        if multilinear {
+            assert!(r.starkinfo.multilinear && r.starkinfo.q_deg == 0, "a multilinear descriptor has no quotient");
+        }
         build_air_ir(&r.cs, &r.im, &r.layout, (ag, ai), MlParams::default()).expect("build AirIr")
     }
 
@@ -525,7 +523,7 @@ mod tests {
     /// SimpleLeft with std lookups: stage-2 gsum + im columns, challenges, airgroup values.
     #[test]
     fn simple_left_compiles_to_multistage_ir() {
-        let ir = compile_air("simple.pil", "SimpleLeft");
+        let ir = compile_air("simple.pil", "SimpleLeft", false);
         assert_eq!(ir.cols_per_stage.len(), 2);
         assert!(ir.challenge_stages.contains(&2));
         assert_eq!(ir.airgroupvalue_stages, vec![2]);
@@ -542,9 +540,8 @@ mod tests {
 
     /// The same system with the LogUp-GKR sum bus: one stage, the `@gkr_*` hints lowered into a `BusIr`.
     #[test]
-    #[ignore = "a bus-only air has no constraints: needs the multilinear setup tail"]
     fn simple_left_gkr_compiles_to_single_stage_bus_ir() {
-        let ir = compile_air("simple_gkr.pil", "SimpleLeft");
+        let ir = compile_air("simple_gkr.pil", "SimpleLeft", true);
         assert_eq!(ir.cols_per_stage.len(), 1, "GKR mode must commit no stage-2 columns");
         assert!(ir.challenge_stages.contains(&2), "bus challenges must survive");
         assert_eq!(ir.airgroupvalue_stages, vec![2]);
@@ -554,7 +551,7 @@ mod tests {
         assert!(bus.result_airgroupvalue.is_some());
         assert!(operands(&ir).all(|o| !matches!(o.kind, SrcKind::Witness { stage: 2 })));
 
-        let plain = compile_air("simple.pil", "SimpleLeft");
+        let plain = compile_air("simple.pil", "SimpleLeft", false);
         assert_eq!(plain.cols_per_stage[0], ir.cols_per_stage[0]);
         assert!(plain.bus.is_none(), "plain mode must not carry a bus");
     }

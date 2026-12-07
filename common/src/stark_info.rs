@@ -245,6 +245,10 @@ pub struct StarkInfo {
     #[serde(rename = "starkStruct")]
     pub stark_struct: StarkStruct,
 
+    /// Proven by the multilinear prover only (no quotient): the univariate prover refuses it.
+    #[serde(default)]
+    pub multilinear: bool,
+
     #[serde(default, rename = "airgroupId")]
     pub airgroup_id: u64,
     #[serde(default, rename = "airId")]

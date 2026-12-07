@@ -3447,6 +3447,18 @@ where
         }
         let _end = EndOnExit(&self.wcm);
 
+        // A multilinear air's key has no quotient: the univariate prover cannot prove it.
+        if let Some((ag, air)) = self
+            .sctx
+            .get_setups_list()
+            .into_iter()
+            .find(|&(ag, air)| self.sctx.get_setup(ag, air).is_ok_and(|s| s.stark_info.multilinear))
+        {
+            return Err(ProofmanError::InvalidSetup(format!(
+                "air {air} of airgroup {ag} is multilinear (LogUp-GKR bus): prove it with prove-multilinear"
+            )));
+        }
+
         // Fail before the inner proofs, not after them: the compressed stage is the last thing a
         // full run does, so an unsupported request would otherwise burn the whole proof first.
         if options.compressed {

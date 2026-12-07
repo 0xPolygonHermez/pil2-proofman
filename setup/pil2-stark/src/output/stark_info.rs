@@ -181,6 +181,9 @@ pub struct StarkInfoOutput {
     /// The proof travels as a Merkle multiproof; absent on flat keys.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub multiproof: bool,
+    /// Proven by the multilinear prover only: no quotient, and the univariate prover refuses the air.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub multilinear: bool,
 }
 
 /// A cmPolsMap/constPolsMap/customCommitsMap entry; a Q piece writes stagePos before stageId (golden order).
@@ -317,6 +320,7 @@ fn starkinfo_output(
         fri_batch_size: v.fri_batch_size,
         security: Some(security),
         multiproof: v.multiproof,
+        multilinear: false,
     }
 }
 

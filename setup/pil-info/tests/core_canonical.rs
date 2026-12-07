@@ -202,8 +202,13 @@ fn every_real_air() {
         for (g, ag) in p.air_groups.iter().enumerate() {
             for a in 0..ag.airs.len() {
                 let at = format!("{path:?} {g}/{a}");
-                let cs = from_pilout(&p, g, a, &gl(), Opening::Deep).unwrap_or_else(|e| panic!("{at}: {e}"));
-                assert_eq!(from_pilout_core(&core, g, a, &gl(), Opening::Deep).as_ref(), Ok(&cs), "{at}");
+                // a LogUp-GKR bus is the multilinear prover's: it may leave the air without constraints
+                let gkr = p.hints.iter().any(|h| {
+                    h.name == "gkr_sum_bus" && h.air_group_id == Some(g as u32) && h.air_id == Some(a as u32)
+                });
+                let opening = if gkr { Opening::Multilinear } else { Opening::Deep };
+                let cs = from_pilout(&p, g, a, &gl(), opening).unwrap_or_else(|e| panic!("{at}: {e}"));
+                assert_eq!(from_pilout_core(&core, g, a, &gl(), opening).as_ref(), Ok(&cs), "{at}");
                 assert_topological(&cs);
                 let env = small_env(&mut rng);
                 let (dg, dm, ev) =
@@ -214,6 +219,11 @@ fn every_real_air() {
                     assert_eq!(dm[i], dim(&cs, &flat).unwrap(), "{at} expr {i}");
                     assert_eq!(Ok(ev[i].clone()), eval_expr(&cs, &flat, &env), "{at} expr {i}");
                     checked += 1;
+                }
+                if gkr {
+                    pil_info::pipeline::run_multilinear(&p, g, a, &pil_info::PilInfoCfg::multilinear())
+                        .unwrap_or_else(|e| panic!("{at}: {e}"));
+                    continue;
                 }
                 let Some(run) = run_any(&p, g, a) else { continue };
                 let d = build_dag(&run.cs, &run.im).unwrap_or_else(|e| panic!("{at}: {e:?}"));

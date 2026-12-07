@@ -84,6 +84,8 @@ pub enum Prime {
 ///   rows, fixed columns and PIL enforce; a mismatch fails the setup.
 /// - `StarkTail`: pil_info (or `ctx.reuse`'s), starkinfo/verifierinfo/expressionsinfo, `.bin`, the
 ///   plonk `.const`. `starkinfo_only` (recursive1): just the starkinfo the const tree reads and removes.
+/// - `MultilinearTail`: a multilinear air's starkinfo (marked `multilinear`, no quotient), expressionsinfo and
+///   `.bin`, and the system its `.mlinfo.bin` is lowered from.
 /// - `ConstTree`: `.const` → const tree → verkey; a missing `.const` fails when `required`.
 /// - `WriteVerifierRs`: the native Rust verifier: the key's parameters and its constraint DAG, which the verifier
 ///   crate checks and evaluates.
@@ -97,6 +99,7 @@ pub enum Step {
     CompilePil,
     CheckPlonk,
     StarkTail { reuse: bool, starkinfo_only: bool },
+    MultilinearTail,
     ConstTree { required: bool },
     WriteVerifierRs,
     WitnessWait,
@@ -117,6 +120,7 @@ impl Step {
             Step::WriteFixed { source: ConstSource::UserFixed } => plonk::write_user_fixed_const(ctx),
             Step::CompilePil => plonk::compile_pil_step(ctx),
             Step::StarkTail { reuse, starkinfo_only } => stark::stark_tail(ctx, *reuse, *starkinfo_only),
+            Step::MultilinearTail => stark::multilinear_tail(ctx),
             Step::ConstTree { required } => stark::const_tree(ctx, *required),
             Step::WriteVerifierRs => stark::write_verifier_rs(ctx),
             Step::WitnessWait => ctx.witness.as_ref().map_or(Ok(()), |w| w.await_all()),

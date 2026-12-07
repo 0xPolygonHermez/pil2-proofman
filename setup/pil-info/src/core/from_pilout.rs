@@ -555,7 +555,7 @@ fn lower(
     check_limits(core, a)?;
     let unknown = || PiloutError::UnknownAir { airgroup, air };
     let (g32, a32) = (u32::try_from(airgroup).map_err(|_| unknown())?, u32::try_from(air).map_err(|_| unknown())?);
-    if a.constraints.is_empty() {
+    if a.constraints.is_empty() && opening != Opening::Multilinear {
         return Err(PiloutError::NoConstraints { airgroup, air });
     }
     let proof_values = proof_values(core)?;

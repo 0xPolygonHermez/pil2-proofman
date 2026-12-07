@@ -113,6 +113,33 @@ pub(super) fn stark_tail(ctx: &mut PipelineCtx, reuse: bool, starkinfo_only: boo
     Ok(())
 }
 
+/// A multilinear air's tail: `multilinear_setup`'s starkinfo (the runtime's descriptor), expressionsinfo and
+/// `.bin`; no verifierinfo, which only a univariate proof has.
+pub(super) fn multilinear_tail(ctx: &mut PipelineCtx) -> Result<()> {
+    fs::create_dir_all(&ctx.files_dir)?;
+    let pilout = ctx.pilout()?;
+    let (ag, ai) = ctx.air;
+    let stark_struct = ctx.stark_struct.clone().context("the multilinear tail needs a stark struct")?;
+    let r = crate::pil::stark_setup::multilinear_setup(&pilout, ag, ai, &stark_struct, &ctx.prepare, &ctx.key)?;
+    tracing::info!("{} proven by the multilinear prover", ctx.label);
+    let si_json = to_json_string(&r.starkinfo)?;
+    fs::write(ctx.file("starkinfo.json"), &si_json)?;
+    let si: Value = serde_json::from_str(&si_json)?;
+    let ei_code = &r.pil_code.expressions_info;
+    fs::write(ctx.file("expressionsinfo.json"), to_json_string(ei_code)?)?;
+    write_bin(ctx, &StarkInfo::from_json(&si)?, &ExpressionsInfo::try_from(ei_code)?)?;
+    for stale in ["verifierinfo.json", "verifier.bin"] {
+        let p = ctx.file(stale);
+        if p.exists() {
+            fs::remove_file(p)?;
+        }
+    }
+    ctx.pil_info = Some((si, Value::Null, serde_json::to_value(ei_code)?));
+    ctx.stats = Some((r.summary, r.im_pols_info));
+    ctx.system = Some(super::AirSystem { cs: r.cs, im: r.im, layout: r.layout });
+    Ok(())
+}
+
 pub(super) fn const_tree(ctx: &mut PipelineCtx, required: bool) -> Result<()> {
     let const_path = ctx.file("const");
     if !const_path.exists() && !required {

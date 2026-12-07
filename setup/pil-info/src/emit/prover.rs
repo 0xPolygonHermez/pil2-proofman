@@ -24,6 +24,11 @@ pub struct Roles {
     pub c_exp: usize,
 }
 
+impl Roles {
+    /// `c_exp` of an arena without a quotient (the multilinear tail): no entry has this id.
+    pub const NO_QUOTIENT: usize = usize::MAX;
+}
+
 /// Today's arena and roles, with the formatted hints and constraints the generator reads; built once.
 pub struct ProverExprs {
     pub arena: Vec<Expression>,
@@ -44,6 +49,13 @@ pub struct EmitParams {
 pub fn to_arena(cs: &ConstraintSystem, im: &ImChoice, lay: &Layout) -> Result<ProverExprs> {
     let (arena, hints, constraints) = formatted(cs, lay)?;
     fold_quotient(cs, im, lay, arena, hints, constraints)
+}
+
+/// `to_arena` without the quotient fold: the expressions, hints and constraints the multilinear prover's
+/// runtime evaluates (hints, constraint checks), and no Q.
+pub fn to_arena_multilinear(cs: &ConstraintSystem, lay: &Layout) -> Result<ProverExprs> {
+    let (arena, hints, constraints) = formatted(cs, lay)?;
+    Ok(ProverExprs { arena, roles: Roles { c_exp: Roles::NO_QUOTIENT }, hints, constraints })
 }
 
 /// The generator's output and what it read.

@@ -79,6 +79,53 @@ pub fn stark_setup(
     })
 }
 
+/// The setup of a multilinear air (`Opening::Multilinear`): no im columns, no quotient, no DEEP challenges,
+/// and an air may have no constraint (a bus-only air in GKR mode).
+///
+/// Its starkinfo is the runtime's descriptor (trace layout, hints, constraint checks) and says `multilinear`;
+/// its stark struct is a basic air's, solved as usual, only to size the runtime's buffers.
+pub fn multilinear_setup(
+    pilout: &pb::PilOut,
+    airgroup_id: usize,
+    air_id: usize,
+    stark_struct: &StarkStruct,
+    options: &PrepareOptions,
+    key: &KeyIdentity,
+) -> Result<PilInfoResult> {
+    let at = || format!("the multilinear setup of air {air_id} of airgroup {airgroup_id}");
+    let CorePass { cs, im, chk, lay, exprs, ops } =
+        pipeline::run_multilinear(pilout, airgroup_id, air_id, &PilInfoCfg::multilinear()).with_context(at)?;
+    validate_stark_struct(stark_struct, cs.n_rows_bits, airgroup_id, air_id)?;
+    let p = StarkParams {
+        n_bits: stark_struct.n_bits as u32,
+        n_bits_ext: stark_struct.n_bits_ext as u32,
+        // no arena entry has this id: nothing evaluates a quotient
+        c_exp_id: u32::MAX,
+        circuit_type: key.circuit_type,
+        multiproof: key.multiproof,
+    };
+    let emitted = emit_prover(&cs, &im, &lay, &ops, exprs, &EmitParams { air_id, airgroup_id }).with_context(at)?;
+    let view = stark_info(&cs, &im, &chk, &lay, &ops, &p);
+    let ldt = solve_low_degree_test(stark_struct, view.fri_batch_size.max(1) as u64).with_context(at)?;
+    let name = key.name.as_deref().unwrap_or(&cs.name);
+    let mut starkinfo =
+        build_starkinfo_output(&view, stark_struct, &ldt, key.ids.unwrap_or((airgroup_id, air_id)), name)?;
+    starkinfo.multilinear = true;
+
+    let stages: Vec<usize> = emitted.constraints.iter().map(|c| c.stage.unwrap_or(0)).collect();
+    let (summary, prover_memory) = report(&view, &cs.name, &stages, emitted.arena.len(), stark_struct, options);
+    Ok(PilInfoResult {
+        starkinfo,
+        pil_code: emitted.code,
+        summary,
+        prover_memory,
+        im_pols_info: emitted.im_pols_info,
+        im,
+        cs,
+        layout: lay,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::OnceLock;

@@ -116,6 +116,13 @@ pub fn steps_for_basic(cfg: &BasicCfg) -> Vec<Step> {
     ]
 }
 
+/// A basic air the multilinear prover proves (its bus is LogUp-GKR): its fixed columns, the multilinear tail and
+/// the const tree; the `.mlinfo.bin` step is the caller's (it needs the hash family).
+pub fn steps_for_multilinear_basic(cfg: &BasicCfg) -> Vec<Step> {
+    let source = if cfg.user_fixed { ConstSource::UserFixed } else { ConstSource::Pilout };
+    vec![Step::WriteFixed { source }, Step::MultilinearTail, Step::ConstTree { required: false }]
+}
+
 pub fn steps_for_test(cfg: &TestCfg) -> Vec<Step> {
     let max_deg = Some(hf::max_constraint_degree_for_blowup(cfg.blowup));
     let opts = plonk_opts("Compressor".into(), cfg.family, max_deg, cfg.blake3_lanes, cfg.min_n_bits);
@@ -358,6 +365,7 @@ mod tests {
             Step::CompilePil => "compile_pil".into(),
             Step::CheckPlonk => "check_plonk".into(),
             Step::StarkTail { reuse, starkinfo_only } => format!("tail:{}{}", bit(*reuse), bit(*starkinfo_only)),
+            Step::MultilinearTail => "ml_tail".into(),
             Step::ConstTree { required } => format!("const_tree:{}", bit(*required)),
             Step::WriteVerifierRs => "verifier_rs".into(),
             Step::WitnessWait => "witness_wait".into(),
@@ -395,6 +403,11 @@ mod tests {
         let mut cases = vec![
             ("basic user", steps_for_basic(&BasicCfg { user_fixed: true }), "fixed:user tail:00 const_tree:0".into()),
             ("basic", steps_for_basic(&BasicCfg { user_fixed: false }), "fixed:pilout tail:00 const_tree:0".into()),
+            (
+                "multilinear basic",
+                steps_for_multilinear_basic(&BasicCfg { user_fixed: false }),
+                "fixed:pilout ml_tail const_tree:0".into(),
+            ),
             (
                 "test",
                 steps_for_test(&test),

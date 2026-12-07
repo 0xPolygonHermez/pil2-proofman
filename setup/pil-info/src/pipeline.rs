@@ -8,7 +8,7 @@ use crate::core::im::{check_im, im_order, Checked, ImChoice};
 use crate::core::ir::ConstraintSystem;
 use crate::core::layout::{layout, quotient_dim, Layout, LayoutParams};
 use crate::core::openings::{openings, Openings};
-use crate::emit::prover::{to_arena, ProverExprs};
+use crate::emit::prover::{to_arena, to_arena_multilinear, ProverExprs};
 use crate::error::{PilInfoError, Result};
 use crate::search::im::search_im;
 
@@ -58,6 +58,29 @@ pub fn run(
     };
     let lay = layout(&cs, &im, &params).map_err(|e| failed("layout", &e))?;
     let exprs = to_arena(&cs, &im, &lay)?;
+    let ops = openings(&cs, &im, &lay).map_err(|e| failed("openings", &e))?;
+    Ok(CorePass { cs, im, chk, lay, exprs, ops })
+}
+
+/// One air for the multilinear prover (`PilInfoCfg::multilinear`): the system (an air may have no constraint),
+/// no im columns, a layout without Q pieces (its challenges as the STARK's), the arena without the quotient fold, and the openings (the
+/// hint operands' offsets).
+pub fn run_multilinear(pilout: &pb::PilOut, airgroup_id: usize, air_id: usize, cfg: &PilInfoCfg) -> Result<CorePass> {
+    if cfg.opening != Opening::Multilinear {
+        return Err(PilInfoError::InvalidPilout("run_multilinear needs Opening::Multilinear".into()));
+    }
+    let cs = from_pilout(pilout, airgroup_id, air_id, &cfg.field, cfg.opening).map_err(|e| match e {
+        PiloutError::UnknownAir { .. } => PilInfoError::NoSuchAir { airgroup_id, air_id },
+        e => PilInfoError::InvalidPilout(e.to_string()),
+    })?;
+    let im = ImChoice { exprs: Vec::new() };
+    let max_deg = cfg.degree_policy.max_constraint_degree().min(u32::MAX as usize) as u32;
+    // the root degrees; there is no quotient to size
+    let chk = Checked { q_deg: 0, ..check_im(&cs, &im, max_deg, false).map_err(|e| failed("im check", &e))? };
+    // the DEEP challenges stay declared (unused): the runtime's starkinfo loader builds its tables from them
+    let params = LayoutParams { im_pols_stages: false, deep_challenges: true, q_deg: 0, air_name: cs.name.clone() };
+    let lay = layout(&cs, &im, &params).map_err(|e| failed("layout", &e))?;
+    let exprs = to_arena_multilinear(&cs, &lay)?;
     let ops = openings(&cs, &im, &lay).map_err(|e| failed("openings", &e))?;
     Ok(CorePass { cs, im, chk, lay, exprs, ops })
 }

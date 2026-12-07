@@ -79,7 +79,8 @@ impl From<Unresolved> for LayoutError {
 /// Pilout order of witness/fixed/custom columns and challenges; `std_vc` after its stage's pilout challenges;
 /// im columns appended in `ImChoice` order; then the Q pieces; `std_xi`, then `std_vf1`, `std_vf2` last.
 pub fn layout(cs: &ConstraintSystem, im: &ImChoice, params: &LayoutParams) -> Result<Layout, LayoutError> {
-    let q_dim = quotient_dim(cs, im)?;
+    // no Q pieces (the multilinear tail) need no quotient dimension: an air there may have no constraint
+    let q_dim = if params.q_deg == 0 { cs.field.ext_dim() as u32 } else { quotient_dim(cs, im)? };
     let cm_pols_map = cm_pols(cs, im, params, q_dim)?;
     let const_pols_map = by_id(&cs.fixed, "fixed", |c| PolMap { stage: 0, dim: 1, stage_id: c.id, ..col(c, None) })?;
     let mut custom_pols_map = Vec::with_capacity(cs.custom.len());

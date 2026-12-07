@@ -127,6 +127,9 @@ pub enum Opening {
     /// (pilfflonk/docs/protocol.md#constraint-polynomial), so there is neither a DEEP polynomial nor
     /// a quotient in the `evMap`.
     Shplonk,
+    /// The multilinear prover's: zerocheck, LogUp-GKR and a WHIR opening, all outside these passes. No
+    /// quotient, no DEEP challenges, and an air may have no constraints (a bus-only air in GKR mode).
+    Multilinear,
 }
 
 /// The configuration of the passes for one backend.
@@ -145,6 +148,16 @@ impl PilInfoCfg {
             field: FieldCfg::goldilocks(),
             degree_policy: DegreePolicy::FromBlowup { blowup_bits },
             opening: Opening::Deep,
+        }
+    }
+
+    /// The multilinear prover's: no im columns are searched (the zerocheck takes any degree), so the policy
+    /// only bounds `check_im`.
+    pub fn multilinear() -> Self {
+        Self {
+            field: FieldCfg::goldilocks(),
+            degree_policy: DegreePolicy::Search { max: usize::MAX },
+            opening: Opening::Multilinear,
         }
     }
 
