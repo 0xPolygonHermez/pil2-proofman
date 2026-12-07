@@ -334,8 +334,6 @@ pub fn write_ml_artifacts(ctx: &mut PipelineCtx, hash: MlHashFamily) -> Result<(
     ctx.const_root = Some(root);
     Ok(())
 }
-/// Rate of every multilinear opening: `2^-1`.
-pub const ML_LOG_BLOWUP: usize = 1;
 /// Variables every WHIR block folds (k₁ also sets the stage trees' fibre packing).
 pub const ML_FOLD_BITS: usize = 4;
 /// Folding stops once at most this many variables remain (final polynomial ≤ 2^6).
@@ -385,6 +383,9 @@ pub(crate) fn ml_params(stark_struct: &StarkStruct, ir: &AirIr, hash: MlHashFami
     const N_OOD_SAMPLES: usize = 1;
     let n_bits = ir.n_bits as usize;
     let total_cols = ir.total_cols();
+    // The AIR's configured blowup, as its univariate setup would use it.
+    let log_blowup = stark_struct.n_bits_ext - stark_struct.n_bits;
+    ensure!(log_blowup >= 1, "{}: the multilinear PCS needs a blowup of at least 2", ir.name);
 
     let fold_bits = ml_fold_schedule(n_bits);
     let log_final_poly_len = n_bits - fold_bits.iter().sum::<usize>();
@@ -397,7 +398,7 @@ pub(crate) fn ml_params(stark_struct: &StarkStruct, ir: &AirIr, hash: MlHashFami
     let whir = security::pcs::Whir::new(security::pcs::WhirConfig {
         field_size: security::goldilocks_safe_extension_field_size(),
         trace_length: 1u32 << n_bits,
-        rate: 1.0 / (1u64 << ML_LOG_BLOWUP) as f64,
+        rate: 1.0 / (1u64 << log_blowup) as f64,
         log_folding_factors: fold_bits.iter().map(|&b| b as u32).collect(),
         batch_size: total_cols.max(1) as u64, // columns batched by δ into Φ
         batching: security::pcs::Batching::Powers,
@@ -425,7 +426,7 @@ pub(crate) fn ml_params(stark_struct: &StarkStruct, ir: &AirIr, hash: MlHashFami
 
     let query_schedule: Vec<usize> = solved.num_queries.iter().map(|&t| t as usize).collect();
     let params = MlParams {
-        log_blowup: ML_LOG_BLOWUP,
+        log_blowup,
         n_queries: query_schedule[0],
         whir_query_schedule: query_schedule,
         whir_fold_schedule: fold_bits,
@@ -449,7 +450,11 @@ pub(crate) fn ml_params(stark_struct: &StarkStruct, ir: &AirIr, hash: MlHashFami
 }
 
 /// Commit the fixed columns to `out_path`; returns the root, `[0; 4]` without fixed columns.
-fn write_mlconst(air_ir: &proofman_multilinear::AirIr, const_path: &Path, out_path: &Path) -> Result<([u64; 4], String)> {
+fn write_mlconst(
+    air_ir: &proofman_multilinear::AirIr,
+    const_path: &Path,
+    out_path: &Path,
+) -> Result<([u64; 4], String)> {
     use proofman_fields::Goldilocks;
 
     let n_const_cols = air_ir.n_const_cols as usize;
@@ -601,7 +606,7 @@ mod tests {
                 let ss = generate_stark_struct(&settings, n_bits as usize, family);
                 let ir = AirIr { n_bits, ..ir.clone() };
                 let p = ml_params(&ss, &ir, hash).unwrap();
-                assert_eq!(p.log_blowup, 1, "rate 1/2 regardless of the AIR's univariate blowup");
+                assert_eq!(p.log_blowup, ss.n_bits_ext - ss.n_bits, "the AIR's configured blowup");
                 assert_eq!(p.whir_query_schedule.len(), p.whir_fold_schedule.len());
                 assert_eq!(p.whir_fold_schedule.iter().sum::<usize>() + p.log_final_poly_len, n_bits as usize);
                 assert!(p.log_final_poly_len <= ML_FINAL_VARS);

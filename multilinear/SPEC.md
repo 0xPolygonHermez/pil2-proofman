@@ -17,7 +17,7 @@ the environment at prove time.
 
 | Parameter | Rule | Where |
 |---|---|---|
-| `log_blowup` | `1` (rate 1/2) for every multilinear AIR | `ML_LOG_BLOWUP` |
+| `log_blowup` | the AIR's configured blowup (`nBitsExt − nBits` of its stark struct, at least 1) | stark struct |
 | `whir_fold_schedule` | `k₁ = 4`, then 4 per block until ≤ 6 variables remain; the last block takes the remainder (`n = 22` → `[4,4,4,4]`, `n = 21` → `[4,4,4,3]`) | `ml_fold_schedule` |
 | `log_final_poly_len` | `n − Σ kᵢ` (≤ 6) | |
 | `whir_query_schedule` | from the WHIR solver (JBR regime, 128 bits, batch = all committed columns) | `security::pcs::Whir` |
