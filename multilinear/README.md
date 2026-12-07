@@ -87,18 +87,18 @@ next to the AIR:
 
 ```
 proofman-setup setup -a main.pilout -b build --hash blake3 …
-proofman-cli prove-multilinear -w libwitness.so -k build/provingKey -y
+proofman-cli prove -w libwitness.so -k build/provingKey -y
 ```
 
-`prove-multilinear` rides the verify-constraints flow:
+`prove` mixes multilinear and univariate airs in one proof. A multilinear
+instance:
 
-1. It computes every instance's witness.
-2. It proves each multilinear instance and verifies it.
-3. It checks the global constraints.
+1. contributes `[rootC | root1 | circuitType | stage-1 air values]` to the global
+   challenge, with `root1` its multilinear stage-1 commitment;
+2. is proven on the CPU under that global challenge;
+3. with `-y`, is verified, and its airgroup values join the global constraints.
 
-Each instance seeds its transcript with the global challenge, as a univariate
-one does, but the global challenge is still derived from a fixed dummy: this
-measures time and correctness, not yet a sound aggregation (`SPEC.md` §8).
+There is no aggregation (`-a`) or GPU support for multilinear airs yet.
 
 `examples/zcgen.rs` is a prototype that generates the CUDA code of the zerocheck
 from an `mlinfo`. It is a starting point for the GPU port.

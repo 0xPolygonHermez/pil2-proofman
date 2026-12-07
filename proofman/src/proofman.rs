@@ -689,6 +689,8 @@ pub struct ProofMan<F: PrimeField64> {
     recursive2_proofs_ongoing: Arc<RwLock<Vec<Option<Proof<F>>>>>,
     roots_contributions: Arc<InstanceRoots<F>>,
     values_contributions: Arc<Vec<Mutex<Vec<F>>>>,
+    /// Multilinear (LogUp-GKR) airs: their prover, setups and proofs.
+    ml: Arc<crate::MlProver<F>>,
     aux_trace: Arc<Vec<F>>,
     const_pols: Arc<Vec<F>>,
     const_tree: Arc<Vec<F>>,
@@ -978,6 +980,7 @@ impl<F: PrimeField64> ProofMan<F> {
         for proof_lock in self.proofs.iter() {
             *proof_lock.write().unwrap_or_else(|e| e.into_inner()) = None;
         }
+        self.ml.proofs.lock().unwrap_or_else(|e| e.into_inner()).clear();
         for proof_lock in self.compressor_proofs.iter() {
             *proof_lock.write().unwrap_or_else(|e| e.into_inner()) = None;
         }
@@ -1812,7 +1815,7 @@ where
 
         self.register_witness(&mut *witness_lib, library)?;
 
-        self._verify_proof_constraints(debug_info, None)
+        self._verify_proof_constraints(debug_info)
     }
 
     /// Each rank keeps its own publics and proof values, and nothing merges them: a witness that sets
@@ -1839,41 +1842,10 @@ where
     }
 
     pub fn verify_proof_constraints_from_lib(&self, debug_info: &DebugInfo) -> ProofmanResult<()> {
-        self._verify_proof_constraints(debug_info, None)
+        self._verify_proof_constraints(debug_info)
     }
 
-    /// Multilinear proofs over the verify-constraints witness flow (CPU): see [`crate::MlRun`].
-    pub fn generate_multilinear_proof(
-        &self,
-        witness_lib_path: PathBuf,
-        public_inputs_path: Option<PathBuf>,
-        verify_proofs: bool,
-        verbose_mode: VerboseMode,
-    ) -> ProofmanResult<Vec<crate::MlStat>> {
-        if !witness_lib_path.exists() {
-            return Err(ProofmanError::InvalidParameters(format!(
-                "Witness computation dynamic library not found at path: {witness_lib_path:?}"
-            )));
-        }
-        let library = unsafe { Library::new(&witness_lib_path)? };
-        let witness_lib: Symbol<WitnessLibInitFn<F>> = unsafe { library.get(b"init_library")? };
-        let mut witness_lib = witness_lib(verbose_mode, Some(self.get_rank_info()))?;
-        self.wcm.set_public_inputs_path(public_inputs_path);
-        self.register_witness(&mut *witness_lib, library)?;
-
-        let run = Arc::new(crate::MlRun::new(verify_proofs));
-        timer_start_info!(GENERATING_MULTILINEAR_PROOFS);
-        self._verify_proof_constraints(&DebugInfo::default(), Some(run.clone()))?;
-        timer_stop_and_log_info!(GENERATING_MULTILINEAR_PROOFS);
-        let stats = std::mem::take(&mut *run.stats.lock().unwrap());
-        Ok(stats)
-    }
-
-    fn _verify_proof_constraints(
-        &self,
-        debug_info: &DebugInfo,
-        ml: Option<Arc<crate::MlRun<F>>>,
-    ) -> ProofmanResult<()> {
+    fn _verify_proof_constraints(&self, debug_info: &DebugInfo) -> ProofmanResult<()> {
         timer_start_info!(VERIFYING_PROOF_CONSTRAINTS);
 
         let _computing = self.acquire_computing("_verify_proof_constraints");
@@ -1929,7 +1901,6 @@ where
             // process-wide `const_scratch` so its single-writer check spans every writer.
             let aux_trace_arc = self.aux_trace.clone();
             let const_scratch = self.const_scratch.clone();
-            let ml = ml.clone();
             let contribution_handle = std::thread::spawn(move || loop {
                 match contributions_rx_clone.recv_timeout(CONTRIB_CANCEL_POLL) {
                     Ok(instance_id) => {
@@ -1950,7 +1921,6 @@ where
                             airgroup_values_air_instances.clone(),
                             &const_scratch,
                             &aux_trace_arc,
-                            ml.as_deref(),
                         ) {
                             cancellation_info_clone.write_recover().cancel(Some(e));
                             break;
@@ -2035,10 +2005,6 @@ where
 
         self.check_cancel(true)?;
 
-        if let Some(run) = &ml {
-            run.pool.install(|| crate::ml_prove_jobs(&self.pctx, &self.sctx, run))?;
-        }
-
         // Every rank must reach the collective below, even one whose end failed.
         let ended = self.wcm.end(debug_info);
         if !self.mpi_ctx.all_finished_ok(ended.is_ok()) {
@@ -2120,7 +2086,6 @@ where
         airgroup_values_air_instances: Arc<Mutex<Vec<Vec<F>>>>,
         const_scratch: &SharedScratch<F>,
         aux_trace: &Arc<Vec<F>>,
-        ml: Option<&crate::MlRun<F>>,
     ) -> ProofmanResult<()> {
         let (airgroup_id, air_id) = pctx.dctx_get_instance_info(instance_id)?;
         Self::initialize_air_instance(pctx, sctx, instance_id, true, true, Some(const_scratch), Some(aux_trace))?;
@@ -2197,21 +2162,10 @@ where
             };
         }
 
-        if let Some(run) = ml {
-            // Multilinear mode captures the instance instead of checking it; the reservation is
-            // released on drop.
-            drop(reservation);
-            run.pool.install(|| crate::ml_capture_instance(pctx, setup, instance_id, run)).inspect_err(|e| {
-                // The witness phase blocks on this instance's buffer, so a later report would never come.
-                tracing::error!("multilinear capture of instance {instance_id} failed: {e}")
-            })?;
-        } else {
-            let valid =
-                verify_constraints_proof(pctx, sctx, instance_id, debug_info.n_print_constraints as u64, reservation)?;
-
-            if !valid {
-                valid_constraints.fetch_and(valid, Ordering::Relaxed);
-            }
+        let valid =
+            verify_constraints_proof(pctx, sctx, instance_id, debug_info.n_print_constraints as u64, reservation)?;
+        if !valid {
+            valid_constraints.fetch_and(valid, Ordering::Relaxed);
         }
 
         let (is_shared_buffer, witness_buffer) = pctx.free_instance(instance_id);
@@ -2331,6 +2285,7 @@ where
                 None,
                 true,
                 std::ptr::null_mut(),
+                &self.ml,
             )?;
             if self.pctx.gpu {
                 // gen_proof is async on GPU: the proof buffer is only filled once the stream drains.
@@ -3009,6 +2964,7 @@ where
             const_tree,
             roots_contributions,
             values_contributions,
+            ml: Arc::new(crate::MlProver::default()),
             thread_budget,
             last_gate: Arc::new(AtomicUsize::new(usize::MAX)),
             witness_tx,
@@ -3447,18 +3403,6 @@ where
         }
         let _end = EndOnExit(&self.wcm);
 
-        // A multilinear air's key has no quotient: the univariate prover cannot prove it.
-        if let Some((ag, air)) = self
-            .sctx
-            .get_setups_list()
-            .into_iter()
-            .find(|&(ag, air)| self.sctx.get_setup(ag, air).is_ok_and(|s| s.stark_info.multilinear))
-        {
-            return Err(ProofmanError::InvalidSetup(format!(
-                "air {air} of airgroup {ag} is multilinear (LogUp-GKR bus): prove it with prove-multilinear"
-            )));
-        }
-
         // Fail before the inner proofs, not after them: the compressed stage is the last thing a
         // full run does, so an unsupported request would otherwise burn the whole proof first.
         if options.compressed {
@@ -3562,6 +3506,7 @@ where
                 let sctx_clone = self.sctx.clone();
                 let values_contributions_clone = self.values_contributions.clone();
                 let roots_contributions_clone = self.roots_contributions.clone();
+                let ml_clone = self.ml.clone();
                 let memory_handler_clone = self.memory_handler.clone();
                 let contributions_rx_clone = self.contributions_rx.clone();
                 let cancellation_info_clone = self.cancellation_info.clone();
@@ -3608,6 +3553,7 @@ where
                                 &sctx_clone,
                                 &roots_contributions_clone,
                                 &values_contributions_clone,
+                                &ml_clone,
                                 instance_id,
                                 &mut aux_trace_local,
                                 &mut const_pols_local,
@@ -4330,6 +4276,7 @@ where
             let const_tree_clone = self.const_tree.clone();
             let proofs_clone = self.proofs.clone();
             let roots_contributions_clone = self.roots_contributions.clone();
+            let ml_clone = self.ml.clone();
             let compressor_proofs_clone = self.compressor_proofs.clone();
             let recursive1_proofs_clone = self.recursive1_proofs.clone();
             let recursive2_proofs_ongoing_clone = self.recursive2_proofs_ongoing.clone();
@@ -4485,6 +4432,7 @@ where
                                 reserved,
                                 false,
                                 roots_contributions_clone.ptr(instance_id),
+                                &ml_clone,
                             ) {
                                 Ok(sid) => {
                                     pending.commit();
@@ -5528,6 +5476,23 @@ where
 
         let mut airgroup_values_air_instances = vec![Vec::new(); self.pctx.dctx_n_process_instances()];
         for instance_id in my_instances.iter() {
+            let (airgroup_id, air_id) = self.pctx.dctx_get_instance_info(*instance_id)?;
+            let setup = self.sctx.get_setup(airgroup_id, air_id)?;
+            if setup.stark_info.multilinear {
+                let proof = self.ml.proofs.lock().unwrap().remove(instance_id).ok_or_else(|| {
+                    ProofmanError::ProofmanError(format!("no multilinear proof for instance {instance_id}"))
+                })?;
+                let airgroup_values = match crate::ml_verify_instance(&self.pctx, setup, &proof, &self.ml) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        tracing::error!("instance {instance_id} [{airgroup_id}:{air_id}]: {e}");
+                        valid_proofs = false;
+                        continue;
+                    }
+                };
+                airgroup_values_air_instances[self.pctx.dctx_get_instance_local_idx(*instance_id)?] = airgroup_values;
+                continue;
+            }
             let proof = {
                 let mut lock = self.proofs[*instance_id].write().unwrap();
                 std::mem::take(&mut *lock)
@@ -5537,8 +5502,6 @@ where
                 valid_proofs = false;
             }
 
-            let (airgroup_id, air_id) = self.pctx.dctx_get_instance_info(*instance_id)?;
-            let setup = self.sctx.get_setup(airgroup_id, air_id)?;
             let n_airgroup_values = setup.stark_info.airgroupvalues_map.as_ref().map(|map| map.len() * 3).unwrap_or(0);
 
             let airgroup_values: Vec<F> = proof
@@ -6385,12 +6348,29 @@ where
         self_contained: bool,
         // Stage-1 root from the contribution, or null.
         contribution_root: *mut c_void,
+        ml: &crate::MlProver<F>,
     ) -> ProofmanResult<usize> {
         let (airgroup_id, air_id) = pctx.dctx_get_instance_info(instance_id)?;
         timer_start_debug!(GEN_PROOF, "GEN_PROOF_{} [{}:{}]", instance_id, airgroup_id, air_id);
+        let setup = sctx.get_setup(airgroup_id, air_id)?;
+        if setup.stark_info.multilinear {
+            if self_contained || contribution_root.is_null() {
+                return Err(ProofmanError::InvalidParameters(format!(
+                    "air [{airgroup_id}:{air_id}] is multilinear: it is proven only inside a full proof"
+                )));
+            }
+            // A re-armed witness lacks its `<==` columns again; the multiplicities were counted at contribution.
+            let mut const_pols = create_buffer_fast(setup.const_pols_size);
+            Self::ml_prepare_witness(pctx, sctx, instance_id, aux_trace.as_ptr() as *mut u8, &mut const_pols, false)?;
+            // SAFETY: the contributions are in, so this instance's root has landed.
+            let root = unsafe { *(contribution_root as *const [F; 4]) }.map(|v| v.as_canonical_u64());
+            ml.pool().install(|| crate::ml_prove_instance(pctx, setup, instance_id, ml, root))?;
+            launch_callback_c(instance_id as u64, "basic");
+            timer_stop_and_log_debug!(GEN_PROOF, "GEN_PROOF_{} [{}:{}]", instance_id, airgroup_id, air_id);
+            return Ok(0);
+        }
         Self::initialize_air_instance(pctx, sctx, instance_id, false, false, None, None)?;
 
-        let setup = sctx.get_setup(airgroup_id, air_id)?;
         let p_setup: *mut c_void = (&setup.p_setup).into();
 
         let mut steps_params = pctx.get_air_instance_params(instance_id, true);
@@ -6496,6 +6476,20 @@ where
             &options.custom_commits_fixed,
             options.self_contained,
         )?);
+
+        // Multilinear airs are proven on the CPU and not aggregated yet: say so before the recursion setups load.
+        if options.gpu || options.aggregation {
+            if let Some((ag, air)) = sctx
+                .get_setups_list()
+                .into_iter()
+                .find(|&(ag, air)| sctx.get_setup(ag, air).is_ok_and(|s| s.stark_info.multilinear))
+            {
+                return Err(ProofmanError::InvalidSetup(format!(
+                    "air {air} of airgroup {ag} is multilinear (LogUp-GKR bus): it is proven on the CPU and \
+                     without aggregation for now (drop --gpu and -a)"
+                )));
+            }
+        }
 
         let setups_vadcop = Arc::new(SetupsVadcop::new(
             &pctx.global_info,
@@ -6822,6 +6816,32 @@ where
         Ok(())
     }
 
+    /// What commit_witness does before the LDE, for a multilinear instance (which commits on its own):
+    /// fill the `<==` columns and, once per proof, count its lookups.
+    fn ml_prepare_witness(
+        pctx: &ProofCtx<F>,
+        sctx: &SetupCtx<F>,
+        instance_id: usize,
+        aux_trace: *mut u8,
+        const_pols: &mut [F],
+        count_lookups: bool,
+    ) -> ProofmanResult<()> {
+        let (airgroup_id, air_id) = pctx.dctx_get_instance_info(instance_id)?;
+        let setup = sctx.get_setup(airgroup_id, air_id)?;
+        Self::initialize_air_instance(pctx, sctx, instance_id, false, false, None, None)?;
+        let mut steps_params = pctx.get_air_instance_params(instance_id, true);
+        steps_params.aux_trace = aux_trace;
+        load_const_pols(setup, const_pols);
+        steps_params.p_const_pols = const_pols.as_mut_ptr() as *mut u8;
+        let (p_setup, p_params): (*mut c_void, *mut u8) = ((&setup.p_setup).into(), (&steps_params).into());
+        calculate_witness_expressions_c(p_setup, p_params);
+        if count_lookups {
+            // SAFETY: both live for the call.
+            unsafe { mul_scatter_c(p_setup, p_params, airgroup_id as u64, air_id as u64, false) };
+        }
+        Ok(())
+    }
+
     fn set_publics_custom_commits(sctx: &SetupCtx<F>, pctx: &ProofCtx<F>) -> ProofmanResult<()> {
         tracing::debug!("Initializing publics custom_commits");
         for (airgroup_id, airs) in pctx.global_info.airs.iter().enumerate() {
@@ -7033,6 +7053,7 @@ where
         sctx: &SetupCtx<F>,
         roots_contributions: &InstanceRoots<F>,
         values_contributions: &[Mutex<Vec<F>>],
+        ml: &crate::MlProver<F>,
         instance_id: usize,
         aux_trace: &mut [F],
         const_pols: &mut [F],
@@ -7057,59 +7078,66 @@ where
 
         let air_values = &pctx.get_air_instance_air_values(airgroup_id, air_id, air_instance_id)?;
 
-        Self::initialize_air_instance(pctx, sctx, instance_id, false, false, None, None)?;
-
-        let mut steps_params = pctx.get_air_instance_params(instance_id, true);
-
-        if !pctx.gpu {
-            steps_params.aux_trace = aux_trace.as_mut_ptr() as *mut u8;
-            load_const_pols(setup, const_pols);
-            steps_params.p_const_pols = const_pols.as_mut_ptr() as *mut u8;
-        }
-
-        // Staged with the host buffer handed back, so the inherited pointer may be recycled. Null it;
-        // C reads the packed rows from the zone.
-        if staged {
-            steps_params.trace = std::ptr::null_mut();
-        }
-
-        let p_steps_params: *mut u8 = (&steps_params).into();
-
-        // The GPU commits every contribution on a streaming slot, synchronously, on a dedicated
-        // stream that stays usable while the first GPU's unified buffer is borrowed by gpu-mops.
-        if pctx.gpu {
-            let Some(ctx) = slot_commit else {
-                return Err(ProofmanError::ProofmanError("GPU contributions need streaming slots".into()));
-            };
-            Self::try_slot_commit(
-                pctx,
-                setup,
-                ctx,
-                instance_id,
-                airgroup_id,
-                air_id,
-                steps_params.trace,
-                p_steps_params,
-                roots_contributions,
-                staged,
-                staged_gpu,
-            )?;
+        if setup.stark_info.multilinear {
+            Self::ml_prepare_witness(pctx, sctx, instance_id, aux_trace.as_mut_ptr() as *mut u8, const_pols, true)?;
+            let root = ml.pool().install(|| crate::ml_stage1_root(pctx, setup, instance_id, ml))?;
+            // SAFETY: this instance's cell, written only here; read once the contributions are in.
+            unsafe { *(roots_contributions.ptr(instance_id) as *mut [F; 4]) = root.map(F::from_u64) };
         } else {
-            let custom_commits_fixed_path = match setup.stark_info.custom_commits.iter().find(|c| c.stage_widths[0] > 0)
-            {
-                Some(c) => pctx.get_custom_commits_fixed_buffer(&c.name, true)?.to_string_lossy().into_owned(),
-                None => String::new(),
-            };
-            commit_witness_c(
-                p_setup,
-                p_steps_params,
-                instance_id as u64,
-                airgroup_id as u64,
-                air_id as u64,
-                roots_contributions.ptr(instance_id) as *mut u8,
-                pctx.get_device_buffers_ptr(),
-                &custom_commits_fixed_path,
-            );
+            Self::initialize_air_instance(pctx, sctx, instance_id, false, false, None, None)?;
+
+            let mut steps_params = pctx.get_air_instance_params(instance_id, true);
+
+            if !pctx.gpu {
+                steps_params.aux_trace = aux_trace.as_mut_ptr() as *mut u8;
+                load_const_pols(setup, const_pols);
+                steps_params.p_const_pols = const_pols.as_mut_ptr() as *mut u8;
+            }
+
+            // Staged with the host buffer handed back, so the inherited pointer may be recycled. Null it;
+            // C reads the packed rows from the zone.
+            if staged {
+                steps_params.trace = std::ptr::null_mut();
+            }
+
+            let p_steps_params: *mut u8 = (&steps_params).into();
+
+            // The GPU commits every contribution on a streaming slot, synchronously, on a dedicated
+            // stream that stays usable while the first GPU's unified buffer is borrowed by gpu-mops.
+            if pctx.gpu {
+                let Some(ctx) = slot_commit else {
+                    return Err(ProofmanError::ProofmanError("GPU contributions need streaming slots".into()));
+                };
+                Self::try_slot_commit(
+                    pctx,
+                    setup,
+                    ctx,
+                    instance_id,
+                    airgroup_id,
+                    air_id,
+                    steps_params.trace,
+                    p_steps_params,
+                    roots_contributions,
+                    staged,
+                    staged_gpu,
+                )?;
+            } else {
+                let custom_commits_fixed_path =
+                    match setup.stark_info.custom_commits.iter().find(|c| c.stage_widths[0] > 0) {
+                        Some(c) => pctx.get_custom_commits_fixed_buffer(&c.name, true)?.to_string_lossy().into_owned(),
+                        None => String::new(),
+                    };
+                commit_witness_c(
+                    p_setup,
+                    p_steps_params,
+                    instance_id as u64,
+                    airgroup_id as u64,
+                    air_id as u64,
+                    roots_contributions.ptr(instance_id) as *mut u8,
+                    pctx.get_device_buffers_ptr(),
+                    &custom_commits_fixed_path,
+                );
+            }
         }
 
         let n_airvalues = setup

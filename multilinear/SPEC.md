@@ -197,11 +197,6 @@ On block 1 the verifier opens every stage leaf `p` and rebuilds Φ's fibre as
 
 ## 8. Not yet part of the format
 
-- **Feeding the global challenge.** The seed follows the univariate one, but no
-  multilinear instance contributes to the global challenge yet: the
-  `prove-multilinear` flow derives it from a fixed dummy. Contributing
-  `[rootC | root1 | circuitType | stage-1 air values]` like a univariate basic air
-  is the next step (B2.3).
 - **Format changes deferred on purpose.** Both would land behind a version bump:
   - targeted claims instead of the full `cols × kernels` matrix;
   - fusing the GKR input layer with the zerocheck (one point instead of two).

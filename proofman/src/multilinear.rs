@@ -358,171 +358,184 @@ pub fn ext_values_by_stage<F: PrimeField64>(
     Ok(out)
 }
 
-/// One proven instance: (air name, n_bits, prove ms, verify ms, proof bytes).
-pub type MlStat = (String, u32, f64, f64, usize);
-
-/// One multilinear proving run riding the verify-constraints witness flow: every instance gets its
-/// witness (stage 1, `<==` columns, stage 2) exactly as verify-constraints computes it and is
-/// captured as an [`MlJob`]; the jobs are proven once every witness is done, since publics are only
-/// final then (and witness code holds them while it waits for trace buffers). The stage challenges
-/// are that flow's fixed dummy, not derived from the stage-1 roots: fine for timing and for checking
-/// that proofs verify, not a sound aggregation.
-pub struct MlRun<F> {
+/// The multilinear side of `prove` (CPU): the per-AIR setup cache, a rayon pool of its own (the
+/// global one runs witness tasks that block on trace buffers) and the proofs, by instance id.
+#[derive(Default)]
+pub struct MlProver<F> {
     pub cache: MlSetupCache<F>,
-    pub verify_proofs: bool,
-    /// The prover's own rayon pool: the global one runs the witness tasks, which block on trace
-    /// buffers.
-    pub pool: rayon::ThreadPool,
-    pub jobs: Mutex<Vec<MlJob>>,
-    /// (air name, n_bits, prove ms, verify ms, proof bytes) per proven instance.
-    pub stats: Mutex<Vec<MlStat>>,
+    pool: std::sync::OnceLock<rayon::ThreadPool>,
+    pub proofs: Mutex<HashMap<usize, proofman_multilinear::MlProof>>,
 }
 
-/// One instance's prover inputs, owned, captured before its trace buffer is recycled.
-pub struct MlJob {
-    pub airgroup_id: usize,
-    pub air_id: usize,
-    pub air_instance_id: usize,
-    pub ir: Arc<AirIr>,
-    pub witness: Vec<Vec<Vec<Goldilocks>>>,
-    pub air_values: Vec<proofman_multilinear::Ext>,
-    pub airgroup_values: Vec<proofman_multilinear::Ext>,
-}
-
-impl<F> MlRun<F> {
-    pub fn new(verify_proofs: bool) -> Self {
-        let pool = rayon::ThreadPoolBuilder::new().thread_name(|i| format!("ml-prover-{i}")).build().unwrap();
-        Self {
-            cache: MlSetupCache::default(),
-            verify_proofs,
-            pool,
-            jobs: Mutex::new(Vec::new()),
-            stats: Mutex::new(Vec::new()),
-        }
+impl<F> MlProver<F> {
+    pub fn pool(&self) -> &rayon::ThreadPool {
+        self.pool
+            .get_or_init(|| rayon::ThreadPoolBuilder::new().thread_name(|i| format!("ml-prover-{i}")).build().unwrap())
     }
 }
 
-/// Capture one instance whose verify-constraints witness is in place. Reads only per-instance state.
-pub fn ml_capture_instance<F: PrimeField64>(
+/// An instance's stage-1 columns, checked against its `mlinfo`.
+fn ml_witness<F: PrimeField64>(
     pctx: &proofman_common::ProofCtx<F>,
-    setup: &Setup<F>,
+    ir: &AirIr,
     instance_id: usize,
-    run: &MlRun<F>,
-) -> ProofmanResult<()> {
-    let (airgroup_id, air_id) = (setup.airgroup_id, setup.air_id);
-    let ir = run.cache.ir(setup)?;
+) -> ProofmanResult<Vec<Vec<Goldilocks>>> {
     let n_rows = 1usize << ir.n_bits;
     if ir.n_stages() > 1 {
         return Err(ProofmanError::InvalidParameters(format!(
-            "{}: {} witness stages; this port proves stage-1-only (LogUp-GKR) airs",
+            "{}: {} witness stages; the multilinear prover proves stage-1-only (LogUp-GKR) airs",
             ir.name,
             ir.n_stages()
         )));
     }
-    let (witness, air_values) = {
-        let air_instance = pctx.air_instances[instance_id].read().unwrap();
-        if air_instance.num_rows != n_rows || ir.cols_per_stage[0] as usize != air_instance.n_cols_trace {
-            return Err(ProofmanError::InvalidParameters(format!(
-                "{}: trace is {} rows x {} cols, mlinfo expects {n_rows} x {:?}",
-                ir.name, air_instance.num_rows, air_instance.n_cols_trace, ir.cols_per_stage
-            )));
-        }
-        let cols = trace_to_columns(&air_instance.trace, n_rows, air_instance.n_cols_trace);
-        (vec![cols], ext_values_by_stage(&air_instance.airvalues, &ir.airvalue_stages)?)
-    };
+    let air_instance = pctx.air_instances[instance_id].read().unwrap();
+    if air_instance.num_rows != n_rows || ir.cols_per_stage[0] as usize != air_instance.n_cols_trace {
+        return Err(ProofmanError::InvalidParameters(format!(
+            "{}: trace is {} rows x {} cols, mlinfo expects {n_rows} x {:?}",
+            ir.name, air_instance.num_rows, air_instance.n_cols_trace, ir.cols_per_stage
+        )));
+    }
+    Ok(trace_to_columns(&air_instance.trace, n_rows, air_instance.n_cols_trace))
+}
+
+/// An instance's air values and airgroup values (1.5 packs both alike: one slot at stage 1, three after).
+fn ml_instance_values<F: PrimeField64>(
+    pctx: &proofman_common::ProofCtx<F>,
+    setup: &Setup<F>,
+    ir: &AirIr,
+    instance_id: usize,
+) -> ProofmanResult<(Vec<proofman_multilinear::Ext>, Vec<proofman_multilinear::Ext>)> {
+    let air_values =
+        ext_values_by_stage(&pctx.air_instances[instance_id].read().unwrap().airvalues, &ir.airvalue_stages)?;
     let air_instance_id = pctx.dctx_find_air_instance_id(instance_id)?;
-    // 1.5 packs airgroup values like air values: one slot at stage 1, three after.
     let airgroup_values = ext_values_by_stage(
-        &pctx.get_air_instance_airgroup_values(airgroup_id, air_id, air_instance_id)?,
+        &pctx.get_air_instance_airgroup_values(setup.airgroup_id, setup.air_id, air_instance_id)?,
         &ir.airgroupvalue_stages,
     )?;
-    run.jobs.lock().unwrap().push(MlJob {
-        airgroup_id,
-        air_id,
-        air_instance_id,
-        ir,
-        witness,
-        air_values,
-        airgroup_values,
-    });
+    Ok((air_values, airgroup_values))
+}
+
+/// The stage-1 root an instance contributes to the global challenge (its `root1`).
+pub fn ml_stage1_root<F: PrimeField64>(
+    pctx: &proofman_common::ProofCtx<F>,
+    setup: &Setup<F>,
+    instance_id: usize,
+    ml: &MlProver<F>,
+) -> ProofmanResult<[u64; 4]> {
+    let ir = ml.cache.ir(setup)?;
+    let witness = ml_witness(pctx, &ir, instance_id)?;
+    let refs: Vec<&[Goldilocks]> = witness.iter().map(|c| c.as_slice()).collect();
+    Ok(Pcs::commitment_root(&Pcs::commit(&refs, &ir.params)).map(|v| v.as_canonical_u64()))
+}
+
+/// What every instance of an AIR proves against: fixed and custom columns with their commitments,
+/// the publics, the proof values, the seed and the verkey.
+struct MlAirInputs {
+    consts: Arc<Vec<Vec<Goldilocks>>>,
+    const_matrix: Option<Arc<PcsCommitment>>,
+    custom: Arc<CustomData>,
+    publics: Vec<Goldilocks>,
+    proof_values: Vec<proofman_multilinear::Ext>,
+    seed: proofman_multilinear::MlSeed,
+    verkey: [Goldilocks; 4],
+}
+
+fn ml_air_inputs<F: PrimeField64>(
+    pctx: &proofman_common::ProofCtx<F>,
+    setup: &Setup<F>,
+    ir: &AirIr,
+    cache: &MlSetupCache<F>,
+) -> ProofmanResult<MlAirInputs> {
+    let gc = pctx.get_global_challenge();
+    let global_challenge = proofman_multilinear::Ext::from_array(&std::array::from_fn::<_, 3, _>(|i| {
+        Goldilocks::new(gc[i].as_canonical_u64())
+    }));
+    drop(gc);
+    // The prover derives the stage-2 challenges itself; they must be the ones the other airs use.
+    let shared = ml_challenges(&pctx.get_challenges(), &ir.challenge_stages);
+    let derived = proofman_multilinear::stage2_challenges(ir, global_challenge);
+    if ir.challenge_stages.iter().zip(shared.iter().zip(&derived)).any(|(&st, (a, b))| st == 2 && a != b) {
+        return Err(ProofmanError::InvalidProof(format!(
+            "{}: stage-2 challenges differ from the shared ones",
+            ir.name
+        )));
+    }
+    let consts = cache.const_data(setup, ir)?.columns.clone();
+    let const_matrix = if ir.n_const_cols == 0 { None } else { Some(cache.const_matrix(setup, ir)?) };
+    let custom_paths: Vec<PathBuf> = ir
+        .custom_commits
+        .iter()
+        .map(|cc| pctx.get_custom_commits_fixed_buffer(&cc.name, true))
+        .collect::<ProofmanResult<_>>()?;
+    let custom = cache.custom_data((setup.airgroup_id, setup.air_id), ir, &custom_paths)?;
+    let vk = setup.get_vk();
+    Ok(MlAirInputs {
+        consts,
+        const_matrix,
+        custom,
+        publics: to_goldilocks(&pctx.get_publics()),
+        proof_values: ext_values_by_stage(&pctx.get_proof_values(), &ir.proofvalue_stages)?,
+        seed: proofman_multilinear::MlSeed::Global(global_challenge),
+        verkey: std::array::from_fn(|i| Goldilocks::new(vk[i])),
+    })
+}
+
+/// Prove one instance under the global challenge and keep the proof. Its stage-1 root must be the
+/// one it contributed: the witness is computed again for the proof.
+pub fn ml_prove_instance<F: PrimeField64>(
+    pctx: &proofman_common::ProofCtx<F>,
+    setup: &Setup<F>,
+    instance_id: usize,
+    ml: &MlProver<F>,
+    contributed_root: [u64; 4],
+) -> ProofmanResult<()> {
+    let ir = ml.cache.ir(setup)?;
+    let inputs = ml_air_inputs(pctx, setup, &ir, &ml.cache)?;
+    let witness = ml_witness(pctx, &ir, instance_id)?;
+    let (air_values, airgroup_values) = ml_instance_values(pctx, setup, &ir, instance_id)?;
+    let proof = proofman_multilinear::prove_air(
+        &ir,
+        &[witness],
+        &inputs.consts,
+        inputs.const_matrix.as_deref(),
+        &inputs.custom.columns,
+        Some(&inputs.custom.commitments),
+        &inputs.publics,
+        inputs.seed,
+        &air_values,
+        &airgroup_values,
+        &inputs.proof_values,
+    )
+    .map_err(|e| ProofmanError::InvalidProof(format!("{}: multilinear prover failed: {e}", ir.name)))?;
+    let root1 = proof.stage_roots.first().map(|r| r.map(|v| v.as_canonical_u64()));
+    if root1 != Some(contributed_root) {
+        return Err(ProofmanError::InvalidProof(format!(
+            "{} (instance {instance_id}): the proof's stage-1 root differs from the contributed one",
+            ir.name
+        )));
+    }
+    ml.proofs.lock().unwrap().insert(instance_id, proof);
     Ok(())
 }
 
-/// Prove (and with `-y` verify) every captured instance, with the final publics and proof values.
-pub fn ml_prove_jobs<F: PrimeField64>(
+/// Verify one instance's proof under the global challenge; returns its airgroup values, three
+/// slots each, as a univariate proof lays them out.
+pub fn ml_verify_instance<F: PrimeField64>(
     pctx: &proofman_common::ProofCtx<F>,
-    sctx: &proofman_common::SetupCtx<F>,
-    run: &MlRun<F>,
-) -> ProofmanResult<()> {
-    let publics = to_goldilocks(&pctx.get_publics());
-    let all_proof_values = pctx.get_proof_values();
-    let global_challenge = {
-        let gc = pctx.get_global_challenge();
-        proofman_multilinear::Ext::from_array(&std::array::from_fn::<_, 3, _>(|i| {
-            Goldilocks::new(gc[i].as_canonical_u64())
-        }))
-    };
-    let seed = proofman_multilinear::MlSeed::Global(global_challenge);
-    let mut jobs = std::mem::take(&mut *run.jobs.lock().unwrap());
-    jobs.sort_by_key(|j| (j.airgroup_id, j.air_id, j.air_instance_id));
-    for job in jobs {
-        let setup = sctx.get_setup(job.airgroup_id, job.air_id)?;
-        let ir = &job.ir;
-        let consts = run.cache.const_data(setup, ir)?.columns.clone();
-        let const_matrix = if ir.n_const_cols == 0 { None } else { Some(run.cache.const_matrix(setup, ir)?) };
-        let custom_paths: Vec<PathBuf> = ir
-            .custom_commits
-            .iter()
-            .map(|cc| pctx.get_custom_commits_fixed_buffer(&cc.name, true))
-            .collect::<ProofmanResult<_>>()?;
-        let custom = run.cache.custom_data((job.airgroup_id, job.air_id), ir, &custom_paths)?;
-        let proof_values = ext_values_by_stage(&all_proof_values, &ir.proofvalue_stages)?;
-        // The prover derives the stage-2 challenges itself; they must be the ones the other airs use.
-        let shared = ml_challenges(&pctx.get_challenges(), &ir.challenge_stages);
-        let derived = proofman_multilinear::stage2_challenges(ir, global_challenge);
-        if ir.challenge_stages.iter().zip(shared.iter().zip(&derived)).any(|(&st, (a, b))| st == 2 && a != b) {
-            return Err(ProofmanError::InvalidProof(format!(
-                "{}: stage-2 challenges differ from the shared ones",
-                ir.name
-            )));
-        }
-
-        let vk = setup.get_vk();
-        let verkey: [Goldilocks; 4] = std::array::from_fn(|i| Goldilocks::new(vk[i]));
-        let t = std::time::Instant::now();
-        let proof = proofman_multilinear::prove_air(
-            ir,
-            &job.witness,
-            &consts,
-            const_matrix.as_deref(),
-            &custom.columns,
-            Some(&custom.commitments),
-            &publics,
-            seed,
-            &job.air_values,
-            &job.airgroup_values,
-            &proof_values,
-        )
-        .map_err(|e| ProofmanError::InvalidProof(format!("{}: multilinear prover failed: {e}", ir.name)))?;
-        let prove_ms = t.elapsed().as_secs_f64() * 1e3;
-
-        let mut verify_ms = 0.0;
-        if run.verify_proofs {
-            let t = std::time::Instant::now();
-            proofman_multilinear::verify_air(ir, &proof, &publics, Some(&verkey), seed, Some(&proof_values))
-                .map_err(|e| ProofmanError::InvalidProof(format!("{}: multilinear proof rejected: {e}", ir.name)))?;
-            verify_ms = t.elapsed().as_secs_f64() * 1e3;
-        }
-        let proof_bytes =
-            bincode::serde::encode_to_vec(&proof, bincode::config::standard()).map(|v| v.len()).unwrap_or(0);
-        tracing::info!(
-            "    ML {} #{} (2^{}): prove {prove_ms:.1} ms{}, proof {proof_bytes} B",
-            ir.name,
-            job.air_instance_id,
-            ir.n_bits,
-            if run.verify_proofs { format!(", verified in {verify_ms:.1} ms") } else { String::new() }
-        );
-        run.stats.lock().unwrap().push((ir.name.clone(), ir.n_bits, prove_ms, verify_ms, proof_bytes));
-    }
-    Ok(())
+    setup: &Setup<F>,
+    proof: &proofman_multilinear::MlProof,
+    ml: &MlProver<F>,
+) -> ProofmanResult<Vec<F>> {
+    let ir = ml.cache.ir(setup)?;
+    let inputs = ml_air_inputs(pctx, setup, &ir, &ml.cache)?;
+    proofman_multilinear::verify_air(
+        &ir,
+        proof,
+        &inputs.publics,
+        Some(&inputs.verkey),
+        inputs.seed,
+        Some(&inputs.proof_values),
+    )
+    .map_err(|e| ProofmanError::InvalidProof(format!("{}: multilinear proof rejected: {e}", ir.name)))?;
+    Ok(proof.airgroup_values.iter().flat_map(|v| v.value).map(|g| F::from_u64(g.as_canonical_u64())).collect())
 }
