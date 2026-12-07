@@ -137,6 +137,8 @@ pub struct AirIr {
     pub name: String,
     pub airgroup_id: u32,
     pub air_id: u32,
+    /// The air's `circuitType`, absorbed after the stage-2 challenges (`SPEC.md` §5).
+    pub circuit_type: u64,
     /// log2 of the number of rows.
     pub n_bits: u32,
     /// Committed witness *base* columns per stage (index 0 = stage 1);
@@ -147,9 +149,8 @@ pub struct AirIr {
     /// const columns, with their own Merkle roots carried in the proof.
     pub custom_commits: Vec<MlCustomCommit>,
     pub n_publics: u32,
-    /// Stage of each challenge, in global challenge order. Only challenges
-    /// with `stage <= n_stages` are ever derived/used — later stages belong
-    /// to the univariate protocol (quotient/evals/FRI batching).
+    /// Stage of each challenge, in global challenge order. Only stage 2 is
+    /// derived; later stages belong to the univariate protocol.
     pub challenge_stages: Vec<u8>,
     /// Stage of each air value, in global order.
     pub airvalue_stages: Vec<u8>,

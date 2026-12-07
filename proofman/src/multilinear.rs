@@ -456,6 +456,13 @@ pub fn ml_prove_jobs<F: PrimeField64>(
 ) -> ProofmanResult<()> {
     let publics = to_goldilocks(&pctx.get_publics());
     let all_proof_values = pctx.get_proof_values();
+    let global_challenge = {
+        let gc = pctx.get_global_challenge();
+        proofman_multilinear::Ext::from_array(&std::array::from_fn::<_, 3, _>(|i| {
+            Goldilocks::new(gc[i].as_canonical_u64())
+        }))
+    };
+    let seed = proofman_multilinear::MlSeed::Global(global_challenge);
     let mut jobs = std::mem::take(&mut *run.jobs.lock().unwrap());
     jobs.sort_by_key(|j| (j.airgroup_id, j.air_id, j.air_instance_id));
     for job in jobs {
@@ -470,7 +477,15 @@ pub fn ml_prove_jobs<F: PrimeField64>(
             .collect::<ProofmanResult<_>>()?;
         let custom = run.cache.custom_data((job.airgroup_id, job.air_id), ir, &custom_paths)?;
         let proof_values = ext_values_by_stage(&all_proof_values, &ir.proofvalue_stages)?;
-        let challenges = ml_challenges(&pctx.get_challenges(), &ir.challenge_stages);
+        // The prover derives the stage-2 challenges itself; they must be the ones the other airs use.
+        let shared = ml_challenges(&pctx.get_challenges(), &ir.challenge_stages);
+        let derived = proofman_multilinear::stage2_challenges(ir, global_challenge);
+        if ir.challenge_stages.iter().zip(shared.iter().zip(&derived)).any(|(&st, (a, b))| st == 2 && a != b) {
+            return Err(ProofmanError::InvalidProof(format!(
+                "{}: stage-2 challenges differ from the shared ones",
+                ir.name
+            )));
+        }
 
         let t = std::time::Instant::now();
         let proof = proofman_multilinear::prove_air(
@@ -481,7 +496,7 @@ pub fn ml_prove_jobs<F: PrimeField64>(
             &custom.columns,
             Some(&custom.commitments),
             &publics,
-            &challenges,
+            seed,
             &job.air_values,
             &job.airgroup_values,
             &proof_values,
@@ -492,7 +507,7 @@ pub fn ml_prove_jobs<F: PrimeField64>(
         let mut verify_ms = 0.0;
         if run.verify_proofs {
             let t = std::time::Instant::now();
-            proofman_multilinear::verify_air(ir, &proof, &publics, None, Some(&challenges), Some(&proof_values))
+            proofman_multilinear::verify_air(ir, &proof, &publics, None, seed, Some(&proof_values))
                 .map_err(|e| ProofmanError::InvalidProof(format!("{}: multilinear proof rejected: {e}", ir.name)))?;
             verify_ms = t.elapsed().as_secs_f64() * 1e3;
         }

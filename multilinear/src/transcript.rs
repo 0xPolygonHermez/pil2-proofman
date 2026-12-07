@@ -105,6 +105,13 @@ impl MlTranscript {
     }
 }
 
+/// A 4-cell digest of `vals`: a fresh transcript's state after absorbing them (`calculateHash`).
+pub(crate) fn digest(hash: MlHashFamily, vals: &[Goldilocks]) -> [Goldilocks; 4] {
+    let mut t = new_transcript::<Goldilocks>(hash.id());
+    t.put(vals);
+    t.get_state()[..4].try_into().expect("a transcript state has at least 4 cells")
+}
+
 /// A canonical nonce passing [`pow_ok`]; at 0 bits only nonce 0.
 fn nonce_ok(c: &Ext, nonce: u64, bits: u32, hash: MlHashFamily) -> bool {
     if bits == 0 {

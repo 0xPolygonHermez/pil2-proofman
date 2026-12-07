@@ -7,9 +7,8 @@ use crate::evaluator::{constraint_value, eval_constraint_cone, eval_instrs, oper
 use crate::hypercube::{boolean_point, Ext};
 use crate::ir::{AirIr, Boundary};
 use crate::logup_gkr::{eval_scalar_fraction, verify_bus_phase};
-use crate::prover::{powers, seed_transcript, MlProof};
+use crate::prover::{absorb_late_values, powers, start_transcript, MlProof, MlSeed};
 use crate::sumcheck::{interpolate_at, verifier_sumcheck_round};
-use crate::transcript::MlTranscript;
 use crate::zerocheck::{
     build_kernels, constraint_weights, kernel_index_of_boundary, ClaimsAtBusPoint, ClaimsAtCorner, ClaimsAtPoint,
     KernelSpec,
@@ -32,20 +31,22 @@ fn kernel_mle_eval(spec: &KernelSpec, l: usize, gamma: Ext, lambda_x: &[Ext], bu
 /// (computed at setup time); pass `None` to accept the root carried in the
 /// proof (useful in tests).
 ///
-/// `expected_challenges`: with a shared bus, the stage challenges are derived
-/// globally from every instance's stage-1 commitment (by the orchestrator, the
-/// same way the univariate prover derives its global challenge); the caller
-/// passes them here. `None` accepts the challenges carried in the proof.
+/// `seed` must be the prover's: with [`MlSeed::Global`] the caller derives the
+/// global challenge from every instance's contribution, which is what binds this
+/// proof's rootC, root1, publics and stage-1 values.
 pub fn verify_air(
     ir: &AirIr,
     proof: &MlProof,
     publics: &[Goldilocks],
     expected_const_root: Option<&[Goldilocks; 4]>,
-    expected_challenges: Option<&[Ext]>,
+    seed: MlSeed,
     expected_proof_values: Option<&[Ext]>,
 ) -> Result<(), MlError> {
     if proof.airgroup_id != ir.airgroup_id || proof.air_id != ir.air_id || proof.n_bits != ir.n_bits {
         return Err(MlError::Malformed("proof does not match the AIR".into()));
+    }
+    if ir.n_stages() != 1 {
+        return Err(MlError::Unsupported(format!("{} witness stages; only stage 1 is proven", ir.n_stages())));
     }
     if publics.len() != ir.n_publics as usize {
         return Err(MlError::Malformed(format!("expected {} public inputs", ir.n_publics)));
@@ -67,17 +68,11 @@ pub fn verify_air(
     if proof.custom_roots.len() != ir.custom_commits.len() {
         return Err(MlError::Malformed("custom commit root count mismatch".into()));
     }
-    if proof.challenges.len() != ir.challenge_stages.len()
-        || proof.air_values.len() != ir.airvalue_stages.len()
+    if proof.air_values.len() != ir.airvalue_stages.len()
         || proof.airgroup_values.len() != ir.airgroupvalue_stages.len()
         || proof.proof_values.len() != ir.proofvalue_stages.len()
     {
-        return Err(MlError::Malformed("challenge/value vector shape mismatch".into()));
-    }
-    if let Some(expected) = expected_challenges {
-        if proof.challenges != expected {
-            return Err(MlError::Malformed("proof challenges do not match the globally derived challenges".into()));
-        }
+        return Err(MlError::Malformed("value vector shape mismatch".into()));
     }
     if let Some(expected) = expected_proof_values {
         if proof.proof_values != expected {
@@ -103,35 +98,18 @@ pub fn verify_air(
         return Err(MlError::Malformed(format!("expected {expected_polys} zerocheck round polynomials")));
     }
 
-    // --- Transcript replay: statement, commitments.
-    let mut transcript = MlTranscript::new(params.hash);
-    seed_transcript(&mut transcript, ir.airgroup_id, ir.air_id, ir.n_bits, publics);
-    if has_const_commitment {
-        transcript.absorb_root(&proof.const_root);
-    }
-    for root in &proof.custom_roots {
-        transcript.absorb_root(root);
-    }
-
-    let mut stage_roots_iter = proof.stage_roots.iter();
-    for stage_idx in 0..ir.n_stages() {
-        if ir.cols_per_stage[stage_idx] > 0 {
-            let root = stage_roots_iter.next().expect("stage root count checked above");
-            transcript.absorb_root(root);
-        }
-        let stage = (stage_idx + 1) as u8;
-        crate::prover::absorb_stage_values(
-            &mut transcript,
-            ir,
-            &proof.air_values,
-            &proof.airgroup_values,
-            &proof.proof_values,
-            stage,
-        );
-        for id in crate::prover::challenge_ids_for_stage(ir, stage + 1) {
-            transcript.absorb_ext(&proof.challenges[id]);
-        }
-    }
+    // --- Transcript replay: seed, stage-2 challenges, late values.
+    let (mut transcript, challenges) = start_transcript(
+        ir,
+        seed,
+        has_const_commitment.then_some(&proof.const_root),
+        &proof.custom_roots,
+        proof.stage_roots.first(),
+        publics,
+        &proof.air_values,
+        &proof.proof_values,
+    );
+    absorb_late_values(&mut transcript, ir, &proof.air_values, &proof.airgroup_values);
 
     // --- Zerocheck ---
     let r = transcript.challenges(n);
@@ -205,7 +183,7 @@ pub fn verify_air(
         ir,
         claims: &proof.claims,
         publics: &publics_ext,
-        challenges: &proof.challenges,
+        challenges: &challenges,
         air_values: &proof.air_values,
         airgroup_values: &proof.airgroup_values,
         proof_values: &proof.proof_values,
@@ -234,7 +212,7 @@ pub fn verify_air(
             ir,
             claims: &proof.claims,
             publics: &publics_ext,
-            challenges: &proof.challenges,
+            challenges: &challenges,
             air_values: &proof.air_values,
             airgroup_values: &proof.airgroup_values,
             proof_values: &proof.proof_values,
@@ -254,7 +232,7 @@ pub fn verify_air(
             kernels: &kernels,
             claims: &proof.claims,
             publics: &publics_ext,
-            challenges: &proof.challenges,
+            challenges: &challenges,
             air_values: &proof.air_values,
             airgroup_values: &proof.airgroup_values,
             proof_values: &proof.proof_values,
@@ -275,7 +253,7 @@ pub fn verify_air(
             ir,
             bus,
             publics,
-            &proof.challenges,
+            &challenges,
             &proof.air_values,
             &proof.airgroup_values,
             &proof.proof_values,
@@ -374,8 +352,9 @@ mod tests {
         let n_bits = 5;
         let ir = fib_ir(n_bits, test_params());
         let (witness, consts, publics) = fib_trace(n_bits);
-        let proof = prove_air(&ir, &witness, &consts, None, &[], None, &publics, &[], &[], &[], &[]).expect("prove");
-        verify_air(&ir, &proof, &publics, None, None, None).expect("verify");
+        let proof = prove_air(&ir, &witness, &consts, None, &[], None, &publics, MlSeed::SelfContained, &[], &[], &[])
+            .expect("prove");
+        verify_air(&ir, &proof, &publics, None, MlSeed::SelfContained, None).expect("verify");
     }
 
     /// Full prove→verify with the univariate skip enabled (`l = 1..3`), which
@@ -389,8 +368,10 @@ mod tests {
             let ir = fib_ir(n_bits, params);
             let (witness, consts, publics) = fib_trace(n_bits);
             let proof =
-                prove_air(&ir, &witness, &consts, None, &[], None, &publics, &[], &[], &[], &[]).expect("prove");
-            verify_air(&ir, &proof, &publics, None, None, None).unwrap_or_else(|e| panic!("verify l={l}: {e}"));
+                prove_air(&ir, &witness, &consts, None, &[], None, &publics, MlSeed::SelfContained, &[], &[], &[])
+                    .expect("prove");
+            verify_air(&ir, &proof, &publics, None, MlSeed::SelfContained, None)
+                .unwrap_or_else(|e| panic!("verify l={l}: {e}"));
         }
     }
 
@@ -404,9 +385,10 @@ mod tests {
             let (mut witness, consts, publics) = fib_trace(n_bits);
             witness[0][0][7] += Goldilocks::ONE;
             let proof =
-                prove_air(&ir, &witness, &consts, None, &[], None, &publics, &[], &[], &[], &[]).expect("prove runs");
+                prove_air(&ir, &witness, &consts, None, &[], None, &publics, MlSeed::SelfContained, &[], &[], &[])
+                    .expect("prove runs");
             assert!(
-                verify_air(&ir, &proof, &publics, None, None, None).is_err(),
+                verify_air(&ir, &proof, &publics, None, MlSeed::SelfContained, None).is_err(),
                 "invalid trace must not verify (l={l})"
             );
         }
@@ -418,9 +400,12 @@ mod tests {
         let ir = fib_ir(n_bits, test_params());
         let (mut witness, consts, publics) = fib_trace(n_bits);
         witness[0][0][7] += Goldilocks::ONE;
-        let proof =
-            prove_air(&ir, &witness, &consts, None, &[], None, &publics, &[], &[], &[], &[]).expect("prove runs");
-        assert!(verify_air(&ir, &proof, &publics, None, None, None).is_err(), "invalid trace must not verify");
+        let proof = prove_air(&ir, &witness, &consts, None, &[], None, &publics, MlSeed::SelfContained, &[], &[], &[])
+            .expect("prove runs");
+        assert!(
+            verify_air(&ir, &proof, &publics, None, MlSeed::SelfContained, None).is_err(),
+            "invalid trace must not verify"
+        );
     }
 
     /// A prebuilt fixed-column commitment, saved and reloaded as a proving-key
@@ -449,14 +434,15 @@ mod tests {
 
         // A proof reusing the artifact must be byte-identical to one that builds
         // the commitment inline (same transcript, same challenges).
-        let inline =
-            prove_air(&ir, &witness, &consts, None, &[], None, &publics, &[], &[], &[], &[]).expect("prove inline");
-        let reused = prove_air(&ir, &witness, &consts, Some(&loaded), &[], None, &publics, &[], &[], &[], &[])
-            .expect("prove reused");
+        let inline = prove_air(&ir, &witness, &consts, None, &[], None, &publics, MlSeed::SelfContained, &[], &[], &[])
+            .expect("prove inline");
+        let reused =
+            prove_air(&ir, &witness, &consts, Some(&loaded), &[], None, &publics, MlSeed::SelfContained, &[], &[], &[])
+                .expect("prove reused");
         assert_eq!(reused.const_root, inline.const_root, "const roots differ");
         let enc = |p: &crate::MlProof| bincode::serde::encode_to_vec(p, bincode::config::standard()).expect("encode");
         assert_eq!(enc(&reused), enc(&inline), "reused proof differs from inline proof");
-        verify_air(&ir, &reused, &publics, None, None, None).expect("reused proof must verify");
+        verify_air(&ir, &reused, &publics, None, MlSeed::SelfContained, None).expect("reused proof must verify");
     }
 
     #[test]
@@ -464,12 +450,13 @@ mod tests {
         let n_bits = 5;
         let ir = fib_ir(n_bits, test_params());
         let (witness, consts, publics) = fib_trace(n_bits);
-        let proof = prove_air(&ir, &witness, &consts, None, &[], None, &publics, &[], &[], &[], &[]).expect("prove");
+        let proof = prove_air(&ir, &witness, &consts, None, &[], None, &publics, MlSeed::SelfContained, &[], &[], &[])
+            .expect("prove");
 
         // Different publics break both the transcript binding and the
         // first-row constraints.
         let bad = vec![Goldilocks::TWO, Goldilocks::TWO];
-        assert!(verify_air(&ir, &proof, &bad, None, None, None).is_err());
+        assert!(verify_air(&ir, &proof, &bad, None, MlSeed::SelfContained, None).is_err());
     }
 
     #[test]
@@ -480,27 +467,31 @@ mod tests {
 
         // Tamper with a claimed opening.
         let mut proof =
-            prove_air(&ir, &witness, &consts, None, &[], None, &publics, &[], &[], &[], &[]).expect("prove");
+            prove_air(&ir, &witness, &consts, None, &[], None, &publics, MlSeed::SelfContained, &[], &[], &[])
+                .expect("prove");
         proof.claims[0][0] += Ext::ONE;
-        assert!(verify_air(&ir, &proof, &publics, None, None, None).is_err());
+        assert!(verify_air(&ir, &proof, &publics, None, MlSeed::SelfContained, None).is_err());
 
         // Tamper with a zerocheck round polynomial.
         let mut proof2 =
-            prove_air(&ir, &witness, &consts, None, &[], None, &publics, &[], &[], &[], &[]).expect("prove");
+            prove_air(&ir, &witness, &consts, None, &[], None, &publics, MlSeed::SelfContained, &[], &[], &[])
+                .expect("prove");
         proof2.zerocheck_round_polys[0][0] += Ext::ONE;
-        assert!(verify_air(&ir, &proof2, &publics, None, None, None).is_err());
+        assert!(verify_air(&ir, &proof2, &publics, None, MlSeed::SelfContained, None).is_err());
 
         // Tamper with the final polynomial.
         let mut proof3 =
-            prove_air(&ir, &witness, &consts, None, &[], None, &publics, &[], &[], &[], &[]).expect("prove");
+            prove_air(&ir, &witness, &consts, None, &[], None, &publics, MlSeed::SelfContained, &[], &[], &[])
+                .expect("prove");
         proof3.opening.final_poly[0] += Ext::ONE;
-        assert!(verify_air(&ir, &proof3, &publics, None, None, None).is_err());
+        assert!(verify_air(&ir, &proof3, &publics, None, MlSeed::SelfContained, None).is_err());
 
         // Tamper with an opening-reduction round polynomial.
         let mut proof4 =
-            prove_air(&ir, &witness, &consts, None, &[], None, &publics, &[], &[], &[], &[]).expect("prove");
+            prove_air(&ir, &witness, &consts, None, &[], None, &publics, MlSeed::SelfContained, &[], &[], &[])
+                .expect("prove");
         proof4.reduction_round_polys[1][0] += Ext::ONE;
-        assert!(verify_air(&ir, &proof4, &publics, None, None, None).is_err());
+        assert!(verify_air(&ir, &proof4, &publics, None, MlSeed::SelfContained, None).is_err());
     }
 
     // --- LogUp-GKR bus tests on the hand-built lookup AIR ---
@@ -524,11 +515,11 @@ mod tests {
         let n_bits = 5;
         let ir = lookup_ir(n_bits, test_params(), false);
         let (witness, consts) = lookup_trace(n_bits);
-        let gamma = random_gamma();
+        let seed = MlSeed::Global(random_gamma());
 
         let proof =
-            prove_air(&ir, &witness, &consts, None, &[], None, &[], &[gamma], &[], &[Ext::ZERO], &[]).expect("prove");
-        verify_air(&ir, &proof, &[], None, None, None).expect("verify");
+            prove_air(&ir, &witness, &consts, None, &[], None, &[], seed, &[], &[Ext::ZERO], &[]).expect("prove");
+        verify_air(&ir, &proof, &[], None, seed, None).expect("verify");
         assert_eq!(proof.airgroup_values[0], Ext::ZERO, "balanced lookup must have zero bus result");
     }
 
@@ -547,16 +538,42 @@ mod tests {
             }
             let ir = lookup_ir(n_bits, params, false);
             let (witness, consts) = lookup_trace(n_bits);
-            let gamma = random_gamma();
-            let proof = prove_air(&ir, &witness, &consts, None, &[], None, &[], &[gamma], &[], &[Ext::ZERO], &[])
-                .expect("prove");
-            verify_air(&ir, &proof, &[], None, None, None).unwrap_or_else(|e| panic!("verify l={l}: {e}"));
+            let seed = MlSeed::Global(random_gamma());
+            let proof =
+                prove_air(&ir, &witness, &consts, None, &[], None, &[], seed, &[], &[Ext::ZERO], &[]).expect("prove");
+            verify_air(&ir, &proof, &[], None, seed, None).unwrap_or_else(|e| panic!("verify l={l}: {e}"));
             if l == 2 {
                 let mut bad = proof;
                 bad.batching_nonce += 1;
-                assert!(verify_air(&ir, &bad, &[], None, None, None).is_err(), "wrong batching nonce must fail");
+                assert!(verify_air(&ir, &bad, &[], None, seed, None).is_err(), "wrong batching nonce must fail");
             }
         }
+    }
+
+    /// The stage-2 challenges are proofman's `set_global_challenge` ones, and a proof
+    /// verifies only under the global challenge it was made with.
+    #[test]
+    fn global_seed_matches_proofman_and_binds_the_proof() {
+        let n_bits = 5;
+        let ir = lookup_ir(n_bits, test_params(), false);
+        let gc = random_gamma();
+        let mut t = proofman_fields::new_transcript::<Goldilocks>(ir.params.hash.id());
+        t.put(&gc.value);
+        let derived = crate::prover::stage2_challenges(&ir, gc);
+        for (id, _) in ir.challenge_stages.iter().enumerate().filter(|(_, &st)| st == 2) {
+            let mut c = [Goldilocks::ZERO; 3];
+            t.get_field(&mut c);
+            assert_eq!(derived[id], Ext::from_array(&c), "challenge {id}");
+        }
+
+        let (witness, consts) = lookup_trace(n_bits);
+        let seed = MlSeed::Global(gc);
+        let proof =
+            prove_air(&ir, &witness, &consts, None, &[], None, &[], seed, &[], &[Ext::ZERO], &[]).expect("prove");
+        verify_air(&ir, &proof, &[], None, seed, None).expect("verify");
+        let other = MlSeed::Global(gc + Ext::ONE);
+        assert!(verify_air(&ir, &proof, &[], None, other, None).is_err(), "another global challenge");
+        assert!(verify_air(&ir, &proof, &[], None, MlSeed::SelfContained, None).is_err(), "another seed mode");
     }
 
     /// Scalar ("direct") bus terms enter the result airgroup value and its
@@ -567,13 +584,15 @@ mod tests {
         let n_bits = 4;
         let ir = lookup_ir(n_bits, test_params(), true);
         let (witness, consts) = lookup_trace(n_bits);
-        let gamma = random_gamma();
+        let global_challenge = random_gamma();
+        let seed = MlSeed::Global(global_challenge);
+        let gamma = crate::prover::stage2_challenges(&ir, global_challenge)[0];
         let publics = vec![Goldilocks::from_u64(5), Goldilocks::from_u64(9)];
         let pv = Ext::from_base(Goldilocks::from_u64(7));
 
-        let proof = prove_air(&ir, &witness, &consts, None, &[], None, &publics, &[gamma], &[], &[Ext::ZERO], &[pv])
+        let proof = prove_air(&ir, &witness, &consts, None, &[], None, &publics, seed, &[], &[Ext::ZERO], &[pv])
             .expect("prove");
-        verify_air(&ir, &proof, &publics, None, None, Some(&[pv])).expect("verify");
+        verify_air(&ir, &proof, &publics, None, seed, Some(&[pv])).expect("verify");
 
         // result = 0 (balanced rows) + pub0/(γ + pub1 + pv).
         let expected = Ext::from_base(publics[0]) * (gamma + publics[1] + pv).inverse();
@@ -581,7 +600,7 @@ mod tests {
 
         // A different proof value must be rejected by the expected check.
         let other = Ext::from_base(Goldilocks::from_u64(8));
-        assert!(verify_air(&ir, &proof, &publics, None, None, Some(&[other])).is_err());
+        assert!(verify_air(&ir, &proof, &publics, None, seed, Some(&[other])).is_err());
     }
 
     /// A corrupted multiplicity still yields a VALID per-instance proof — the
@@ -593,11 +612,11 @@ mod tests {
         let ir = lookup_ir(n_bits, test_params(), false);
         let (mut witness, consts) = lookup_trace(n_bits);
         witness[0][2][3] += Goldilocks::ONE; // mul[3] += 1
-        let gamma = random_gamma();
+        let seed = MlSeed::Global(random_gamma());
 
         let proof =
-            prove_air(&ir, &witness, &consts, None, &[], None, &[], &[gamma], &[], &[Ext::ZERO], &[]).expect("prove");
-        verify_air(&ir, &proof, &[], None, None, None).expect("per-instance proof stays valid");
+            prove_air(&ir, &witness, &consts, None, &[], None, &[], seed, &[], &[Ext::ZERO], &[]).expect("prove");
+        verify_air(&ir, &proof, &[], None, seed, None).expect("per-instance proof stays valid");
         assert_ne!(proof.airgroup_values[0], Ext::ZERO, "imbalance must show in the bus result");
     }
 
@@ -609,12 +628,12 @@ mod tests {
         let ir = lookup_ir(n_bits, test_params(), false);
         let (mut witness, consts) = lookup_trace(n_bits);
         witness[0][2][3] += Goldilocks::ONE;
-        let gamma = random_gamma();
+        let seed = MlSeed::Global(random_gamma());
 
         let mut proof =
-            prove_air(&ir, &witness, &consts, None, &[], None, &[], &[gamma], &[], &[Ext::ZERO], &[]).expect("prove");
+            prove_air(&ir, &witness, &consts, None, &[], None, &[], seed, &[], &[Ext::ZERO], &[]).expect("prove");
         proof.airgroup_values[0] = Ext::ZERO;
-        assert!(verify_air(&ir, &proof, &[], None, None, None).is_err(), "faked balance must be rejected");
+        assert!(verify_air(&ir, &proof, &[], None, seed, None).is_err(), "faked balance must be rejected");
     }
 
     /// Tampering with bus messages must be rejected.
@@ -623,27 +642,26 @@ mod tests {
         let n_bits = 4;
         let ir = lookup_ir(n_bits, test_params(), false);
         let (witness, consts) = lookup_trace(n_bits);
-        let gamma = random_gamma();
-        let prove = || {
-            prove_air(&ir, &witness, &consts, None, &[], None, &[], &[gamma], &[], &[Ext::ZERO], &[]).expect("prove")
-        };
+        let seed = MlSeed::Global(random_gamma());
+        let prove =
+            || prove_air(&ir, &witness, &consts, None, &[], None, &[], seed, &[], &[Ext::ZERO], &[]).expect("prove");
 
         let mut p1 = prove();
         p1.bus.as_mut().unwrap().fractional.p_out += Ext::ONE;
-        assert!(verify_air(&ir, &p1, &[], None, None, None).is_err(), "tampered p_out");
+        assert!(verify_air(&ir, &p1, &[], None, seed, None).is_err(), "tampered p_out");
 
         let mut p2 = prove();
         p2.bus.as_mut().unwrap().fractional.layer_claims[2][0] += Ext::ONE;
-        assert!(verify_air(&ir, &p2, &[], None, None, None).is_err(), "tampered split value");
+        assert!(verify_air(&ir, &p2, &[], None, seed, None).is_err(), "tampered split value");
 
         let mut p3 = prove();
         p3.bus.as_mut().unwrap().reduction_round_polys[0][0] += Ext::ONE;
-        assert!(verify_air(&ir, &p3, &[], None, None, None).is_err(), "tampered reduction round");
+        assert!(verify_air(&ir, &p3, &[], None, seed, None).is_err(), "tampered reduction round");
 
         let mut p4 = prove();
         let last = p4.bus.as_mut().unwrap().fractional.layer_round_polys.last_mut().unwrap();
         last[0][0] += Ext::ONE;
-        assert!(verify_air(&ir, &p4, &[], None, None, None).is_err(), "tampered walk round");
+        assert!(verify_air(&ir, &p4, &[], None, seed, None).is_err(), "tampered walk round");
     }
 
     #[test]
@@ -651,13 +669,14 @@ mod tests {
         let n_bits = 4;
         let ir = fib_ir(n_bits, test_params());
         let (witness, consts, publics) = fib_trace(n_bits);
-        let proof = prove_air(&ir, &witness, &consts, None, &[], None, &publics, &[], &[], &[], &[]).expect("prove");
+        let proof = prove_air(&ir, &witness, &consts, None, &[], None, &publics, MlSeed::SelfContained, &[], &[], &[])
+            .expect("prove");
 
         let dir = std::env::temp_dir().join("ml_proof_test");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("fib.mlproof.bin");
         proof.save(&path).expect("save");
         let loaded = MlProof::load(&path).expect("load");
-        verify_air(&ir, &loaded, &publics, None, None, None).expect("verify loaded proof");
+        verify_air(&ir, &loaded, &publics, None, MlSeed::SelfContained, None).expect("verify loaded proof");
     }
 }

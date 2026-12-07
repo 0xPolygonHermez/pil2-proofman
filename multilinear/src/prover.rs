@@ -42,10 +42,6 @@ pub struct MlProof {
     pub reduction_round_polys: Vec<Vec<Ext>>,
     pub opening: PcsOpening,
     pub publics: Vec<Goldilocks>,
-    /// Global transcript challenges used by the constraints (full global
-    /// challenge vector; entries for stages the multilinear protocol does not
-    /// derive are zero). Re-derived and checked at proof-set level.
-    pub challenges: Vec<Ext>,
     /// Air values (per-instance prover messages), in global order.
     pub air_values: Vec<Ext>,
     /// Proof values (proof-level prover messages, shared by every instance),
@@ -53,10 +49,16 @@ pub struct MlProof {
     pub proof_values: Vec<Ext>,
     /// Airgroup values (enter cross-instance global constraints), in global order.
     pub airgroup_values: Vec<Ext>,
-    /// Global instance id assigned by the proving orchestrator; defines the
-    /// root order for the global challenge derivation (a wrong or permuted id
-    /// changes the derived challenges, so the set verifier rejects).
-    pub global_instance_id: u32,
+}
+
+/// How an instance transcript starts (`SPEC.md` §5).
+#[derive(Debug, Clone, Copy)]
+pub enum MlSeed {
+    /// Inside a proof, as the univariate `genProof`: the global challenge, which
+    /// already binds rootC, root1, the publics and the stage-1 air and proof values.
+    Global(Ext),
+    /// A proof on its own: those are absorbed instead.
+    SelfContained,
 }
 
 impl MlProof {
@@ -84,16 +86,14 @@ pub fn prove_air(
     customs: &[Vec<Vec<Goldilocks>>],
     custom_matrices: Option<&[PcsCommitment]>,
     publics: &[Goldilocks],
-    challenges: &[Ext],
+    seed: MlSeed,
     air_values: &[Ext],
     airgroup_values: &[Ext],
     proof_values: &[Ext],
 ) -> Result<MlProof, MlError> {
-    if witness.len() != ir.n_stages() {
-        return Err(MlError::Malformed(format!("expected {} witness stages", ir.n_stages())));
-    }
-    if challenges.len() != ir.challenge_stages.len() {
-        return Err(MlError::Malformed(format!("expected {} challenges", ir.challenge_stages.len())));
+    // The challenges come from the transcript, so no stage can follow them.
+    if ir.n_stages() != 1 || witness.len() != 1 {
+        return Err(MlError::Unsupported(format!("{} witness stages; only stage 1 is proven", ir.n_stages())));
     }
     if air_values.len() != ir.airvalue_stages.len() || airgroup_values.len() != ir.airgroupvalue_stages.len() {
         return Err(MlError::Malformed("air/airgroup value count mismatch".into()));
@@ -165,6 +165,70 @@ pub fn prove_air(
         );
     }
 
+    // --- Step 1: Trace Commitments ---
+    timer_start_debug!(ML_PROVE_COMMIT);
+
+    // Fixed columns are known at setup time; reuse the prebuilt commitment
+    // (loaded from the proving key) when supplied, otherwise build it here.
+    let owned_const_matrix;
+    let const_matrix: Option<&PcsCommitment> = if ir.n_const_cols == 0 {
+        None
+    } else {
+        Some(match const_matrix {
+            Some(m) => m,
+            None => {
+                let const_refs: Vec<&[Goldilocks]> = consts.iter().map(|c| c.as_slice()).collect();
+                owned_const_matrix = Pcs::commit(&const_refs, params);
+                &owned_const_matrix
+            }
+        })
+    };
+
+    // Custom (fixed) columns are setup-time constants; reuse precomputed
+    // commitments when supplied (once per AIR), otherwise build them here.
+    // Either way the roots are absorbed in `ir.custom_commits` order, so the
+    // transcript is identical.
+    let owned_custom_matrices: Vec<PcsCommitment>;
+    let custom_matrices: &[PcsCommitment] = match custom_matrices {
+        Some(ms) => {
+            if ms.len() != ir.custom_commits.len() {
+                return Err(MlError::Malformed("custom commitment count mismatch".into()));
+            }
+            ms
+        }
+        None => {
+            owned_custom_matrices = customs
+                .iter()
+                .map(|cols| {
+                    let refs: Vec<&[Goldilocks]> = cols.iter().map(|c| c.as_slice()).collect();
+                    Pcs::commit(&refs, params)
+                })
+                .collect();
+            &owned_custom_matrices
+        }
+    };
+
+    // Stage 1 (the only stage).
+    let stage_matrices: Vec<PcsCommitment> = witness
+        .iter()
+        .filter(|cols| !cols.is_empty())
+        .map(|cols| Pcs::commit(&cols.iter().map(|c| c.as_slice()).collect::<Vec<_>>(), params))
+        .collect();
+    timer_stop_and_log_debug!(ML_PROVE_COMMIT);
+
+    let custom_roots: Vec<[Goldilocks; 4]> = custom_matrices.iter().map(Pcs::commitment_root).collect();
+    let (mut transcript, challenges) = start_transcript(
+        ir,
+        seed,
+        const_matrix.map(Pcs::commitment_root).as_ref(),
+        &custom_roots,
+        stage_matrices.first().map(Pcs::commitment_root).as_ref(),
+        publics,
+        air_values,
+        proof_values,
+    );
+    let challenges = &challenges[..];
+
     // --- LogUp-GKR bus: build the fraction tree (transcript-free) and fix the
     // result airgroup value before anything absorbs or evaluates it.
     timer_start_debug!(ML_PROVE_BUS_BUILD);
@@ -193,77 +257,7 @@ pub fn prove_air(
     let airgroup_values = &airgroup_values[..];
     timer_stop_and_log_debug!(ML_PROVE_BUS_BUILD);
 
-    // Start the transcript with the statement: AIR identity and public inputs.
-    let mut transcript = MlTranscript::new(params.hash);
-    seed_transcript(&mut transcript, airgroup_id, air_id, n_bits, publics);
-
-    // --- Step 1: Trace Commitments ---
-    timer_start_debug!(ML_PROVE_COMMIT);
-
-    // Fixed columns are known at setup time; reuse the prebuilt commitment
-    // (loaded from the proving key) when supplied, otherwise build it here.
-    let owned_const_matrix;
-    let const_matrix: Option<&PcsCommitment> = if ir.n_const_cols == 0 {
-        None
-    } else {
-        Some(match const_matrix {
-            Some(m) => m,
-            None => {
-                let const_refs: Vec<&[Goldilocks]> = consts.iter().map(|c| c.as_slice()).collect();
-                owned_const_matrix = Pcs::commit(&const_refs, params);
-                &owned_const_matrix
-            }
-        })
-    };
-    if let Some(m) = const_matrix {
-        transcript.absorb_root(&Pcs::commitment_root(m));
-    }
-
-    // Custom (fixed) columns are setup-time constants; reuse precomputed
-    // commitments when supplied (once per AIR), otherwise build them here.
-    // Either way the roots are absorbed in `ir.custom_commits` order, so the
-    // transcript is identical.
-    let owned_custom_matrices: Vec<PcsCommitment>;
-    let custom_matrices: &[PcsCommitment] = match custom_matrices {
-        Some(ms) => {
-            if ms.len() != ir.custom_commits.len() {
-                return Err(MlError::Malformed("custom commitment count mismatch".into()));
-            }
-            ms
-        }
-        None => {
-            owned_custom_matrices = customs
-                .iter()
-                .map(|cols| {
-                    let refs: Vec<&[Goldilocks]> = cols.iter().map(|c| c.as_slice()).collect();
-                    Pcs::commit(&refs, params)
-                })
-                .collect();
-            &owned_custom_matrices
-        }
-    };
-    for matrix in custom_matrices {
-        transcript.absorb_root(&Pcs::commitment_root(matrix));
-    }
-
-    // Stage commitments.
-    let mut stage_matrices: Vec<PcsCommitment> = Vec::with_capacity(witness.len());
-    for (stage_idx, stage_cols) in witness.iter().enumerate() {
-        if !stage_cols.is_empty() {
-            let refs: Vec<&[Goldilocks]> = stage_cols.iter().map(|c| c.as_slice()).collect();
-            let matrix = Pcs::commit(&refs, params);
-            transcript.absorb_root(&Pcs::commitment_root(&matrix));
-            stage_matrices.push(matrix);
-        }
-
-        let stage = (stage_idx + 1) as u8;
-        absorb_stage_values(&mut transcript, ir, air_values, airgroup_values, proof_values, stage);
-        for id in challenge_ids_for_stage(ir, stage + 1) {
-            transcript.absorb_ext(&challenges[id]);
-        }
-    }
-
-    timer_stop_and_log_debug!(ML_PROVE_COMMIT);
+    absorb_late_values(&mut transcript, ir, air_values, airgroup_values);
 
     // --- Step 2: Constraint Zerocheck ---
     let l = ir.params.univariate_skip_bits.min(m);
@@ -422,7 +416,7 @@ pub fn prove_air(
         n_bits,
         stage_roots: stage_matrices.iter().map(Pcs::commitment_root).collect(),
         const_root: const_matrix.map(Pcs::commitment_root).unwrap_or([Goldilocks::ZERO; 4]),
-        custom_roots: custom_matrices.iter().map(Pcs::commitment_root).collect(),
+        custom_roots,
         zerocheck_round_polys,
         bus: bus_proof,
         claims,
@@ -430,24 +424,71 @@ pub fn prove_air(
         reduction_round_polys,
         opening,
         publics: publics.to_vec(),
-        challenges: challenges.to_vec(),
         air_values: air_values.to_vec(),
         airgroup_values: airgroup_values.to_vec(),
         proof_values: proof_values.to_vec(),
-        global_instance_id: 0,
     })
 }
 
-/// Seed the transcript with the statement: AIR identity and public inputs.
-pub(crate) fn seed_transcript(
-    transcript: &mut MlTranscript,
-    airgroup_id: u32,
-    air_id: u32,
-    n_bits: u32,
+/// The transcript up to the stage-2 challenges and the instance's own roots (`SPEC.md` §5),
+/// and those challenges in `challenge_stages` order (zero for the other stages).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn start_transcript(
+    ir: &AirIr,
+    seed: MlSeed,
+    const_root: Option<&[Goldilocks; 4]>,
+    custom_roots: &[[Goldilocks; 4]],
+    root1: Option<&[Goldilocks; 4]>,
     publics: &[Goldilocks],
-) {
-    transcript.absorb(&[Goldilocks::from_u32(airgroup_id), Goldilocks::from_u32(air_id), Goldilocks::from_u32(n_bits)]);
-    transcript.absorb(publics);
+    air_values: &[Ext],
+    proof_values: &[Ext],
+) -> (MlTranscript, Vec<Ext>) {
+    let mut t = MlTranscript::new(ir.params.hash);
+    match seed {
+        MlSeed::Global(global_challenge) => t.absorb_ext(&global_challenge),
+        MlSeed::SelfContained => {
+            t.absorb_root(const_root.unwrap_or(&[Goldilocks::ZERO; 4]));
+            if !publics.is_empty() {
+                t.absorb_root(&crate::transcript::digest(ir.params.hash, publics));
+            }
+            if let Some(root) = root1 {
+                t.absorb_root(root);
+            }
+            absorb_by_stage(&mut t, &ir.airvalue_stages, air_values, |st| st == 1);
+            absorb_by_stage(&mut t, &ir.proofvalue_stages, proof_values, |st| st == 1);
+        }
+    }
+    let mut challenges = vec![Ext::ZERO; ir.challenge_stages.len()];
+    for id in challenge_ids_for_stage(ir, 2) {
+        challenges[id] = t.challenge();
+    }
+    if let MlSeed::Global(_) = seed {
+        // Names the air after the challenges every air shares, as `genProof`.
+        t.absorb(&[Goldilocks::from_u64(ir.circuit_type)]);
+    }
+    for root in custom_roots {
+        t.absorb_root(root);
+    }
+    (t, challenges)
+}
+
+/// The values no seed binds: air values past stage 1 and every airgroup value (the bus result).
+pub(crate) fn absorb_late_values(t: &mut MlTranscript, ir: &AirIr, air_values: &[Ext], airgroup_values: &[Ext]) {
+    absorb_by_stage(t, &ir.airvalue_stages, air_values, |st| st > 1);
+    absorb_by_stage(t, &ir.airgroupvalue_stages, airgroup_values, |_| true);
+}
+
+fn absorb_by_stage(t: &mut MlTranscript, stages: &[u8], values: &[Ext], keep: impl Fn(u8) -> bool) {
+    for (v, &st) in values.iter().zip(stages) {
+        if keep(st) {
+            t.absorb_ext(v);
+        }
+    }
+}
+
+/// The stage-2 challenges an instance derives from `global_challenge` (proofman's `set_global_challenge`).
+pub fn stage2_challenges(ir: &AirIr, global_challenge: Ext) -> Vec<Ext> {
+    start_transcript(ir, MlSeed::Global(global_challenge), None, &[], None, &[], &[], &[]).1
 }
 
 /// The kernel's table over the hypercube `{0,1}^m` (prover side).
@@ -483,35 +524,6 @@ pub(crate) fn kernel_table(spec: &KernelSpec, l: usize, gamma: Ext, lambda_x: &[
 /// belong to the univariate protocol and stay zero.
 pub(crate) fn challenge_ids_for_stage(ir: &AirIr, stage: u8) -> impl Iterator<Item = usize> + '_ {
     ir.challenge_stages.iter().enumerate().filter(move |&(_, &st)| st == stage).map(|(i, _)| i)
-}
-
-/// Absorb, in global order, the air-value then airgroup-value messages that are
-/// outputs of `stage` (`airvalue_stages[j] == stage`, resp. airgroup). Keeping
-/// them with their stage's root is what the multi-stage protocol requires: the
-/// stage-(i+1) challenge must bind stage-i's value messages.
-pub(crate) fn absorb_stage_values(
-    transcript: &mut MlTranscript,
-    ir: &AirIr,
-    air_values: &[Ext],
-    airgroup_values: &[Ext],
-    proof_values: &[Ext],
-    stage: u8,
-) {
-    for (j, &st) in ir.airvalue_stages.iter().enumerate() {
-        if st == stage {
-            transcript.absorb_ext(&air_values[j]);
-        }
-    }
-    for (j, &st) in ir.airgroupvalue_stages.iter().enumerate() {
-        if st == stage {
-            transcript.absorb_ext(&airgroup_values[j]);
-        }
-    }
-    for (j, &st) in ir.proofvalue_stages.iter().enumerate() {
-        if st == stage {
-            transcript.absorb_ext(&proof_values[j]);
-        }
-    }
 }
 
 pub(crate) fn powers(base: Ext, n: usize) -> Vec<Ext> {

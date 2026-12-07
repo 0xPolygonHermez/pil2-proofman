@@ -99,15 +99,24 @@ is exactly binding the multilinear MLE of the values to `X₁ = r`. Variable
 
 ## 5. Transcript schedule
 
-A single transcript, of the AIR's family:
+A single transcript, of the AIR's family. It starts in one of two ways
+(`MlSeed`), the same two as the univariate `genProof`:
 
 ```
-absorb  airgroup_id, air_id, n_bits; publics
-absorb  const root (if the AIR has constants); custom roots
-for each stage s = 1..:
-    absorb  stage-s root (if it has columns)
-    absorb  air values, airgroup values, proof values of stage s
-    absorb  challenges of stage s+1            (given, see §8)
+Global(c)      (inside a proof)
+    absorb  c                                  (global challenge: binds rootC, root1,
+                                                publics, stage-1 air values, proof values)
+    squeeze the stage-2 challenges, in global order
+    absorb  circuitType
+SelfContained  (a proof on its own)
+    absorb  rootC ([0;4] without fixed columns)
+    absorb  digest(publics)                    (if any: a fresh transcript's state[0..4])
+    absorb  root1
+    absorb  stage-1 air values, stage-1 proof values
+    squeeze the stage-2 challenges, in global order
+then
+    absorb  custom roots
+    absorb  air values of stage ≥ 2; every airgroup value (the bus result included)
 squeeze r ∈ E^n, α
 zerocheck:
     if l = skip bits > 0:  absorb v (d·(2^l−1)+1 evals at Z=0..);  squeeze γ_skip
@@ -133,6 +142,11 @@ tail: n−Σk rounds: absorb [g(1), g(2)]; squeeze
 `Point(N−1)` if there is a last-row one, then one `BusRot(s)` per offset if
 there is a bus (`zerocheck::build_kernels`).
 
+Squeezing the stage-2 challenges right after the global challenge is what
+proofman's `set_global_challenge` does, so a multilinear and a univariate
+instance get the same bus `γ`. Only stage 1 is committed: the witness cannot
+depend on challenges the prover derives itself.
+
 **Query bits.** Block `i` draws leaf positions `p` over `D − (i−1) − kᵢ` bits.
 On block 1 the verifier opens every stage leaf `p` and rebuilds Φ's fibre as
 `Φ[t] = Σ_c δ^c·row_{p+t·2^(D−k₁)}[c]` before folding it.
@@ -149,7 +163,7 @@ On block 1 the verifier opens every stage leaf `p` and rebuilds Φ's fibre as
 | `batching_nonce` | §5 |
 | `reduction_round_polys` | `n × [g(1), g(2)]` |
 | `opening` | `WhirOpeningProof`: `stage_last_levels`, `blocks[R]`, `tail_round_polys`, `final_poly` |
-| `publics, challenges, air_values, airgroup_values, proof_values, global_instance_id` | statement / aggregation |
+| `publics, air_values, airgroup_values, proof_values` | statement / aggregation |
 
 `WhirBlock` contains:
 
@@ -180,15 +194,11 @@ On block 1 the verifier opens every stage leaf `p` and rebuilds Φ's fibre as
 
 ## 8. Not yet part of the format
 
-- **Global challenges and aggregation.** The stage challenges (the bus `γ`)
-  come in from outside. The `prove-multilinear` flow uses a fixed dummy, and
-  nothing derives them from the stage-1 roots of every instance. Proofs mixing
-  univariate and multilinear basic AIRs, under univariate recursion, need:
-  - the multilinear seed aligned with the univariate per-instance transcript
-    (verkey and root1 instead of `(airgroup, air, n_bits)`);
-  - its stage-1 root fed into the same global challenge.
-
-  That is the next step (B2).
+- **Feeding the global challenge.** The seed follows the univariate one, but no
+  multilinear instance contributes to the global challenge yet: the
+  `prove-multilinear` flow derives it from a fixed dummy. Contributing
+  `[rootC | root1 | circuitType | stage-1 air values]` like a univariate basic air
+  is the next step (B2.3).
 - **Format changes deferred on purpose.** Both would land behind a version bump:
   - targeted claims instead of the full `cols × kernels` matrix;
   - fusing the GKR input layer with the zerocheck (one point instead of two).

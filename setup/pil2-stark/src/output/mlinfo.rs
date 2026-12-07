@@ -293,6 +293,8 @@ pub fn build_air_ir(
         name: cs.name.clone(),
         airgroup_id: ids.0 as u32,
         air_id: ids.1 as u32,
+        // the same circuitType the setup gives a univariate basic air
+        circuit_type: proofman_common::circuit_type_of(ids.0 as u64, ids.1 as u64 + 1),
         n_bits: cs.n_rows_bits,
         cols_per_stage,
         n_const_cols: cs.fixed.len() as u32,

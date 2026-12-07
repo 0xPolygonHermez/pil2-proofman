@@ -96,8 +96,9 @@ proofman-cli prove-multilinear -w libwitness.so -k build/provingKey -y
 2. It proves each multilinear instance and verifies it.
 3. It checks the global constraints.
 
-The stage challenges are a fixed dummy for now, so this measures time and
-correctness but is not yet a sound aggregation. `SPEC.md` §8 covers this.
+Each instance seeds its transcript with the global challenge, as a univariate
+one does, but the global challenge is still derived from a fixed dummy: this
+measures time and correctness, not yet a sound aggregation (`SPEC.md` §8).
 
 `examples/zcgen.rs` is a prototype that generates the CUDA code of the zerocheck
 from an `mlinfo`. It is a starting point for the GPU port.
