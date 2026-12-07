@@ -501,6 +501,211 @@ fn transcript_hashes(geom: &VerifierGeometry, family: HashFamily) -> u64 {
     t.hashes + query_hashes
 }
 
+/// Hashes the multilinear verifier (`verify_air` + WHIR) performs for one air proved inside a
+/// vadcop proof (global seed). Replays `proofman_multilinear`'s verifier: `leaf`/`merkle` are the
+/// committed matrices, `fri` the WHIR fold oracles, `grinding` every proof-of-work check.
+pub fn ml_verifier_hashes(ir: &proofman_multilinear::AirIr) -> HashCounts {
+    ml_verifier_hashes_with(ir, &MlOpening::Fiber)
+}
+
+/// How block 1 of the WHIR opening reads the batched column Φ.
+#[derive(Debug, Clone)]
+pub enum MlOpening {
+    /// Stage trees of `2^k₁`-row fibres; the verifier rebuilds Φ from them.
+    Fiber,
+    /// Row trees plus a committed Φ, checked against the row at each query.
+    CommittedPhi,
+    /// Every commitment reshaped to `2^(n+s)` rows (width `⌈C/2^s⌉`) in fibre trees; the
+    /// reduction sumcheck runs `s` more rounds and WHIR opens `n+s` variables with `params`.
+    Stacked { s: u32, params: proofman_multilinear::MlParams },
+}
+
+pub fn ml_verifier_hashes_with(ir: &proofman_multilinear::AirIr, opening: &MlOpening) -> HashCounts {
+    use proofman_multilinear::{build_kernels, MlHashFamily};
+    let (s, p) = match opening {
+        MlOpening::Stacked { s, params } => (*s as u64, params),
+        _ => (0, &ir.params),
+    };
+    let (family, arity) = match p.hash {
+        MlHashFamily::Poseidon1 => (HashFamily::Poseidon1, 4),
+        MlHashFamily::Poseidon2 => (HashFamily::Poseidon2, 4),
+        MlHashFamily::Blake3 => (HashFamily::Blake3, 2),
+    };
+    let llv = p.last_level_verification as u64;
+    let n_piop = ir.n_bits as u64;
+    // WHIR runs over the (stacked) committed height.
+    let n = n_piop + s;
+    let n0 = n + p.log_blowup as u64;
+    let ext = FIELD_EXTENSION;
+    let mut counts = HashCounts::default();
+    let mut t = TranscriptSim::new(family, arity);
+    // `verify_grind`: a challenge, one width-8 hash, the nonce absorbed; nothing at 0 bits.
+    let grind = |t: &mut TranscriptSim, g: &mut u64, bits: u32| {
+        if bits > 0 {
+            t.get_field();
+            *g += 1;
+            t.put(1);
+        }
+    };
+
+    // ── PIOP transcript ──
+    t.put(ext); // global challenge
+    for _ in ir.challenge_stages.iter().filter(|&&s| s == 2) {
+        t.get_field();
+    }
+    t.put(1); // circuit type
+    t.put(DIGEST_SIZE * ir.custom_commits.len() as u64);
+    // Later stage roots are not absorbed by the runtime yet; a sound multi-stage verifier would.
+    t.put(DIGEST_SIZE * (ir.n_stages() as u64).saturating_sub(1));
+    t.put(ext * ir.airvalue_stages.iter().filter(|&&s| s > 1).count() as u64);
+    t.put(ext * ir.airgroupvalue_stages.len() as u64);
+    for _ in 0..=n_piop {
+        t.get_field(); // r, alpha
+    }
+    let d = ir.max_constraint_degree as u64;
+    let l = p.univariate_skip_bits as u64;
+    if l > 0 {
+        t.put(ext * (d * ((1 << l) - 1) + 1));
+        t.get_field();
+    }
+    for _ in l..n_piop {
+        t.put(ext * d);
+        t.get_field();
+    }
+    if let Some(bus) = &ir.bus {
+        let cap = bus.terms.len().next_power_of_two() as u64;
+        let k = cap.trailing_zeros() as u64 + n_piop;
+        t.put(2 * ext);
+        for j in 0..k {
+            t.get_field();
+            for _ in 0..j {
+                t.put(2 * ext);
+                t.get_field();
+            }
+            t.put(4 * ext);
+            t.get_field();
+        }
+        t.get_field();
+        for _ in 0..n_piop {
+            t.put(ext * (bus.max_term_degree as u64).max(1));
+            t.get_field();
+        }
+    }
+    t.put(ext * ir.total_cols() as u64 * build_kernels(ir).len() as u64);
+    grind(&mut t, &mut counts.grinding, p.grinding.batching);
+    t.get_field();
+    t.get_field(); // delta, gamma
+    let committed_phi = matches!(opening, MlOpening::CommittedPhi);
+    if committed_phi {
+        t.put(DIGEST_SIZE); // Φ root
+    }
+    for _ in 0..n {
+        t.put(2 * ext);
+        t.get_field();
+    }
+
+    // ── WHIR ──
+    let mut widths: Vec<u64> = ir.cols_per_stage.iter().filter(|&&c| c > 0).map(|&c| c as u64).collect();
+    if ir.n_const_cols > 0 {
+        widths.push(ir.n_const_cols as u64);
+    }
+    widths.extend(ir.custom_commits.iter().map(|c| c.n_cols as u64));
+    if s > 0 {
+        widths = widths.iter().map(|&w| w.div_ceil(1 << s)).collect();
+    }
+    let ks: Vec<u64> = p.whir_fold_schedule.iter().map(|&k| k as u64).collect();
+    let tree = |bits: u64| root_reduction_hashes(arity, llv, bits);
+    let path = |bits: u64| merkle_path_permutations(bits, arity, llv);
+    if committed_phi {
+        counts.merkle += widths.len() as u64 * tree(n0);
+        counts.fri += tree(n0 - ks[0]);
+    } else {
+        counts.merkle += widths.len() as u64 * tree(n0 - ks[0]);
+    }
+    let mut prev_dom_bits = n0;
+    let mut folded = 0;
+    for (b, &k) in ks.iter().enumerate() {
+        let i = b + 1;
+        for r in 0..k as usize {
+            t.put(2 * ext);
+            grind(&mut t, &mut counts.grinding, p.grinding.folding(b, r));
+            t.get_field();
+        }
+        folded += k;
+        if i < ks.len() {
+            t.put(DIGEST_SIZE);
+            counts.fri += tree(n0 - i as u64 - ks[i]);
+            grind(&mut t, &mut counts.grinding, p.grinding.ood(b));
+            for _ in 0..n - folded {
+                t.get_field();
+            }
+            t.put(ext);
+        } else {
+            t.put(ext << (n - folded));
+        }
+        let queries = p.whir_query_schedule[b] as u64;
+        let fiber_bits = prev_dom_bits - k;
+        let q_bits = if i == 1 && committed_phi { prev_dom_bits } else { fiber_bits };
+        // `verify_grind_queries`: positions come from a fresh transcript over (c, nonce).
+        t.get_field();
+        if p.grinding.queries(b) > 0 {
+            counts.grinding += 1;
+        }
+        let mut tq = TranscriptSim::new(family, arity);
+        tq.put(ext + 1);
+        tq.get_permutations(queries, q_bits);
+        t.hashes += tq.hashes;
+        t.put(1);
+        t.get_field(); // gamma
+        let leaf = ext << k;
+        if i == 1 && !committed_phi {
+            // The stage fibres are the oracle: one leaf of 2^k rows per commitment.
+            for &w in &widths {
+                counts.leaf += queries * leaf_hashes(family, arity, w << k);
+                counts.merkle += queries * path(fiber_bits);
+            }
+        } else {
+            if i == 1 {
+                for &w in &widths {
+                    counts.leaf += queries * leaf_hashes(family, arity, w);
+                    counts.merkle += queries * path(n0);
+                }
+            }
+            counts.fri += queries * (leaf_hashes(family, arity, leaf) + path(fiber_bits));
+        }
+        if i < ks.len() {
+            prev_dom_bits = n0 - i as u64;
+        }
+    }
+    for _ in folded..n {
+        t.put(2 * ext);
+        t.get_field();
+    }
+    counts.transcript = t.hashes;
+    counts
+}
+
+/// Claims a multilinear proof sends: dense (`total_cols × kernels`) vs the (column, offset) pairs the
+/// constraints and bus read, counted once per kernel family (zerocheck, bus) that needs them.
+pub fn ml_claim_counts(ir: &proofman_multilinear::AirIr) -> (u64, u64) {
+    use proofman_multilinear::{build_kernels, SrcKind};
+    use std::collections::BTreeSet;
+    let mut used = BTreeSet::new();
+    for ins in &ir.instrs {
+        for o in [ins.a, ins.b] {
+            if matches!(o.kind, SrcKind::Witness { .. } | SrcKind::Const | SrcKind::Custom { .. }) {
+                for d in 0..o.dim as u32 {
+                    used.insert((format!("{:?}", o.kind), o.idx + d, o.row_offset));
+                }
+            }
+        }
+    }
+    let families = 1 + ir.bus.is_some() as u64;
+    let corners = build_kernels(ir).len() as u64 - ir.opening_offsets.len() as u64 * families;
+    let dense = ir.total_cols() as u64 * build_kernels(ir).len() as u64;
+    (dense, used.len() as u64 * families + corners * ir.total_cols() as u64)
+}
+
 /// Blocks the recursive1 verifying this air needs, against what the pinned recursion holds: one
 /// verifier compression is one block-lane of the aggregator air.
 #[derive(Debug, Clone, Copy)]

@@ -34,6 +34,8 @@ pub struct StatsOptions {
     pub im_pols_stages: bool,
     /// Lanes the blake3 recursion is built at: compressions per block.
     pub blake3_lanes: usize,
+    /// Also count the multilinear verifier's hashes; a LogUp-GKR air gets only this count.
+    pub multilinear: bool,
 }
 
 /// Run the stats pipeline and write the output file.
@@ -91,66 +93,91 @@ pub fn run_stats(opts: &StatsOptions) -> Result<()> {
 
             let prepare_opts = PrepareOptions { im_pols_stages: opts.im_pols_stages, inplace_stage_commit: true };
 
-            tracing::info!("Computing stats for air '{}'", air_name);
-            let pil_result = crate::pil::stark_setup::stark_setup(
-                &pilout,
-                ag_idx,
-                air_idx,
-                &stark_struct,
-                &prepare_opts,
-                &Default::default(),
-            )?;
+            let gkr = crate::commands::setup::has_gkr_bus(&pilout, ag_idx, air_idx);
+            if !gkr {
+                tracing::info!("Computing stats for air '{}'", air_name);
+                let pil_result = crate::pil::stark_setup::stark_setup(
+                    &pilout,
+                    ag_idx,
+                    air_idx,
+                    &stark_struct,
+                    &prepare_opts,
+                    &Default::default(),
+                )?;
 
-            // Both the native and the in-circuit verifier run the same algorithm, so one count
-            // serves both; only the price of a single hash differs.
-            let geom = crate::verifier_hashes::geometry_from_starkinfo(&serde_json::to_value(&pil_result.starkinfo)?)?;
-            let counts = crate::verifier_hashes::verifier_hashes(&geom, opts.hash);
-            let verifier_hashes = counts.total().to_string();
+                // Both the native and the in-circuit verifier run the same algorithm, so one count
+                // serves both; only the price of a single hash differs.
+                let geom =
+                    crate::verifier_hashes::geometry_from_starkinfo(&serde_json::to_value(&pil_result.starkinfo)?)?;
+                let counts = crate::verifier_hashes::verifier_hashes(&geom, opts.hash);
+                let verifier_hashes = counts.total().to_string();
 
-            // Only blake3 sizes its recursion by hashing blocks, so only there can hashes answer this.
-            let fit = opts.hash.is_blake3().then(|| {
-                let f = crate::verifier_hashes::blake3_recursion_fit(&counts, opts.blake3_lanes);
-                (f, if f.needs_compressor { "yes" } else { "no" })
-            });
+                // Only blake3 sizes its recursion by hashing blocks, so only there can hashes answer this.
+                let fit = opts.hash.is_blake3().then(|| {
+                    let f = crate::verifier_hashes::blake3_recursion_fit(&counts, opts.blake3_lanes);
+                    (f, if f.needs_compressor { "yes" } else { "no" })
+                });
 
-            let ldt = if stark_struct.low_degree_test.kind().is_fri() { "FRI" } else { "STIR" };
-            summary_lines.push(format!(
-                "{} | {} | {} | {} | verifierHashes: {}{}",
-                airgroup_name,
-                air_name,
-                ldt,
-                pil_result.summary,
-                verifier_hashes,
-                fit.map(|(_, n)| format!(" | needsCompressor: {n}")).unwrap_or_default(),
-            ));
+                let ldt = if stark_struct.low_degree_test.kind().is_fri() { "FRI" } else { "STIR" };
+                summary_lines.push(format!(
+                    "{} | {} | {} | {} | verifierHashes: {}{}",
+                    airgroup_name,
+                    air_name,
+                    ldt,
+                    pil_result.summary,
+                    verifier_hashes,
+                    fit.map(|(_, n)| format!(" | needsCompressor: {n}")).unwrap_or_default(),
+                ));
 
-            stats_lines.push(format!("Airgroup: {} Air: {} ({ldt})", airgroup_name, air_name));
-            stats_lines.push(format!("Summary: {}", pil_result.summary));
-            stats_lines.push(format!("Verifier hashes ({}):", opts.hash));
-            stats_lines.push(format!(
-                "    total: {:>9} | leaf: {:>8} merkle: {:>8} ldt: {:>8} transcript: {:>5} grinding: {} \
-                 (arity {}, {} queries, llv {}, {} grinding bits, standalone transcript)",
-                counts.total(),
-                counts.leaf,
-                counts.merkle,
-                counts.fri,
-                counts.transcript,
-                counts.grinding,
-                geom.arity,
-                geom.n_queries,
-                geom.last_level_verification,
-                geom.pow_bits,
-            ));
-            if let Some((f, n)) = fit {
+                stats_lines.push(format!("Airgroup: {} Air: {} ({ldt})", airgroup_name, air_name));
+                stats_lines.push(format!("Summary: {}", pil_result.summary));
+                stats_lines.push(format!("Verifier hashes ({}):", opts.hash));
                 stats_lines.push(format!(
-                    "    needsCompressor: {n:>3} ({} of {} hashing blocks at LANES={}; hashing only, a \
-                     plonk-dominated band can still size the air)",
-                    f.blocks, f.capacity, opts.blake3_lanes,
+                    "    total: {:>9} | leaf: {:>8} merkle: {:>8} ldt: {:>8} transcript: {:>5} grinding: {} \
+                     (arity {}, {} queries, llv {}, {} grinding bits, standalone transcript)",
+                    counts.total(),
+                    counts.leaf,
+                    counts.merkle,
+                    counts.fri,
+                    counts.transcript,
+                    counts.grinding,
+                    geom.arity,
+                    geom.n_queries,
+                    geom.last_level_verification,
+                    geom.pow_bits,
+                ));
+                if let Some((f, n)) = fit {
+                    stats_lines.push(format!(
+                        "    needsCompressor: {n:>3} ({} of {} hashing blocks at LANES={}; hashing only, a \
+                         plonk-dominated band can still size the air)",
+                        f.blocks, f.capacity, opts.blake3_lanes,
+                    ));
+                }
+
+                let (base_field, extended_field) = &pil_result.im_pols_info;
+                push_im_pols_stats(&mut stats_lines, base_field, extended_field);
+            }
+            if opts.multilinear || gkr {
+                let (counts, ir) = ml_counts(&pilout, (ag_idx, air_idx), &stark_struct, opts.hash)?;
+                summary_lines.push(format!(
+                    "{airgroup_name} | {air_name} | ML{} | mlVerifierHashes: {}",
+                    if gkr { " (GKR)" } else { "" },
+                    counts.total()
+                ));
+                stats_lines.push(format!(
+                    "Airgroup: {airgroup_name} Air: {air_name} (multilinear{})",
+                    if gkr { ", GKR bus" } else { "" }
+                ));
+                stats_lines.push(format!(
+                    "    ML total: {:>9} | leaf: {:>8} merkle: {:>8} whir: {:>8} transcript: {:>5} grinding: {} (stage widths {:?})",
+                    counts.total(), counts.leaf, counts.merkle, counts.fri, counts.transcript, counts.grinding, ir.cols_per_stage,
+                ));
+                let (dense, used) = crate::verifier_hashes::ml_claim_counts(&ir);
+                stats_lines.push(format!(
+                    "    claims: {dense} sent ({} offsets), at most {used} read by the constraints and the bus",
+                    ir.opening_offsets.len()
                 ));
             }
-
-            let (base_field, extended_field) = &pil_result.im_pols_info;
-            push_im_pols_stats(&mut stats_lines, base_field, extended_field);
         }
     }
 
@@ -164,6 +191,25 @@ pub fn run_stats(opts: &StatsOptions) -> Result<()> {
     println!("Stats written to {}", output_path);
 
     Ok(())
+}
+
+/// The multilinear verifier's hashes for one air, from its multilinear setup (stage 2 included if it has one).
+fn ml_counts(
+    pilout: &pb::PilOut,
+    air: (usize, usize),
+    stark_struct: &crate::types::stark_struct::StarkStruct,
+    hash: proofman_common::hash_family::HashFamily,
+) -> Result<(crate::verifier_hashes::HashCounts, proofman_multilinear::AirIr)> {
+    let prepare = PrepareOptions { im_pols_stages: false, inplace_stage_commit: true };
+    let r =
+        crate::pil::stark_setup::multilinear_setup(pilout, air.0, air.1, stark_struct, &prepare, &Default::default())?;
+    let mut ir = crate::output::mlinfo::build_air_ir(&r.cs, &r.im, &r.layout, air, Default::default())?;
+    ir.params = crate::output::mlinfo::ml_params(
+        stark_struct,
+        &ir,
+        proofman_multilinear::MlHashFamily::from_id(hash.as_str())?,
+    )?;
+    Ok((crate::verifier_hashes::ml_verifier_hashes(&ir), ir))
 }
 
 /// Stats from a built proving key: every circuit's as-built `starkinfo.json` (basic airs and,

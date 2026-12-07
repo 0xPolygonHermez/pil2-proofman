@@ -332,7 +332,7 @@ pub fn run_setup(opts: &SetupOptions) -> Result<()> {
 }
 
 /// The air's bus is LogUp-GKR (the STD's `@gkr_sum_bus` marker): only the multilinear prover proves it.
-fn has_gkr_bus(pilout: &pb::PilOut, ag: usize, air: usize) -> bool {
+pub(crate) fn has_gkr_bus(pilout: &pb::PilOut, ag: usize, air: usize) -> bool {
     pilout
         .hints
         .iter()

@@ -191,6 +191,10 @@ struct StatsArgs {
     /// Lanes the blake3 recursion is built at; only affects needsCompressor.
     #[arg(long)]
     blake3_lanes: Option<usize>,
+
+    /// Also count the multilinear verifier's hashes (airs with a LogUp-GKR bus get only this count)
+    #[arg(long)]
+    ml: bool,
 }
 
 #[derive(Parser)]
@@ -562,6 +566,7 @@ fn main() -> anyhow::Result<()> {
                 airs: args.airs,
                 im_pols_stages: args.impols,
                 blake3_lanes: args.blake3_lanes.unwrap_or(pil2_stark_recurser::plonk2pil::gen::blocks::DEFAULT_LANES),
+                multilinear: args.ml,
             };
             // Expression trees in large AIRs (e.g. ZisK) can be thousands of levels deep,
             // which overflows the default 8 MB main-thread stack. Run on a thread with the
