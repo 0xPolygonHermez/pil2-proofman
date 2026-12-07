@@ -5,8 +5,8 @@ include "sha256/sha256.circom";
 include "bitify.circom";
 
 /*
-    The final circuit's publics hash: sha256 over the publics (each checked below Goldilocks, with the
-    LessThanGoldilocks of the verifier's include) and rootCVadcopFinal, as one field element.
+    The final circuit's publics hash: sha256 over the publics and rootCVadcopFinal (each checked below Goldilocks,
+    with the LessThanGoldilocks of the verifier's include), as one field element.
     DEFS[6d..6d+5] per publics_info definition: initialPos, nValues, nChunks, bitsPerChunk, avoidAlias,
     verificationKey. A definition is packed byte-swapped per chunk; a single-chunk verification key
     big-endian, its top bit 0 under avoidAlias.
@@ -18,6 +18,10 @@ template GetSha256Inputs(nPublics, nDefs, DEFS) {
 
     for (var i = 0; i < nPublics; i++) {
         _ <== LessThanGoldilocks()(publics[i]);
+    }
+    // Canonical too: r and r + p verify alike, but would hash to two digests.
+    for (var i = 0; i < 4; i++) {
+        _ <== LessThanGoldilocks()(rootCVadcopFinal[i]);
     }
 
     var totalBits = 256;
