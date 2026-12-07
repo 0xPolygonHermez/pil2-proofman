@@ -487,6 +487,8 @@ pub fn ml_prove_jobs<F: PrimeField64>(
             )));
         }
 
+        let vk = setup.get_vk();
+        let verkey: [Goldilocks; 4] = std::array::from_fn(|i| Goldilocks::new(vk[i]));
         let t = std::time::Instant::now();
         let proof = proofman_multilinear::prove_air(
             ir,
@@ -507,7 +509,7 @@ pub fn ml_prove_jobs<F: PrimeField64>(
         let mut verify_ms = 0.0;
         if run.verify_proofs {
             let t = std::time::Instant::now();
-            proofman_multilinear::verify_air(ir, &proof, &publics, None, seed, Some(&proof_values))
+            proofman_multilinear::verify_air(ir, &proof, &publics, Some(&verkey), seed, Some(&proof_values))
                 .map_err(|e| ProofmanError::InvalidProof(format!("{}: multilinear proof rejected: {e}", ir.name)))?;
             verify_ms = t.elapsed().as_secs_f64() * 1e3;
         }

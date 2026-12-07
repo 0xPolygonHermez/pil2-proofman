@@ -57,12 +57,12 @@ pub fn verify_air(
         return Err(MlError::Malformed(format!("expected {n_committed_stages} stage roots")));
     }
 
+    // Without fixed columns the verifying key is [0; 4] (`SPEC.md` §4).
     let has_const_commitment = ir.n_const_cols > 0;
-    if has_const_commitment {
-        if let Some(expected) = expected_const_root {
-            if proof.const_root != *expected {
-                return Err(MlError::Malformed("const-column commitment does not match the verifying key".into()));
-            }
+    if let Some(expected) = expected_const_root {
+        let actual = if has_const_commitment { proof.const_root } else { [Goldilocks::new(0); 4] };
+        if actual != *expected {
+            return Err(MlError::Malformed("const-column commitment does not match the verifying key".into()));
         }
     }
     if proof.custom_roots.len() != ir.custom_commits.len() {

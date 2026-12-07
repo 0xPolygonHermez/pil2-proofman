@@ -96,6 +96,9 @@ is exactly binding the multilinear MLE of the values to `X₁ = r`. Variable
   is linear, so the verifier rebuilds Φ's fibre from the stage fibres.
 - **Fold oracles `fᵢ`** (WHIR blocks `i < R`): the bound MLE, re-encoded in `E`
   over 2^(D−i) points, with packing `k_{i+1}`.
+- **Verifying key** (`<AIR>.verkey.json`, the contribution's rootC): the
+  constants tree's root, or `[0; 4]` when the AIR has no fixed columns
+  (`circuitType` still names it).
 
 ## 5. Transcript schedule
 

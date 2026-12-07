@@ -116,11 +116,12 @@ pub fn steps_for_basic(cfg: &BasicCfg) -> Vec<Step> {
     ]
 }
 
-/// A basic air the multilinear prover proves (its bus is LogUp-GKR): its fixed columns, the multilinear tail and
-/// the const tree; the `.mlinfo.bin` step is the caller's (it needs the hash family).
+/// A basic air the multilinear prover proves (its bus is LogUp-GKR): its fixed columns and the multilinear tail;
+/// the `.mlinfo.bin` step is the caller's (it needs the hash family) and writes the verkey, the multilinear
+/// const root.
 pub fn steps_for_multilinear_basic(cfg: &BasicCfg) -> Vec<Step> {
     let source = if cfg.user_fixed { ConstSource::UserFixed } else { ConstSource::Pilout };
-    vec![Step::WriteFixed { source }, Step::MultilinearTail, Step::ConstTree { required: false }]
+    vec![Step::WriteFixed { source }, Step::MultilinearTail]
 }
 
 pub fn steps_for_test(cfg: &TestCfg) -> Vec<Step> {
@@ -406,7 +407,7 @@ mod tests {
             (
                 "multilinear basic",
                 steps_for_multilinear_basic(&BasicCfg { user_fixed: false }),
-                "fixed:pilout ml_tail const_tree:0".into(),
+                "fixed:pilout ml_tail".into(),
             ),
             (
                 "test",

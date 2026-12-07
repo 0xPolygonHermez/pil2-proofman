@@ -326,8 +326,12 @@ pub fn write_ml_artifacts(ctx: &mut PipelineCtx, hash: MlHashFamily) -> Result<(
     ir.params = ml_params(ss, &ir, hash)?;
     let info_path = ctx.file("mlinfo.bin");
     ir.save(&info_path).map_err(|e| anyhow!("writing {}: {e}", info_path.display()))?;
-    let status = write_mlconst(&ir, &ctx.file("const"), &ctx.file("mlconst.bin"))?;
+    let (root, status) = write_mlconst(&ir, &ctx.file("const"), &ctx.file("mlconst.bin"))?;
     tracing::info!("{}: {status}", ctx.label);
+    // rootC of the contribution, as a univariate air's const-tree root
+    fs::write(ctx.file("verkey.json"), serde_json::to_string_pretty(&root)?)?;
+    crate::proving_key::pipeline::steps::write_exec(&ctx.file("verkey.bin"), &root)?;
+    ctx.const_root = Some(root);
     Ok(())
 }
 /// Rate of every multilinear opening: `2^-1`.
@@ -444,7 +448,8 @@ pub(crate) fn ml_params(stark_struct: &StarkStruct, ir: &AirIr, hash: MlHashFami
     Ok(params)
 }
 
-fn write_mlconst(air_ir: &proofman_multilinear::AirIr, const_path: &Path, out_path: &Path) -> Result<String> {
+/// Commit the fixed columns to `out_path`; returns the root, `[0; 4]` without fixed columns.
+fn write_mlconst(air_ir: &proofman_multilinear::AirIr, const_path: &Path, out_path: &Path) -> Result<([u64; 4], String)> {
     use proofman_fields::Goldilocks;
 
     let n_const_cols = air_ir.n_const_cols as usize;
@@ -454,7 +459,7 @@ fn write_mlconst(air_ir: &proofman_multilinear::AirIr, const_path: &Path, out_pa
         if out_path.exists() {
             fs::remove_file(out_path)?;
         }
-        return Ok("no fixed columns — no mlconst artifact".to_string());
+        return Ok(([0; 4], "no fixed columns — no mlconst artifact, verkey [0; 4]".to_string()));
     }
 
     // Raw `.const`: headerless little-endian u64s, row-major (n_rows × n_cols).
@@ -478,8 +483,9 @@ fn write_mlconst(air_ir: &proofman_multilinear::AirIr, const_path: &Path, out_pa
     use proofman_multilinear::{MlPcs, Pcs};
     let matrix = Pcs::commit(&refs, &air_ir.params);
     Pcs::save_commitment(&matrix, out_path).map_err(|e| anyhow::anyhow!("writing {}: {e}", out_path.display()))?;
+    let root = Pcs::commitment_root(&matrix).map(|v| v.as_canonical_u64());
 
-    Ok(format!("committed {n_const_cols} fixed columns ({n_rows} rows)"))
+    Ok((root, format!("committed {n_const_cols} fixed columns ({n_rows} rows)")))
 }
 
 #[cfg(test)]
