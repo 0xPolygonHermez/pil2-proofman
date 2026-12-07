@@ -27,6 +27,8 @@ fn matmul<F: PrimeField64, const W: usize>(mat: &[u64], state: &mut [F; W]) {
 }
 
 pub fn poseidon1_hash<F: PrimeField64, P: Poseidon1Constants<W>, const W: usize>(input: &[F; W]) -> [F; W] {
+    #[cfg(feature = "hash-count")]
+    crate::hash_count::bump(&crate::hash_count::POSEIDON1_PERMUTATIONS, 1);
     cfg_if::cfg_if! {
         if #[cfg(all(target_os = "zkvm", target_vendor = "zisk"))] {
             if W == 16 {

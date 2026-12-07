@@ -79,6 +79,8 @@ pub fn add<F: PrimeField64, const W: usize>(input: &[F; W]) -> F {
 }
 
 pub fn poseidon2_hash<F: PrimeField64, C: Poseidon2Constants<W>, const W: usize>(input: &[F; W]) -> [F; W] {
+    #[cfg(feature = "hash-count")]
+    crate::hash_count::bump(&crate::hash_count::POSEIDON2_PERMUTATIONS, 1);
     cfg_if::cfg_if! {
         if #[cfg(all(target_os = "zkvm", target_vendor = "zisk"))] {
             if W == 16 {

@@ -128,6 +128,11 @@ pub struct Blake3_8;
 /// BLAKE3-256 of `input` as canonical little-endian u64 words, first four words of the digest.
 /// Mirrors `blake3core::hash_le64` + `pack4`, canonicalisation included.
 fn blake3_hash_le64<F: PrimeField64>(input: &[F]) -> [F; 4] {
+    #[cfg(feature = "hash-count")]
+    crate::hash_count::bump(
+        &crate::hash_count::BLAKE3_COMPRESSIONS,
+        crate::hash_count::blake3_compressions(8 * input.len()),
+    );
     #[cfg(all(target_os = "zkvm", target_vendor = "zisk"))]
     let digest = crate::blake3_core::hash_le64_words(input.len(), |i| input[i].as_canonical_u64());
     #[cfg(not(all(target_os = "zkvm", target_vendor = "zisk")))]

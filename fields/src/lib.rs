@@ -14,6 +14,8 @@ mod hash;
 // on the host, which is the only thing holding the two implementations identical.
 #[cfg(any(all(target_os = "zkvm", target_vendor = "zisk"), test))]
 mod blake3_core;
+#[cfg(feature = "hash-count")]
+mod hash_count;
 mod blake3_transcript;
 mod merkle;
 mod transcript;
@@ -33,6 +35,8 @@ pub use field::*;
 pub use poseidon2::*;
 pub use poseidon1::*;
 pub use hash::*;
+#[cfg(feature = "hash-count")]
+pub use hash_count::{hash_counts, reset_hash_counts};
 pub use blake3_transcript::*;
 pub use merkle::*;
 pub use transcript::*;

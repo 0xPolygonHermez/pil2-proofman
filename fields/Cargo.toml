@@ -16,6 +16,10 @@ serde = { version = "1.0.130", default-features = false, features = ["derive"] }
 num-bigint = { version = "0.4", default-features = false }
 blake3 = { workspace = true, default-features = false }
 
+[features]
+# Count hash invocations (verifier cost studies).
+hash-count = []
+
 [dev-dependencies]
 rand = { workspace = true }
 # Only for the serde tests of `Bn128`.

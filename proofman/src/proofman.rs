@@ -5494,6 +5494,8 @@ where
                     .map(|v| v.as_canonical_u64());
                 #[cfg(feature = "ml-negtest")]
                 crate::negtest::tamper_input(&mut proof, &mut root);
+                #[cfg(feature = "hash-count")]
+                proofman_fields::reset_hash_counts();
                 #[allow(unused_mut)]
                 let mut airgroup_values = match crate::ml_verify_instance(&self.pctx, setup, &proof, &self.ml, root) {
                     Ok(v) => v,
@@ -5503,6 +5505,14 @@ where
                         continue;
                     }
                 };
+                #[cfg(feature = "hash-count")]
+                {
+                    let [p1, p2, b3] = proofman_fields::hash_counts();
+                    tracing::info!(
+                        "ML verifier hashes [{airgroup_id}:{air_id}] {}: poseidon1 {p1}, poseidon2 {p2}, blake3 {b3}",
+                        setup.air_name
+                    );
+                }
                 #[cfg(feature = "ml-negtest")]
                 crate::negtest::tamper_output(&mut airgroup_values);
                 airgroup_values_air_instances[self.pctx.dctx_get_instance_local_idx(*instance_id)?] = airgroup_values;

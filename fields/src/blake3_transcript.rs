@@ -58,6 +58,8 @@ pub struct Blake3Transcript<F: PrimeField64> {
     block: u64,
     /// Whether `xof` reflects the current absorbed stream.
     valid: bool,
+    #[cfg(feature = "hash-count")]
+    absorbed: u64,
     _marker: core::marker::PhantomData<F>,
 }
 
@@ -75,11 +77,20 @@ impl<F: PrimeField64> Blake3Transcript<F> {
             offset: 0,
             block: 0,
             valid: false,
+            #[cfg(feature = "hash-count")]
+            absorbed: 0,
             _marker: core::marker::PhantomData,
         }
     }
 
     pub fn put(&mut self, inputs: &[F]) {
+        // Absorbed blocks, each compressed once; a finalization costs one more (see `load_block`).
+        #[cfg(feature = "hash-count")]
+        {
+            let before = self.absorbed / 64;
+            self.absorbed += 8 * inputs.len() as u64;
+            crate::hash_count::bump(&crate::hash_count::BLAKE3_COMPRESSIONS, self.absorbed / 64 - before);
+        }
         for x in inputs {
             self.hasher.update(&x.as_canonical_u64().to_le_bytes());
         }
@@ -91,6 +102,8 @@ impl<F: PrimeField64> Blake3Transcript<F> {
 
     /// Load XOF output block `self.block`.
     fn load_block(&mut self) {
+        #[cfg(feature = "hash-count")]
+        crate::hash_count::bump(&crate::hash_count::BLAKE3_COMPRESSIONS, 1);
         let mut reader = self.hasher.finalize_xof();
         reader.set_position(self.block * 64);
         let mut buf = [0u8; 64];
@@ -119,6 +132,8 @@ impl<F: PrimeField64> Blake3Transcript<F> {
     /// The BLAKE3 digest of the transcript so far. Does **not** consume, matching
     /// the sponge version, which reads `state` rather than draining `out`.
     pub fn get_state(&mut self) -> Vec<F> {
+        #[cfg(feature = "hash-count")]
+        crate::hash_count::bump(&crate::hash_count::BLAKE3_COMPRESSIONS, 1);
         let mut reader = self.hasher.finalize_xof();
         let mut buf = [0u8; 8 * BLAKE3_TRANSCRIPT_STATE_WORDS];
         reader.fill(&mut buf);
@@ -134,6 +149,8 @@ impl<F: PrimeField64> Blake3Transcript<F> {
     /// the lattice chain -- wants this instead: the eight words cost the same single
     /// compression, so halving a chain's rounds is free.
     pub fn get_xof_block(&mut self) -> Vec<F> {
+        #[cfg(feature = "hash-count")]
+        crate::hash_count::bump(&crate::hash_count::BLAKE3_COMPRESSIONS, 1);
         let mut reader = self.hasher.finalize_xof();
         let mut buf = [0u8; 8 * XOF_BLOCK_WORDS];
         reader.fill(&mut buf);

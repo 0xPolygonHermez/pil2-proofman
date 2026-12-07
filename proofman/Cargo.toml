@@ -49,3 +49,5 @@ mpi = ["dep:mpi", "proofman-common/mpi"]
 diagnostic = ["proofman-macros/diagnostic", "proofman-common/diagnostic"]
 # Test-only: PROOFMAN_ML_NEGTEST tampers one multilinear instance at verification.
 ml-negtest = []
+# Log the hashes each multilinear verification makes.
+hash-count = ["proofman-fields/hash-count"]
