@@ -1,0 +1,24 @@
+// simple_mixed.pil the other way round: LogUp-GKR by default, MixedRight
+// opting back into the plain gsum columns.
+require "std_constants.pil"
+
+enable_gkr_sum_bus();
+
+require "std_lookup.pil"
+
+airtemplate MixedLeft(const int N = 2**3) {
+    col witness a, b;
+    lookup_assumes(1, [a, b]);
+};
+
+airtemplate MixedRight(const int N = 2**3) {
+    use_gkr_sum_bus(0);
+
+    col witness c, d, mul;
+    lookup_proves(1, [c, d], mul);
+};
+
+airgroup Mixed {
+    MixedLeft();
+    MixedRight();
+}

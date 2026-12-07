@@ -189,6 +189,7 @@ Sum bus proving modes:
 
 int GKR_SUM_BUS = 0;
 
+// The default for every air; an air picks its own with use_gkr_sum_bus() (std_sum.pil).
 function enable_gkr_sum_bus() {
     GKR_SUM_BUS = 1;
 }

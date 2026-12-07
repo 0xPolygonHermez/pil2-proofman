@@ -1,0 +1,20 @@
+// Two airs sharing one lookup on the sum bus: MixedLeft proves its side with
+// LogUp-GKR (multilinear prover), MixedRight with the plain gsum columns.
+require "std_lookup.pil"
+
+airtemplate MixedLeft(const int N = 2**3) {
+    use_gkr_sum_bus();
+
+    col witness a, b;
+    lookup_assumes(1, [a, b]);
+};
+
+airtemplate MixedRight(const int N = 2**3) {
+    col witness c, d, mul;
+    lookup_proves(1, [c, d], mul);
+};
+
+airgroup Mixed {
+    MixedLeft();
+    MixedRight();
+}

@@ -549,6 +549,23 @@ mod tests {
         }
     }
 
+    /// `use_gkr_sum_bus()` picks the bus mode per air: one lookup with a LogUp-GKR side and a
+    /// plain side, both writing the same airgroup value under the same challenges.
+    #[test]
+    fn bus_mode_is_chosen_per_air() {
+        // plain by default with MixedLeft opting in, and GKR by default with MixedRight opting out
+        for pil in ["simple_mixed.pil", "simple_mixed_plain.pil"] {
+            let gkr = compile_air(pil, "MixedLeft", true);
+            let plain = compile_air(pil, "MixedRight", false);
+            assert_eq!(gkr.cols_per_stage.len(), 1, "{pil}: the GKR side commits no stage-2 columns");
+            assert!(gkr.bus.as_ref().is_some_and(|b| b.result_airgroupvalue == Some(0)), "{pil}");
+            assert_eq!(plain.cols_per_stage.len(), 2, "{pil}: the plain side commits gsum at stage 2");
+            assert!(plain.bus.is_none(), "{pil}");
+            assert_eq!(gkr.challenge_stages, plain.challenge_stages, "{pil}");
+            assert_eq!((gkr.airgroupvalue_stages, plain.airgroupvalue_stages), (vec![2], vec![2]), "{pil}");
+        }
+    }
+
     /// The same system with the LogUp-GKR sum bus: one stage, the `@gkr_*` hints lowered into a `BusIr`.
     #[test]
     fn simple_left_gkr_compiles_to_single_stage_bus_ir() {
