@@ -9,7 +9,7 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::error::{invalid, PilfflonkError, PilfflonkResult};
-use crate::field::{FqBytes, FrBytes, G1Affine, FIELD_BYTES, G1_BYTES};
+use crate::field::{FqBytes, FrBytes, G1Affine, FR_BYTES, G1_BYTES};
 use crate::global_info::PilfflonkGlobalInfo;
 use crate::json::JsonFile;
 use crate::layout::{q_pieces, LayoutEntry};
@@ -27,7 +27,7 @@ pub const PUBLICS_FILE: &str = "publics.json";
 /// The extension of a file that holds a proof's bytes, as `proof.bin`: [`Proof::read`].
 pub const PROOF_BYTES_EXTENSION: &str = "bin";
 
-/// A proof. Its bytes (`to_bytes`), as `gen_final_snark_proof` gives the FFLONK's, are in this
+/// A proof. Its bytes (`to_bytes`) are in this
 /// order, each point `x‖y` and each coordinate or scalar 32 bytes big-endian
 /// (pilfflonk/docs/formats.md#proof):
 ///
@@ -71,7 +71,7 @@ impl ProofShape {
     /// The length of the proof's bytes.
     pub fn byte_len(&self) -> usize {
         let scalars = self.n_evaluations + self.n_air_values + self.n_airgroup_values + self.n_proof_values + 2;
-        (self.n_commitments + 2) * G1_BYTES + scalars * FIELD_BYTES
+        (self.n_commitments + 2) * G1_BYTES + scalars * FR_BYTES
     }
 }
 
@@ -206,7 +206,7 @@ impl ByteReader<'_> {
     }
 
     fn scalar(&mut self) -> PilfflonkResult<FrBytes> {
-        FrBytes::from_be_bytes(self.take::<FIELD_BYTES>())
+        FrBytes::from_be_bytes(self.take::<FR_BYTES>())
     }
 
     fn points(&mut self, n: usize) -> PilfflonkResult<Vec<G1Affine>> {
@@ -420,7 +420,7 @@ impl ProofNames {
 
 /// The JSON view of a proof, `proof.json`: `{"protocol": "pilfflonk", "curve": "bn128",
 /// "polynomials": {name: [x, y, "1"]}, "evaluations": {name: value}}`
-/// (pilfflonk/docs/formats.md#proof), as `snark_proof_to_json` writes the FFLONK's and pil-fflonk
+/// (pilfflonk/docs/formats.md#proof), as pil-fflonk
 /// wrote its own. Keys in sorted order.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -494,6 +494,6 @@ mod tests {
     fn the_byte_length_follows_a6() {
         let shape =
             ProofShape { n_commitments: 3, n_evaluations: 5, n_air_values: 1, n_airgroup_values: 0, n_proof_values: 2 };
-        assert_eq!(shape.byte_len(), (3 + 2) * 64 + (5 + 1 + 2 + 2) * 32);
+        assert_eq!(shape.byte_len(), (3 + 2) * G1_BYTES + (5 + 1 + 2 + 2) * FR_BYTES);
     }
 }

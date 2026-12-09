@@ -31,7 +31,7 @@ pub const { constant.0 }_AIR_IDS: &[usize] = &[{ constant.3 }];
 use serde::Deserialize;
 use serde::Serialize;
 use serde_arrays;
-{{ if is_bn128 }}use proofman_fields::Bn128;
+{{ if is_bn128 }}use proofman_fields::{snark_field};
 {{ endif }}
 {{ for column in public_values.values_u64 }}{{ if column.array }}
 fn default_array_{column.name}() -> {column.type} \{

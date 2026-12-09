@@ -6,7 +6,7 @@
 #include <mutex>
 #include <vector>
 
-#include "alt_bn128.hpp"
+#include "pilfflonk_curve.hpp"
 #include "pilfflonk_fr.hpp"
 #include "pilfflonk_ntt.hpp"
 #include "polynomial.hpp"
@@ -20,7 +20,7 @@ namespace PilFflonk {
 // Internal to the prover; the verifier never sees it.
 constexpr unsigned int COSET_SHIFT = 5;
 
-// Moves BN128 columns between evaluations on the trace domain H (N = 2^nBits points), their
+// Moves columns of Fr between evaluations on the trace domain H (N = 2^nBits points), their
 // coefficients, and evaluations on the extended coset g·H' (N' = 2^nBitsExt points, N <= N').
 // Its transforms are Ntt's (pilfflonk_ntt.hpp), the values of ffiasm's FFT, around a scaling by the
 // powers of g for the coset ones.
@@ -48,7 +48,7 @@ constexpr unsigned int COSET_SHIFT = 5;
 // (AirKey::fixedEvaluations).
 class Lde {
 public:
-    using Engine = AltBn128::Engine;
+    using Engine = Curve::Engine;
     using Poly = Polynomial<Engine>;
 
     // Throws std::invalid_argument unless nBits <= nBitsExt <= MAX_NBITS_EXT, and

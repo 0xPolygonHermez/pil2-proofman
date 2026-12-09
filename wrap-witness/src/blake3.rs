@@ -9,7 +9,7 @@ use proofman_common::exec_format::{
     BLAKE3_WRAP_PARENT_BAND_KIND, BLAKE3_WRAP_RANGE_CHECK_BAND_KIND, RANGE_CHECK_CHUNK_BITS,
 };
 use proofman_fields::{Goldilocks, PrimeField64};
-use proofman_fields::Bn128 as Fr;
+use proofman_pilfflonk::curve::Fr;
 use proofman_pilfflonk::WrapBlock;
 use rayon::prelude::*;
 

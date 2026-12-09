@@ -13,6 +13,8 @@ categories = { workspace = true }
 path = "lib.rs"
 
 [dependencies]
+# The final SNARK wrap is over the curve pilfflonk is built for (curve::Fr).
+proofman-pilfflonk = { workspace = true }
 proofman-fields = { workspace = true }
 proofman-common = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
@@ -23,10 +25,11 @@ num-bigint = { workspace = true }
 tera = "1"
 
 [dev-dependencies]
+# The curve of the test ptaus (pilfflonk/tests/data/ptau.rs).
+proofman-starks-lib-c = { workspace = true }
 rand = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true, features = ["compress"] }
 # tests/common/wrap_key.rs sets up a wrap's pilfflonk key, on the official ptau of the tests.
 # Internal dev-deps are path only: cargo drops them on publish.
 pilfflonk-setup = { path = "../pilfflonk" }
-proofman-pilfflonk = { path = "../../pilfflonk" }

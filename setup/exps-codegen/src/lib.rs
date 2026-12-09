@@ -24,7 +24,7 @@
 //! * [`generate_all`]  — a provingKey dir -> every AIR's `.exps.so`.
 
 mod autotune;
-mod bn128;
+mod pilfflonk;
 mod check;
 mod emit;
 mod field;
@@ -296,22 +296,23 @@ pub fn generate_air(air_dir: &Path, cfg: &GenConfig) -> Result<PathBuf> {
     }
 }
 
-/// The pilfflonk (BN128) target for one AIR: `<base>.pilfflonkinfo.json` + `<base>.bin` ->
+/// The pilfflonk target for one AIR, over the curve its `.bin` is over: `<base>.pilfflonkinfo.json` + `<base>.bin` ->
 /// `<base>.exps.so` next to them, covering Q (cExpId). `Ok(None)` when the dry run leaves no
 /// library. The prover falls back to its interpreter for whatever the library does not cover.
 fn generate_pilfflonk(tc: &Toolchain, work: &Path, info_path: &Path, cfg: &GenConfig) -> Result<Option<PathBuf>> {
     let dir = info_path.parent().context("pilfflonkinfo without a directory")?;
     let fname = info_path.file_name().unwrap().to_string_lossy();
     let base = fname.strip_suffix(".pilfflonkinfo.json").context("not a pilfflonkinfo")?.to_string();
-    let info: bn128::PilfflonkInfo = serde_json::from_slice(&std::fs::read(info_path)?)
+    let info: pilfflonk::PilfflonkInfo = serde_json::from_slice(&std::fs::read(info_path)?)
         .with_context(|| format!("parsing {}", info_path.display()))?;
-    let bin = bn128::read_bin(&dir.join(format!("{base}.bin")))?;
+    let bin = pilfflonk::read_bin(&dir.join(format!("{base}.bin")))?;
     if bin.n_stages as u64 != info.n_stages {
         anyhow::bail!("{base}.bin has {} stages, its pilfflonkinfo {}", bin.n_stages, info.n_stages);
     }
     let sym = format!("pf_{}_b{}_e{}", info.name, info.n_bits, info.c_exp_id);
-    let nums = field::Bn128Numbers::new();
-    let q = bn128::build_ir(&bin, info.c_exp_id as u32, info.n_bits, &nums)?;
+    let tc = &tc.with_curve(bin.curve);
+    let nums = field::FrNumbers::new(bin.curve);
+    let q = pilfflonk::build_ir(&bin, info.c_exp_id as u32, info.n_bits, &nums)?;
     let q = if cfg.optimize {
         let (o, st) = opt::optimize(&q);
         if let Err(e) = check::equivalent(&q, &o, 3) {
@@ -335,7 +336,7 @@ fn generate_pilfflonk(tc: &Toolchain, work: &Path, info_path: &Path, cfg: &GenCo
         q
     };
     let cu = work.join(format!("gen_{sym}.cu"));
-    std::fs::write(&cu, bn128::emit_tu(&[(info.c_exp_id as u32, q)], &nums))?;
+    std::fs::write(&cu, pilfflonk::emit_tu(&[(info.c_exp_id as u32, q)], &nums))?;
     if cfg.dry_run {
         return Ok(None);
     }

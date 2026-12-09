@@ -20,8 +20,7 @@ use std::path::Path;
 use num_bigint::BigUint;
 use pil2_pilout::pilout::{self as pb, SymbolType};
 use pil_info::types::pilout_info::format_symbols;
-use pil_info::FieldCfg;
-use proofman_pilfflonk::field::FIELD_BYTES;
+use proofman_pilfflonk::field::FR_BYTES;
 use proofman_pilfflonk::global_info::MAX_NBITS;
 use proofman_pilfflonk::FrBytes;
 
@@ -145,7 +144,7 @@ impl FixedColumns {
         let io = SetupError::io(path);
         let file = File::create(path).map_err(SetupError::io(path))?;
         let mut writer = BufWriter::new(file);
-        let mut row = Vec::with_capacity(self.n_columns() * FIELD_BYTES);
+        let mut row = Vec::with_capacity(self.n_columns() * FR_BYTES);
         let result = (0..self.n_rows())
             .try_for_each(|i| {
                 row.clear();
@@ -167,20 +166,20 @@ impl FixedColumns {
         }
         let n_rows = 1usize << n_bits;
         let bytes = std::fs::read(path).map_err(SetupError::io(path))?;
-        let expected = n_rows.checked_mul(n_columns).and_then(|n| n.checked_mul(FIELD_BYTES));
+        let expected = n_rows.checked_mul(n_columns).and_then(|n| n.checked_mul(FR_BYTES));
         let Some(expected) = expected else {
             let reason = format!("{n_columns} columns of {n_rows} rows do not fit in memory");
             return Err(SetupError::ConstFile { path: path.to_path_buf(), reason });
         };
         if bytes.len() != expected {
             let reason = format!(
-                "{} bytes, not the {expected} of {n_columns} columns of {n_rows} rows of {FIELD_BYTES} bytes",
+                "{} bytes, not the {expected} of {n_columns} columns of {n_rows} rows of {FR_BYTES} bytes",
                 bytes.len()
             );
             return Err(SetupError::ConstFile { path: path.to_path_buf(), reason });
         }
         let mut columns = vec![Vec::with_capacity(n_rows); n_columns];
-        for (index, le) in bytes.as_chunks::<FIELD_BYTES>().0.iter().enumerate() {
+        for (index, le) in bytes.as_chunks::<FR_BYTES>().0.iter().enumerate() {
             let value = FrBytes::from_le_bytes(*le).map_err(|_| SetupError::ConstFile {
                 path: path.to_path_buf(),
                 reason: format!(
@@ -211,7 +210,7 @@ impl FixedColumns {
         let name = air.name.as_deref().unwrap_or_default();
         let path = dir.join(format!("{name}.fixed"));
         let n_rows = 1usize << n_bits;
-        let column_bytes = n_rows * FIELD_BYTES;
+        let column_bytes = n_rows * FR_BYTES;
         let len = std::fs::metadata(&path).map_err(SetupError::io(&path))?.len();
         if len % column_bytes as u64 == 0 && len < (n_columns * column_bytes) as u64 {
             let reason = format!(
@@ -276,7 +275,7 @@ fn column_names(pilout: &pb::PilOut, air: ValidAir<'_>) -> Result<Vec<Option<(St
     let symbols: Vec<pb::Symbol> = pilout.symbols.iter().filter(of_air).cloned().collect();
     // One per column, at its position in fixedCols (its stageId); the field only sets the
     // dimension of the columns of stage 2 or above.
-    let mut columns = format_symbols(&symbols, &[], &[], &[], &FieldCfg::bn128()).map_err(SetupError::Passes)?;
+    let mut columns = format_symbols(&symbols, &[], &[], &[], &crate::passes::field()).map_err(SetupError::Passes)?;
     columns.sort_by_key(|s| s.stage_id);
 
     let n_columns = air.air.fixed_cols.len();
@@ -340,10 +339,10 @@ fn place_external(
 /// if it is not below `r`.
 fn decode_pilout_value(bytes: &[u8]) -> Option<FrBytes> {
     let significant = &bytes[bytes.iter().position(|&b| b != 0).unwrap_or(bytes.len())..];
-    if significant.len() > FIELD_BYTES {
+    if significant.len() > FR_BYTES {
         return None;
     }
-    let mut le = [0u8; FIELD_BYTES];
+    let mut le = [0u8; FR_BYTES];
     for (to, from) in le.iter_mut().zip(significant.iter().rev()) {
         *to = *from;
     }

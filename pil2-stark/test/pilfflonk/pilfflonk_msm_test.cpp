@@ -10,14 +10,14 @@
 #include <stdexcept>
 #include <vector>
 
-#include "alt_bn128.hpp"
+#include "pilfflonk_curve.hpp"
 #include "pilfflonk_msm.hpp"
 
 namespace PilFflonkTest {
 
 namespace {
 
-using Engine = AltBn128::Engine;
+using Engine = PilFflonk::Curve::Engine;
 using FrElement = Engine::FrElement;
 using G1Point = Engine::G1Point;
 using G1PointAffine = Engine::G1PointAffine;

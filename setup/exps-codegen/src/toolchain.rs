@@ -9,6 +9,7 @@ use std::process::Command;
 
 const MAJOR_ARCHS: &[u32] = &[80, 86, 89, 90, 100, 120];
 
+#[derive(Clone)]
 pub struct Toolchain {
     pub arch_list: Vec<u32>,
     /// `-gencode …` flags (one pair per arch + forward-PTX), used by both compile and link.
@@ -177,7 +178,6 @@ impl Toolchain {
             s("starkpil/fri"),
             s("rapidsnark"),
             s("rapidsnark/polynomial"),
-            s("fflonk_setup"),
             "-I/usr/include".into(),
             "-I/usr/local/include".into(),
             "-I/usr/lib/x86_64-linux-gnu/openmpi/include".into(),
@@ -210,6 +210,14 @@ impl Toolchain {
         compile_flags.append(&mut incs);
 
         Ok(Toolchain { arch_list, gencode, compile_flags })
+    }
+
+    /// This toolchain building pilfflonk's device headers for `curve`: its defines in place of BN254's.
+    pub fn with_curve(&self, curve: crate::field::Curve) -> Toolchain {
+        let mut tc = self.clone();
+        tc.compile_flags.retain(|f| f != "-DFEATURE_BN254");
+        tc.compile_flags.extend(curve.nvcc_defines().iter().map(|d| d.to_string()));
+        tc
     }
 
     pub fn arch_summary(&self) -> String {

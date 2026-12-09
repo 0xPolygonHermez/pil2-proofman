@@ -118,10 +118,23 @@ TARGET_PILFFLONK_GPU_TEST := pilfflonkGpuTest
 TARGET_STIR_TEST := stirTests
 TARGET_POLYNOMIAL_TEST := polynomialTests
 
-BUILD_DIR := ./build
-BUILD_DIR_GPU := ./build-gpu
-LIB_DIR := ./lib
-LIB_DIR_GPU := ./lib-gpu
+# The pairing curve of pilfflonk (src/pilfflonk/pilfflonk_curve_select.hpp): BLS12_381, or BN254
+# (tests only). Each curve builds into directories of its own, so that their objects never mix.
+PILFFLONK_CURVE ?= BLS12_381
+CURVE_SUFFIX := -$(shell echo $(PILFFLONK_CURVE) | tr A-Z a-z)
+ifeq ($(PILFFLONK_CURVE),BN254)
+    # sppark's field of the curve's NTT and MSM (ntt/parameters.cuh), and their sources.
+    CURVE_NVCC_FEATURE := -DFEATURE_BN254
+    CURVE_GPU_SRCS := ./src/bn128/src/msm ./src/bn128/src/ntt
+else
+    CURVE_NVCC_FEATURE :=
+    CURVE_GPU_SRCS := ./src/bls12_381/gpu
+endif
+
+BUILD_DIR := ./build$(CURVE_SUFFIX)
+BUILD_DIR_GPU := ./build-gpu$(CURVE_SUFFIX)
+LIB_DIR := ./lib$(CURVE_SUFFIX)
+LIB_DIR_GPU := ./lib-gpu$(CURVE_SUFFIX)
 SRC_DIRS := ./src
 SETUP_DPNDS_DIR := src/bn128/src/ffiasm
 WITNESS_LIB := ./witness_lib
@@ -133,7 +146,7 @@ ASFLAGS := -f elf64
 CUDA_GRAPH ?= 1
 NVCCFLAGS := --expt-relaxed-constexpr -std=c++17 -Xcompiler -fPIC -Xcompiler -mavx2 -O3 $(CUDA_GENCODE_FLAGS) -DGL64_PARTIALLY_REDUCED -D__AVX2__ -D__USE_ASSEMBLY__ -D__ADX__ \
              -I./external/sppark/ff -I./external/sppark -I./external/sppark/util -I./external/sppark/ec -I./external/blst/src \
-             -DFEATURE_BN254 --diag-suppress 114
+             $(CURVE_NVCC_FEATURE) -DPILFFLONK_CURVE_$(PILFFLONK_CURVE) --diag-suppress 114
 ifeq ($(CUDA_GRAPH), 1)
     NVCCFLAGS += -DUSE_CUDA_GRAPH
 endif
@@ -155,7 +168,7 @@ ifeq ($(UNAME_S),Darwin)
     CXX      = clang++
     SDKPATH  = /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
     CPPFLAGS = -isysroot $(SDKPATH) -I$(HOMEBREW_PREFIX)/include -I$(HOMEBREW_PREFIX)/opt/libomp/include \
-        -I$(HOMEBREW_PREFIX)/opt/libsodium/include -MMD -MP $(INC_FLAGS)
+        -I$(HOMEBREW_PREFIX)/opt/libsodium/include -MMD -MP $(INC_FLAGS) -DPILFFLONK_CURVE_$(PILFFLONK_CURVE)
     CXXFLAGS = -std=c++17 -Wall -pthread -Wno-unused-label -Wno-vla-cxx-extension -fPIC \
         -Xpreprocessor -fopenmp -D__DARWIN_ARCH__
     LDFLAGS  = -rdynamic -L$(HOMEBREW_PREFIX)/lib -L$(HOMEBREW_PREFIX)/opt/libomp/lib \
@@ -170,7 +183,7 @@ else ifeq ($(UNAME_S),Linux)
     # Add MPI compiler flags if needed
     MPI_CPPFLAGS := $(shell which mpicc >/dev/null 2>&1 && mpicc --showme:compile 2>/dev/null || echo "")
     MPI_LDFLAGS := $(shell which mpicc >/dev/null 2>&1 && mpicc --showme:link 2>/dev/null || echo "")
-    CPPFLAGS = -I/usr/include -I/usr/local/include -MMD -MP $(INC_FLAGS)
+    CPPFLAGS = -I/usr/include -I/usr/local/include -MMD -MP $(INC_FLAGS) -DPILFFLONK_CURVE_$(PILFFLONK_CURVE)
     CXXFLAGS = -std=c++17 -Wall -pthread -Wno-unused-label -fPIC -fopenmp
     LDFLAGS  = -rdynamic -fopenmp -lsodium -lpthread -lgmp -lstdc++
     LDFLAGS_GPU := -lcudart -lsodium -lpthread -lgmp -lstdc++
@@ -220,15 +233,15 @@ endif
 # Define source files based on platform
 ifeq ($(UNAME_S),Darwin)
     # macOS - exclude assembly files (.asm)
-    SRCS_STARKS_LIB := $(shell find ./src/api/starks_api.* ./src/api/starks_backend.* ./src/api/pilfflonk_api.* ./src/pilfflonk ./src/bctree/build_const_tree.cpp ./src/goldilocks/src ./src/config ./src/starkpil ./src/XKCP ./src/rapidsnark/* ./src/bn128/src/ffiasm ./src/utils -name "*.cpp" -or -name "*.c" -or -name "*.cc")
+    SRCS_STARKS_LIB := $(shell find ./src/api/starks_api.* ./src/api/starks_backend.* ./src/api/pilfflonk_api.* ./src/pilfflonk ./src/bctree/build_const_tree.cpp ./src/goldilocks/src ./src/config ./src/starkpil ./src/XKCP ./src/rapidsnark/* ./src/bn128/src/ffiasm ./src/bls12_381/ffiasm ./src/utils -name "*.cpp" -or -name "*.c" -or -name "*.cc")
 SRCS_STARKS_LIB := $(filter-out ./src/starkpil/stir/tests/% ./src/rapidsnark/polynomial/tests/% ./src/starkpil/expressions/tests/%,$(SRCS_STARKS_LIB))  # gtest sources are not library sources
 else
     # Linux - include all files including assembly
-    SRCS_STARKS_LIB := $(shell find ./src/api/starks_api.* ./src/api/starks_backend.* ./src/api/pilfflonk_api.* ./src/pilfflonk ./src/bctree/build_const_tree.cpp ./src/goldilocks/src ./src/config ./src/starkpil ./src/XKCP ./src/rapidsnark/*  ./src/bn128/src/ffiasm ./src/utils -name "*.cpp" -or -name "*.c" -or -name "*.asm" -or -name "*.cc")
+    SRCS_STARKS_LIB := $(shell find ./src/api/starks_api.* ./src/api/starks_backend.* ./src/api/pilfflonk_api.* ./src/pilfflonk ./src/bctree/build_const_tree.cpp ./src/goldilocks/src ./src/config ./src/starkpil ./src/XKCP ./src/rapidsnark/*  ./src/bn128/src/ffiasm ./src/bls12_381/ffiasm ./src/utils -name "*.cpp" -or -name "*.c" -or -name "*.asm" -or -name "*.cc")
 SRCS_STARKS_LIB := $(filter-out ./src/starkpil/stir/tests/% ./src/rapidsnark/polynomial/tests/% ./src/starkpil/expressions/tests/%,$(SRCS_STARKS_LIB))  # gtest sources are not library sources
 endif
 SRCS_STARKS_LIB := $(filter-out %_gpu.cpp %_gpu.cc,$(SRCS_STARKS_LIB))
-SRCS_STARKS_LIB_GPU := $(shell find ./src/api/starks_api.* ./src/api/starks_backend.* ./src/api/pilfflonk_api.* ./src/pilfflonk ./src/bctree/build_const_tree.cpp ./src/goldilocks/src ./src/goldilocks/utils ./src/config ./src/starkpil ./src/XKCP ./src/bn128/src/msm ./src/bn128/src/ntt ./src/rapidsnark/*  ./src/bn128/src/ffiasm ./src/utils -name "*.cpp" -or -name "*.c" -or -name "*.asm" -or -name "*.cc" -or -name "*.cu")
+SRCS_STARKS_LIB_GPU := $(shell find ./src/api/starks_api.* ./src/api/starks_backend.* ./src/api/pilfflonk_api.* ./src/pilfflonk ./src/bctree/build_const_tree.cpp ./src/goldilocks/src ./src/goldilocks/utils ./src/config ./src/starkpil ./src/XKCP $(CURVE_GPU_SRCS) ./src/rapidsnark/*  ./src/bn128/src/ffiasm ./src/bls12_381/ffiasm ./src/utils -name "*.cpp" -or -name "*.c" -or -name "*.asm" -or -name "*.cc" -or -name "*.cu")
 SRCS_STARKS_LIB_GPU := $(filter-out ./src/starkpil/stir/tests/% ./src/rapidsnark/polynomial/tests/% ./src/starkpil/expressions/tests/%,$(SRCS_STARKS_LIB_GPU))  # gtest sources are not library sources
 # Sppark utility for GPU (provides gpu_props function)
 SPPARK_GPU_OBJ := $(BUILD_DIR_GPU)/external/sppark/util/all_gpus.o

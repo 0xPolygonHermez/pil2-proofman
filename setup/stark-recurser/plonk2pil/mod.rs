@@ -27,7 +27,7 @@ pub use r1cs::types as r1cs_types;
 use anyhow::{bail, Result};
 use proofman_common::exec_format::{ExecLayout, GATE_BAND_FORMAT_VERSION, GATE_BAND_HEADER_WORDS, GATE_BAND_WORDS};
 use proofman_common::hash_family::BLAKE3_WRAP_FAMILY;
-use proofman_fields::Bn128 as Fr;
+use proofman_pilfflonk::curve::Fr;
 
 use field::{PlonkField, R1csPrime};
 use r1cs::types::{r1cs_prime, read_r1cs_from_bytes, read_r1cs_header, PlonkOptions};
@@ -73,7 +73,7 @@ mod sealed {
     use anyhow::{bail, ensure, Result};
     use proofman_common::hash_family::BLAKE3_WRAP_FAMILY;
     use proofman_fields::{Goldilocks, PrimeField64};
-    use proofman_fields::Bn128 as Fr;
+    use proofman_pilfflonk::curve::Fr;
 
     use super::field::PlonkField;
     use super::packers;
@@ -113,7 +113,7 @@ mod sealed {
             ensure!(
                 options.hash_id != BLAKE3_WRAP_FAMILY,
                 "plonk2pil: the {BLAKE3_WRAP_FAMILY} family sets up an r1cs over {}, and this one is over Goldilocks",
-                "BN128"
+                proofman_pilfflonk::curve::NAME
             );
             packers::refuse_bn128_gates(r1cs)?;
             Ok(match setup_type {
@@ -258,13 +258,16 @@ pub fn plonk2pil<V: FixedValue>(r1cs_data: &[u8], setup_type: &str, options: &Pl
         R1csPrime::Goldilocks => bail!(
             "plonk2pil: an r1cs over Goldilocks is set up by the STARK recursion's families, into a PlonkResult, \
              and not by the {BLAKE3_WRAP_FAMILY} family, which is over {}",
-            "BN128"
+            proofman_pilfflonk::curve::NAME
         ),
         prime if prime == <Fr as PlonkField>::PRIME => bail!(
             "plonk2pil: an r1cs over {prime} is set up by the {BLAKE3_WRAP_FAMILY} family, into a PlonkResult<Fr>, \
              and not by the STARK recursion's families, which are over Goldilocks"
         ),
-        prime => bail!("plonk2pil: the r1cs is over {prime}, and this build's final SNARK is over {}", "BN128"),
+        prime => bail!(
+            "plonk2pil: the r1cs is over {prime}, and this build's final SNARK is over {}",
+            proofman_pilfflonk::curve::NAME
+        ),
     }
     let r1cs = read_r1cs_from_bytes::<V::Field>(r1cs_data)?;
     let res = V::setup(&r1cs, setup_type, options)?;
@@ -424,11 +427,14 @@ mod tests {
     fn an_r1cs_is_refused_in_a_field_it_is_not_over() {
         let gl = build_simple_r1cs_bytes();
         let err = read_r1cs_from_bytes::<Fr>(&gl).unwrap_err().to_string();
-        assert!(err.contains("over Goldilocks") && err.contains("BN128"), "{err}");
+        assert!(err.contains("over Goldilocks") && err.contains(proofman_pilfflonk::curve::NAME), "{err}");
 
         let r = <Fr as PlonkField>::PRIME.modulus_le();
         let err = read_r1cs_from_bytes::<Goldilocks>(&r1cs_bytes(&r, &one(32))).unwrap_err().to_string();
-        assert!(err.contains(&format!("over {}", "BN128")) && err.contains("Goldilocks"), "{err}");
+        assert!(
+            err.contains(&format!("over {}", proofman_pilfflonk::curve::NAME)) && err.contains("Goldilocks"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -530,7 +536,13 @@ mod tests {
             for hash_id in proofman_common::hash_family::FAMILIES {
                 let opts = PlonkOptions { hash_id: hash_id.to_string(), ..Default::default() };
                 let err = plonk2pil::<u64>(&bn128, setup_type, &opts).unwrap_err().to_string();
-                assert!(err.contains(&format!("an r1cs over {} is set up by the blake3Wrap family", "BN128")), "{err}");
+                assert!(
+                    err.contains(&format!(
+                        "an r1cs over {} is set up by the blake3Wrap family",
+                        proofman_pilfflonk::curve::NAME
+                    )),
+                    "{err}"
+                );
             }
         }
     }
@@ -544,7 +556,10 @@ mod tests {
         let err = plonk2pil::<Fr>(&goldilocks, "wrap", &wrap).unwrap_err().to_string();
         assert!(err.contains("an r1cs over Goldilocks is set up by the STARK recursion's families"), "{err}");
         let err = plonk2pil::<u64>(&goldilocks, "compressor", &wrap).unwrap_err().to_string();
-        assert!(err.contains(&format!("the blake3Wrap family sets up an r1cs over {}", "BN128")), "{err}");
+        assert!(
+            err.contains(&format!("the blake3Wrap family sets up an r1cs over {}", proofman_pilfflonk::curve::NAME)),
+            "{err}"
+        );
 
         let bn128 = r1cs_bytes(&<Fr as PlonkField>::PRIME.modulus_le(), &one(32));
         for hash_id in proofman_common::hash_family::FAMILIES {
@@ -788,11 +803,7 @@ mod tests {
         let header = [EXEC_MAGIC | EXEC_FORMAT_VERSION_WIDE, 1, 2, 1, 4, N_VARS as u64];
         assert_eq!(exec[..EXEC_WIDE_HEADER_WORDS], header, "n_adds, the 2 x 1 map, coef_words and n_vars");
         assert_eq!(exec[6..8], [7, 9], "the wires, a word each");
-        let r = num_bigint::BigUint::parse_bytes(
-            "21888242871839275222246405745257275088548364400416034343698204186575808495617".as_bytes(),
-            10,
-        )
-        .unwrap();
+        let r = num_bigint::BigUint::parse_bytes(proofman_pilfflonk::curve::R_DECIMAL.as_bytes(), 10).unwrap();
         let r_minus_1 = (r - 1u32).to_u64_digits();
         assert_eq!(exec[8..12], r_minus_1, "coef_l = r - 1");
         assert_eq!(exec[12..16], [0, 1 << 36, 0, 0], "coef_r = 2^100");
@@ -843,7 +854,7 @@ mod tests {
         assert!(
             err.contains(&format!(
                 "version 2 with 1-word coefficients, not version 3 with the 4-word ones of {}",
-                "BN128"
+                proofman_pilfflonk::curve::NAME
             )),
             "{err}"
         );

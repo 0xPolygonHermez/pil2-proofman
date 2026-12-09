@@ -34,7 +34,7 @@ use proofman_starks_lib_c::PilFflonkSrs;
 /// The curve's `r`, big-endian, as a pilout spells its base field.
 fn curve_r_be() -> Vec<u8> {
     use proofman_fields::{Field, PrimeField};
-    (proofman_fields::Bn128::NEG_ONE.as_canonical_biguint() + 1u32).to_bytes_be()
+    (proofman_pilfflonk::curve::Fr::NEG_ONE.as_canonical_biguint() + 1u32).to_bytes_be()
 }
 
 /// The commitment of the fixed `f` that packs `columns`, of 2^n_bits rows each, in that order, with
@@ -277,7 +277,7 @@ fn it_writes_the_proving_key_of_a_pilout() {
     // The SRS holds the largest degree, a's 6.
     let srs = fs::read(gi.srs_path(&proving_key)).unwrap();
     // Header section: n8q, q, n8r, r and the rest; a G1 point is 2 coordinates, a G2 point 4.
-    let fq = 32;
+    let fq = proofman_pilfflonk::curve::FQ_BYTES;
     assert_eq!(srs.len(), 12 + 3 * 12 + (56 + fq) + 6 * 2 * fq + 2 * 4 * fq);
     assert_eq!(
         gi.setup_params,
@@ -345,6 +345,10 @@ fn it_writes_the_proving_key_of_a_pilout() {
 /// (pilfflonk/docs/verifier.md#solidity-verifier).
 #[test]
 fn it_writes_the_solidity_verifier_of_the_vkey() {
+    // The EIP-2537 verifier is not written yet: Solidity is BN254's only.
+    if proofman_pilfflonk::curve::FIELD_NAME != "bn128" {
+        return;
+    }
     let out = proofman_setup(&["pilfflonk-solidity", "--help"]);
     assert!(out.status.success());
     let help = String::from_utf8_lossy(&out.stdout);
@@ -406,7 +410,7 @@ fn it_writes_the_proving_key_of_the_fibonacci_fixture() {
     let out = Command::new(env!("CARGO_BIN_EXE_proofman-setup"))
         .current_dir(&root)
         .args(["compile-pil", "-p", "pilfflonk/tests/fixtures/fibonacci/fibonacci.pil"])
-        .args(["-I", "pil2-components/lib/std/pil", "--field", "bn128"])
+        .args(["-I", "pil2-components/lib/std/pil", "--field", proofman_pilfflonk::curve::FIELD_NAME])
         .args(["-o", path(&pilout_path)])
         .output()
         .unwrap();
@@ -609,7 +613,14 @@ fn a_fixed_dir_sets_up_the_fibonacci_fixture_compiled_with_its_fixed_columns_to_
         fs::create_dir_all(pilout.parent().unwrap()).unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_proofman-setup"));
         command.current_dir(&root).args(["compile-pil", "-p", "pilfflonk/tests/fixtures/fibonacci/fibonacci.pil"]);
-        command.args(["-I", "pil2-components/lib/std/pil", "--field", "bn128", "-o", path(&pilout)]);
+        command.args([
+            "-I",
+            "pil2-components/lib/std/pil",
+            "--field",
+            proofman_pilfflonk::curve::FIELD_NAME,
+            "-o",
+            path(&pilout),
+        ]);
         if let Some(fixed) = fixed {
             command.args(["-u", path(fixed), "--fixed-to-file"]);
         }

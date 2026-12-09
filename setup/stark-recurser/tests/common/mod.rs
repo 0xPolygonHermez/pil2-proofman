@@ -89,7 +89,7 @@ pub fn compile_and_witness(dir: &Path, src: &Path, input: &Path) -> (Vec<u8>, Ve
     // --O1 keeps the linear constraints, which are what reach plonk2pil's sum gates.
     run(
         Command::new(circom())
-            .args(["--O1", "--r1cs", "--wasm", "--prime", "bn128", "-l"])
+            .args(["--O1", "--r1cs", "--wasm", "--prime", proofman_pilfflonk::curve::FIELD_NAME, "-l"])
             .arg(circuits_bn128())
             .arg(src)
             .arg("-o")

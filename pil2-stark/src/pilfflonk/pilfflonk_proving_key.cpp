@@ -234,8 +234,8 @@ GlobalInfo GlobalInfo::parse(const std::string &text) {
     if (globalInfo.u64(field(j, "formatVersion", ""), "formatVersion") != 1) {
         globalInfo.fail("formatVersion", "must be 1, the version this prover reads");
     }
-    if (globalInfo.str(field(j, "field", ""), "field") != "bn128") {
-        globalInfo.fail("field", "must be \"bn128\"");
+    if (globalInfo.str(field(j, "field", ""), "field") != Curve::FIELD_NAME) {
+        globalInfo.fail("field", std::string("must be \"") + Curve::FIELD_NAME + "\"");
     }
 
     GlobalInfo info;
@@ -488,7 +488,7 @@ std::vector<StdHint> stdHintsOf(const ExpressionsBin &bin, const PilfflonkInfo &
 AirDegrees airDegrees(const PilfflonkInfo &info, const std::string &name) {
     AirDegrees d{};
     if (info.nBits > MAX_NBITS_EXT) {
-        throw FormatError(name + ": nBits = " + std::to_string(info.nBits) + " exceeds 28");
+        throw FormatError(name + ": nBits = " + std::to_string(info.nBits) + " exceeds " + std::to_string(MAX_NBITS_EXT));
     }
     d.n = uint64_t(1) << info.nBits;
     for (const LayoutEntry &f : info.layout) {
@@ -507,8 +507,8 @@ AirDegrees airDegrees(const PilfflonkInfo &info, const std::string &name) {
     d.nBitsExt = ceilLog2(std::max(d.qCoefficients, d.n + d.maxOpenings + 1));
     if (d.nBitsExt > MAX_NBITS_EXT) {
         throw FormatError(name + ": the extended domain has 2^" + std::to_string(d.nBitsExt) +
-                          " points, and BN128's roots of unity allow at most 2^28 "
-                          "(pilfflonk/docs/protocol.md#degrees)");
+                          " points, and " + Curve::NAME + "'s roots of unity allow at most 2^" +
+                          std::to_string(MAX_NBITS_EXT) + " (pilfflonk/docs/protocol.md#degrees)");
     }
 
     // The pieces of Q. maxQDegree < qDeg when it splits Q, so (m − 1)·qStride < qDeg·N < qCoefficients:
@@ -788,7 +788,7 @@ void AirKey::loadFixed(const ConstantsSource &constants, GpuKey *gpu) {
     }
     fixedPolys.reserve(nConstants);
     for (uint64_t c = 0; c < nConstants; ++c) {
-        fixedPolys.emplace_back(Poly::fromReservedBuffer(AltBn128::Engine::engine, coefs + c * N, N));
+        fixedPolys.emplace_back(Poly::fromReservedBuffer(Curve::Engine::engine, coefs + c * N, N));
     }
     fixedCoefs = std::move(owned);
 }
@@ -932,7 +932,7 @@ std::vector<uint8_t> fixedCoefficientsOf(const uint8_t *constants, uint64_t byte
 #pragma omp parallel for
     for (uint64_t i = 0; i < total; ++i) {
         FrElement canonical;
-        AltBn128::Engine::engine.fr.fromMontgomery(canonical, coefs[i]);
+        Curve::Engine::engine.fr.fromMontgomery(canonical, coefs[i]);
         std::memcpy(out.data() + i * FR_BYTES, &canonical, FR_BYTES);
     }
     return out;

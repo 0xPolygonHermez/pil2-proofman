@@ -69,3 +69,11 @@ path = "../pilfflonk/bench/inputs.rs"
 [features]
 default = ["mpi"]
 mpi = ["proofman/mpi", "proofman-common/mpi"]
+# pilfflonk over BN254 instead of BLS12-381, for tests only (proofman-pilfflonk's feature).
+bn254 = [
+    "proofman-pilfflonk/bn254",
+    "pilfflonk-setup/bn254",
+    "pilfflonk-fibonacci/bn254",
+    "pilfflonk-connection/bn254",
+    "pilfflonk-all/bn254",
+]

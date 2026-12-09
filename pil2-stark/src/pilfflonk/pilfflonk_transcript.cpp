@@ -14,7 +14,7 @@ constexpr uint64_t SCALAR_BUFFER_BYTES = FR_BYTES;
 constexpr uint64_t POINT_BUFFER_BYTES = FQ_BYTES * 2 * 3;
 constexpr uint64_t MAX_BUFFER_BYTES = std::numeric_limits<int>::max();
 
-// Whether a canonical little-endian coordinate is below 2^192. RawFq::toRprBE writes only the
+// Whether a canonical little-endian coordinate is below 2^(8·FQ_BYTES − 64) (2^192 on BN254). RawFq::toRprBE writes only the
 // significant 64-bit words of a value, left-aligned, so it writes such a coordinate as a larger
 // number instead of as 32 big-endian bytes. Zero would come out right (the buffer starts zeroed),
 // but no point on the curve has a zero coordinate: 3 is not a square mod q, and the group has odd
@@ -34,13 +34,13 @@ AbsorbError decodeFr(const uint8_t bytes[FR_BYTES], FrElement &out) {
     if (!isCanonicalFr(bytes)) {
         return AbsorbError::NonCanonical;
     }
-    AltBn128::Engine::engine.fr.fromRprLE(out, bytes, FR_BYTES);
+    Curve::Engine::engine.fr.fromRprLE(out, bytes, FR_BYTES);
     return AbsorbError::None;
 }
 
 FrElement fromCanonicalFr(const uint8_t bytes[FR_BYTES]) {
     FrElement canonical;
-    for (int limb = 0; limb < RawFr::N64; ++limb) {
+    for (int limb = 0; limb < Curve::RawFr::N64; ++limb) {
         uint64_t value = 0;
         for (int byte = 7; byte >= 0; --byte) {
             value = (value << 8) | bytes[limb * 8 + byte];
@@ -48,14 +48,30 @@ FrElement fromCanonicalFr(const uint8_t bytes[FR_BYTES]) {
         canonical.v[limb] = value;
     }
     FrElement out;
-    AltBn128::Engine::engine.fr.toMontgomery(out, canonical);
+    Curve::Engine::engine.fr.toMontgomery(out, canonical);
     return out;
 }
 
 void encodeFr(const FrElement &element, uint8_t out[FR_BYTES]) {
     // toRprLE writes only the significant bytes.
     std::memset(out, 0, FR_BYTES);
-    AltBn128::Engine::engine.fr.toRprLE(element, out, FR_BYTES);
+    Curve::Engine::engine.fr.toRprLE(element, out, FR_BYTES);
+}
+
+bool inG1Subgroup(const G1Point &p) {
+    if constexpr (Curve::G1_COFACTOR_ONE) {
+        (void)p;
+        return true;
+    } else {
+        Curve::Engine &E = Curve::Engine::engine;
+        uint8_t r[FR_BYTES];
+        std::memcpy(r, FR_MODULUS_LE, FR_BYTES);
+        // Curve::mulByScalar takes its base by non-const reference.
+        G1Point base = p;
+        G1Point product;
+        E.g1.mulByScalar(product, base, r, FR_BYTES);
+        return E.g1.isZero(product);
+    }
 }
 
 AbsorbError decodeG1(const uint8_t bytes[G1_BYTES], G1Point &out) {
@@ -65,15 +81,15 @@ AbsorbError decodeG1(const uint8_t bytes[G1_BYTES], G1Point &out) {
         return AbsorbError::NonCanonical;
     }
 
-    AltBn128::Engine &E = AltBn128::Engine::engine;
-    AltBn128::Engine::G1PointAffine point;
+    Curve::Engine &E = Curve::Engine::engine;
+    Curve::Engine::G1PointAffine point;
     E.f1.fromRprLE(point.x, xBytes, FQ_BYTES);
     E.f1.fromRprLE(point.y, yBytes, FQ_BYTES);
     if (E.g1.isZero(point)) {
         return AbsorbError::Infinity;
     }
 
-    AltBn128::Engine::F1Element y2, x2, x3, rhs;
+    Curve::Engine::F1Element y2, x2, x3, rhs;
     E.f1.square(y2, point.y);
     E.f1.square(x2, point.x);
     E.f1.mul(x3, x2, point.x);
@@ -87,14 +103,17 @@ AbsorbError decodeG1(const uint8_t bytes[G1_BYTES], G1Point &out) {
     }
 
     E.g1.copy(out, point);
+    if (!inG1Subgroup(out)) {
+        return AbsorbError::NotInG1;
+    }
     return AbsorbError::None;
 }
 
 void encodeG1(const G1Point &point, uint8_t out[G1_BYTES]) {
-    AltBn128::Engine &E = AltBn128::Engine::engine;
+    Curve::Engine &E = Curve::Engine::engine;
     // ffiasm's curve functions take their points as non-const.
     G1Point projective = point;
-    AltBn128::Engine::G1PointAffine affine;
+    Curve::Engine::G1PointAffine affine;
     E.g1.copy(affine, projective);
     // toRprLE writes only the significant bytes.
     std::memset(out, 0, G1_BYTES);
@@ -102,7 +121,7 @@ void encodeG1(const G1Point &point, uint8_t out[G1_BYTES]) {
     E.f1.toRprLE(affine.y, out + FQ_BYTES, FQ_BYTES);
 }
 
-Transcript::Transcript() : transcript(AltBn128::Engine::engine) {
+Transcript::Transcript() : transcript(Curve::Engine::engine) {
 #ifndef __USE_ASSEMBLY__
     throw std::runtime_error("the transcript needs ffiasm's assembly backend, not built on this platform");
 #endif

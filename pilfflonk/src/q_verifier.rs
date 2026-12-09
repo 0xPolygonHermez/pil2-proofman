@@ -264,7 +264,7 @@ mod tests {
     /// The refusals of `qverifier.test.js`, with its reasons.
     #[test]
     fn it_refuses_what_the_verifier_refuses() {
-        let r = "21888242871839275222246405745257275088548364400416034343698204186575808495617";
+        let r = crate::field::R_DECIMAL;
         let refusals: Vec<(&str, Vec<Value>, &str)> = vec![
             ("no code", vec![], "no code"),
             ("an unknown op", vec![entry("div", 0, &[tmp(0), tmp(0)])], "op \"div\" is not add, sub, mul or copy"),

@@ -4,11 +4,11 @@
 #include <cstddef>
 #include <cstdint>
 
-#include "alt_bn128.hpp"
+#include "pilfflonk_curve.hpp"
 
 namespace PilFflonk {
 
-using FrElement = AltBn128::Engine::FrElement;
+using FrElement = Curve::Engine::FrElement;
 
 // Where the prover's blinding factors come from (pilfflonk/docs/protocol.md#blinding): the
 // coefficients of each b(X) in p'(X) = p(X) + (X^N − 1)·b(X). The prover draws them in a fixed

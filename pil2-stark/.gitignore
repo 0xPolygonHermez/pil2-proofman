@@ -6,6 +6,8 @@ runtime/*
 MyLogFile.log
 lib/
 lib-gpu/
+# Another curve than BN254 builds into lib-<curve>/ and lib-gpu-<curve>/ (Makefile CURVE_SUFFIX).
+lib-*/
 src/goldilocks/CudaArch.mk
 src/goldilocks/build/
 src/goldilocks/build_gpu/

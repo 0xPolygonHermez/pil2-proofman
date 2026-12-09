@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use pil2_stark_setup::output::witness_gen::WitnessTracker;
-use proofman_fields::Bn128 as Fr;
+use proofman_pilfflonk::curve::Fr;
 
 pub fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").canonicalize().expect("the repository root")
@@ -70,7 +70,7 @@ pub fn build_final(dir: &Path, circuit: &Path, libraries: &[PathBuf]) -> Vec<u8>
     fs::create_dir_all(&build).unwrap();
     // --O1 keeps the linear constraints, which plonk2pil's sum gates take.
     let mut compile = Command::new(circom());
-    compile.args(["--O1", "--r1cs", "--c", "--wasm", "--prime", "bn128"]);
+    compile.args(["--O1", "--r1cs", "--c", "--wasm", "--prime", proofman_pilfflonk::curve::FIELD_NAME]);
     for library in libraries {
         compile.arg("-l").arg(library);
     }

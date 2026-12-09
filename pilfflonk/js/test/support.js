@@ -6,8 +6,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { buildBn128 } from "ffjavascript";
-
+import { getCurve } from "../src/curves.js";
 import { PilFflonkInputError, frFromObject, g1FromObject, g2FromObject } from "../src/elements.js";
 import { verifyOpening } from "../src/shplonk.js";
 import { Keccak256Transcript } from "../src/transcript.js";
@@ -39,9 +38,9 @@ export function loadFixtures(dir) {
         .map((name) => JSON.parse(readFileSync(join(dir, name), "utf8")));
 }
 
-// Single-threaded: no workers to terminate, and fast enough for these sizes.
-export async function newCurve() {
-    return await buildBn128(true);
+// Single-threaded: no workers to terminate, and fast enough for these sizes. BN128 unless named.
+export async function newCurve(name = "bn128") {
+    return await getCurve(name);
 }
 
 // The fixture's transcript in terms of its fields rather than its script

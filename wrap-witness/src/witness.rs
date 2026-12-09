@@ -7,7 +7,7 @@ use std::path::Path;
 
 use proofman_common::exec_format::ExecFile;
 use proofman_common::final_witness::{FinalWitnessLibrary, FINAL_WITNESS_VALUE_BYTES};
-use proofman_fields::Bn128 as Fr;
+use proofman_pilfflonk::curve::Fr;
 use proofman_pilfflonk::{
     AirInstanceRef, AirShape, ExecStatic, ExecWitness, FrBytes, InstanceWitness, Stage1Witness, Witness, WitnessShape,
 };

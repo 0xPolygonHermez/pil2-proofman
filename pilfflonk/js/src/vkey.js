@@ -30,7 +30,7 @@ import { challengesMap, checkQVerifier } from "./qverifier.js";
 import { MAX_NBITS, checkLayout } from "./shplonk.js";
 
 export const PROTOCOL = "pilfflonk";
-export const CURVE = "bn128";
+export { DEFAULT_CURVE as CURVE } from "./curves.js";
 export const FORMAT_VERSION = 1;
 export const DIGEST_DOMAIN = "pilfflonk-v1";
 
@@ -213,7 +213,7 @@ export function fromObjectVk(curve, vkObject) {
     if (missing.length > 0) fail(`no ${missing.join(", ")}`);
 
     if (vkObject.protocol !== PROTOCOL) fail(`protocol ${show(vkObject.protocol)} is not ${PROTOCOL}`);
-    if (vkObject.curve !== CURVE) fail(`curve ${show(vkObject.curve)} is not ${CURVE}`);
+    if (vkObject.curve !== curve.name) fail(`curve ${show(vkObject.curve)} is not ${curve.name}`);
     if (vkObject.formatVersion !== FORMAT_VERSION) {
         fail(`formatVersion ${show(vkObject.formatVersion)} is not supported; this verifier reads ${FORMAT_VERSION}`);
     }

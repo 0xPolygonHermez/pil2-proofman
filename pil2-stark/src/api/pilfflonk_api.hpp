@@ -5,7 +5,7 @@
 
 #include "../pilfflonk/pilfflonk_wrap_exec.hpp"
 
-// C API of the pilfflonk BN128 backend. The Rust side declares it by hand in
+// C API of the pilfflonk backend, over the curve it is built for (pilfflonk_curve_select.hpp). The Rust side declares it by hand in
 // provers/starks-lib-c/bindings_pilfflonk.rs: keep both in sync.
 //
 // Conventions:
@@ -17,7 +17,7 @@
 // - Functions that create an object return NULL on failure; every other function returns one of
 //   the status codes below. No function exits or aborts the process, with one exception: on the
 //   GPU (pilfflonk_ctx_new_on), a CUDA failure inside the GPU helpers it reuses (out of device
-//   memory, a lost device) aborts it, as it does in the PLONK GPU prover
+//   memory, a lost device) aborts it
 //   (pilfflonk/docs/performance.md#selection-memory-and-errors).
 // - After a failure, pilfflonk_last_error() describes it and pilfflonk_last_status() returns its
 //   status, which is how a function that returns NULL tells why.
@@ -50,7 +50,7 @@ extern "C" {
     // pilfflonk/docs/performance.md#gpu). The proofs are the same, bit for bit, on either.
     enum pilfflonk_device {
         PILFFLONK_DEVICE_CPU = 0, // ffiasm's MSM and FFT
-        PILFFLONK_DEVICE_GPU = 1, // the GPU's MSM and NTT of src/bn128/src/{msm,ntt}, on pilfflonk_gpu_set_device's
+        PILFFLONK_DEVICE_GPU = 1, // the curve's sppark MSM and NTT, on pilfflonk_gpu_set_device's
     };
 
     // Why the most recent other pilfflonk_* call on the calling thread failed; empty if it
@@ -123,7 +123,7 @@ extern "C" {
     // is never left half written.
     // PILFFLONK_ERR_INVALID_ARGUMENT if a path is NULL, if n_g1 is 0 or above 2^32 - 1, or if the
     // ptau has fewer than n_g1 powers [τ^i]₁; PILFFLONK_ERR_IO if a file cannot be opened, read or
-    // written; PILFFLONK_ERR_FORMAT if the ptau is not a BN128 one, a section is missing or cut
+    // written; PILFFLONK_ERR_FORMAT if the ptau is not one of the curve, a section is missing or cut
     // short, or a point is not valid.
     int pilfflonk_srs_from_ptau(const char *ptau_path, uint64_t n_g1, const char *srs_path);
 

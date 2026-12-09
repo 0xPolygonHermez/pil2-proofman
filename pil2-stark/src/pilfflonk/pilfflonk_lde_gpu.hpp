@@ -4,7 +4,7 @@
 // The LDE on the device: Lde's coset transforms (pilfflonk_lde.hpp) on data in device memory, and
 // Q's on a key on the GPU (LdeGpu). Only a library built with the GPU (__USE_CUDA__) has it, in
 // pilfflonk_lde_gpu.cpp; it calls the kernels of pilfflonk_lde.cu, sppark's NTT (transformOnDevice)
-// and the PLONK GPU prover's tables of powers (gpu_plonk_precompute_omega_tables_async), on the
+// and the tables of powers (pilfflonk_gpu_power_tables_async), on the
 // device's legacy default stream, as pilfflonk_key_gpu.hpp says.
 //
 // The results are the CPU's Lde's bit for bit: the same fold, scaling and transforms, each value the

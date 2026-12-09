@@ -1,6 +1,6 @@
 // The device side of an Opening (pilfflonk_opening_gpu.hpp): compiled into the GPU library only (the
 // Makefile's %_gpu.cpp rule), with g++. It calls the kernels of pilfflonk_shplonk.cu and
-// pilfflonk_kernels.cu, and the PLONK GPU prover's helpers (rapidsnark/plonk_prover.cu), through
+// pilfflonk_kernels.cu, and the CUDA runtime's helpers (pilfflonk_device.cu), through
 // their C linkage.
 #include "pilfflonk_opening_gpu.hpp"
 
@@ -20,9 +20,9 @@ namespace PilFflonk {
 
 namespace {
 
-using Engine = AltBn128::Engine;
+using Engine = Curve::Engine;
 
-// The block of gpu_plonk_precompute_omega_tables_async's tables: x^(256·b), and x^t for t < 256.
+// The block of pilfflonk_gpu_power_tables_async's tables: x^(256·b), and x^t for t < 256.
 constexpr uint64_t TABLE_BLOCK = 256;
 // From this many offsets an f_i's components are divided by Z_{T_i} on a coset (two NTTs each), not by
 // one scan per offset.
@@ -278,8 +278,8 @@ ShplonkProver::Evaluations OpeningGpu::evaluate(const ShplonkProver &prover) con
     FrElement *tables = at<FrElement>(w.scratch);
     for (uint64_t p = 0; p < points.size(); ++p) {
         FrElement *blocks = tables + p * perPoint;
-        gpu_plonk_precompute_omega_tables_async(blocks, blocks + nBlocks, &points[p], TABLE_BLOCK,
-                                                static_cast<uint32_t>(nBlocks), nullptr);
+        pilfflonk_gpu_power_tables_async(blocks, blocks + nBlocks, &points[p], TABLE_BLOCK,
+                                         static_cast<uint32_t>(nBlocks), nullptr);
     }
 
     // Offset-major, as the prover's evaluations.
@@ -384,10 +384,10 @@ bool OpeningGpu::divideOnCoset(const ShplonkProver &prover, uint64_t i, uint64_t
     FrElement shift, shiftInverse;
     fr.set(shift, COSET_SHIFT); // pilfflonk_lde.hpp
     fr.inv(shiftInverse, shift);
-    gpu_plonk_precompute_omega_tables_async(c.blocks, c.powers, &shift, TABLE_BLOCK, static_cast<uint32_t>(nBlocks),
-                                            nullptr);
-    gpu_plonk_precompute_omega_tables_async(c.inverseBlocks, c.inversePowers, &shiftInverse, TABLE_BLOCK,
-                                            static_cast<uint32_t>(nBlocks), nullptr);
+    pilfflonk_gpu_power_tables_async(c.blocks, c.powers, &shift, TABLE_BLOCK, static_cast<uint32_t>(nBlocks),
+                                     nullptr);
+    pilfflonk_gpu_power_tables_async(c.inverseBlocks, c.inversePowers, &shiftInverse, TABLE_BLOCK,
+                                     static_cast<uint32_t>(nBlocks), nullptr);
 
     // 1/Z(Y) on the coset, Z = Π_s (Y − ξ·ω_N^s).
     std::vector<FrElement> z(m + 1, fr.zero());

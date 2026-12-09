@@ -13,58 +13,64 @@ namespace PilFflonk {
 
 namespace {
 
-using Engine = AltBn128::Engine;
+using Engine = Curve::Engine;
 using Point = Engine::G1Point;
 using Affine = Engine::G1PointAffine;
 using Fe = Engine::F1Element;
 
 
-// q, the BN128 base field modulus, little-endian limbs.
-constexpr uint64_t Q[4] = {0x3c208c16d87cfd47ULL, 0x97816a916871ca8dULL, 0xb85045b68181585dULL,
-                           0x30644e72e131a029ULL};
+// Fq's 64-bit limbs, and q in them, little-endian.
+constexpr int NQ = Curve::RawFq::N64;
+constexpr const uint64_t (&Q)[NQ] = Curve::FQ_RAW_MODULUS;
 
 inline void addq(Fe &r, const Fe &a, const Fe &b) {
-    unsigned long long s[4], d[4];
+    unsigned long long s[NQ], d[NQ];
     unsigned char c = 0;
-    c = _addcarry_u64(c, a.v[0], b.v[0], &s[0]);
-    c = _addcarry_u64(c, a.v[1], b.v[1], &s[1]);
-    c = _addcarry_u64(c, a.v[2], b.v[2], &s[2]);
-    _addcarry_u64(c, a.v[3], b.v[3], &s[3]); // q < 2^254: no carry out
+    for (int i = 0; i < NQ; ++i) {
+        c = _addcarry_u64(c, a.v[i], b.v[i], &s[i]); // q < 2^(64·NQ − 1): no carry out
+    }
     unsigned char br = 0;
-    br = _subborrow_u64(br, s[0], Q[0], &d[0]);
-    br = _subborrow_u64(br, s[1], Q[1], &d[1]);
-    br = _subborrow_u64(br, s[2], Q[2], &d[2]);
-    br = _subborrow_u64(br, s[3], Q[3], &d[3]);
+    for (int i = 0; i < NQ; ++i) {
+        br = _subborrow_u64(br, s[i], Q[i], &d[i]);
+    }
     const uint64_t keep = -uint64_t(br); // all ones if s < q
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < NQ; ++i) {
         r.v[i] = (s[i] & keep) | (d[i] & ~keep);
     }
 }
 
 inline void subq(Fe &r, const Fe &a, const Fe &b) {
-    unsigned long long d[4], e[4];
+    unsigned long long d[NQ], e[NQ];
     unsigned char br = 0;
-    br = _subborrow_u64(br, a.v[0], b.v[0], &d[0]);
-    br = _subborrow_u64(br, a.v[1], b.v[1], &d[1]);
-    br = _subborrow_u64(br, a.v[2], b.v[2], &d[2]);
-    br = _subborrow_u64(br, a.v[3], b.v[3], &d[3]);
+    for (int i = 0; i < NQ; ++i) {
+        br = _subborrow_u64(br, a.v[i], b.v[i], &d[i]);
+    }
     const uint64_t mask = -uint64_t(br);
     unsigned char c = 0;
-    c = _addcarry_u64(c, d[0], Q[0] & mask, &e[0]);
-    c = _addcarry_u64(c, d[1], Q[1] & mask, &e[1]);
-    c = _addcarry_u64(c, d[2], Q[2] & mask, &e[2]);
-    _addcarry_u64(c, d[3], Q[3] & mask, &e[3]);
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < NQ; ++i) {
+        c = _addcarry_u64(c, d[i], Q[i] & mask, &e[i]);
+    }
+    for (int i = 0; i < NQ; ++i) {
         r.v[i] = e[i];
     }
 }
 
-inline void mulq(Fe &r, const Fe &a, const Fe &b) { Fq_rawMMul(r.v, a.v, b.v); }
-inline void sqrq(Fe &r, const Fe &a) { Fq_rawMSquare(r.v, a.v); }
+inline void mulq(Fe &r, const Fe &a, const Fe &b) { Curve::fqRawMul(r.v, a.v, b.v); }
+inline void sqrq(Fe &r, const Fe &a) { Curve::fqRawSquare(r.v, a.v); }
 inline bool eqq(const Fe &a, const Fe &b) {
-    return ((a.v[0] ^ b.v[0]) | (a.v[1] ^ b.v[1]) | (a.v[2] ^ b.v[2]) | (a.v[3] ^ b.v[3])) == 0;
+    uint64_t diff = 0;
+    for (int i = 0; i < NQ; ++i) {
+        diff |= a.v[i] ^ b.v[i];
+    }
+    return diff == 0;
 }
-inline bool zeroq(const Fe &a) { return (a.v[0] | a.v[1] | a.v[2] | a.v[3]) == 0; }
+inline bool zeroq(const Fe &a) {
+    uint64_t bits = 0;
+    for (int i = 0; i < NQ; ++i) {
+        bits |= a.v[i];
+    }
+    return bits == 0;
+}
 inline void negq(Fe &r, const Fe &a) {
     if (zeroq(a)) {
         r = a;
@@ -77,7 +83,9 @@ inline void negq(Fe &r, const Fe &a) {
 
 // 1/a = a^(q−2) (a != 0), by a fixed window of 4 bits: no allocation, unlike ffiasm's mpz inverse.
 void invq(Fe &r, const Fe &a) {
-    constexpr uint64_t E[4] = {Q[0] - 2, Q[1], Q[2], Q[3]};
+    uint64_t E[NQ];
+    std::memcpy(E, Q, sizeof(E));
+    E[0] -= 2; // q is odd and above 2: no borrow
     Fe table[16];
     table[0] = Engine::engine.f1.one();
     table[1] = a;
@@ -86,7 +94,7 @@ void invq(Fe &r, const Fe &a) {
     }
     Fe acc = table[0];
     bool started = false;
-    for (int nib = 63; nib >= 0; --nib) {
+    for (int nib = 16 * NQ - 1; nib >= 0; --nib) {
         const uint64_t d = (E[nib / 16] >> (4 * (nib % 16))) & 15;
         if (started) {
             sqrq(acc, acc);
@@ -106,6 +114,12 @@ void invq(Fe &r, const Fe &a) {
     r = acc;
 }
 
+// A canonical scalar's 64-bit limbs, and the bits its windows cover: r's, and one clear above them
+// for the top window's carry.
+constexpr uint32_t SCALAR_LIMBS = Curve::RawFr::N64;
+constexpr uint32_t SCALAR_BITS = Curve::FR_BITS + 1;
+static_assert(SCALAR_BITS <= 64 * SCALAR_LIMBS, "the windows read the limbs only");
+
 // The signed-digit windows of c bits: digit w of a scalar is raw_w + carry_w, made negative (−2^c,
 // carry out) from half = 2^(c−1) on, but in the top window, which absorbs the last carry.
 struct Digits {
@@ -114,16 +128,16 @@ struct Digits {
     uint64_t mask;
     uint64_t half;
 
-    explicit Digits(uint32_t _c) : c(_c), windows((255 + _c - 1) / _c), mask((uint64_t(1) << _c) - 1), half(uint64_t(1) << (_c - 1)) {}
+    explicit Digits(uint32_t _c) : c(_c), windows((SCALAR_BITS + _c - 1) / _c), mask((uint64_t(1) << _c) - 1), half(uint64_t(1) << (_c - 1)) {}
 
     uint64_t raw(const uint64_t *s, uint32_t w) const {
         const uint32_t o = w * c;
-        if (o >= 256) {
+        if (o >= 64 * SCALAR_LIMBS) {
             return 0;
         }
         const uint32_t word = o >> 6, sh = o & 63;
         uint64_t v = s[word] >> sh;
-        if (sh + c > 64 && word + 1 < 4) {
+        if (sh + c > 64 && word + 1 < SCALAR_LIMBS) {
             v |= s[word + 1] << (64 - sh);
         }
         return v & mask;
@@ -344,7 +358,7 @@ uint32_t chooseWindow(uint64_t n, uint64_t threads) {
     uint32_t best = 2;
     double bestCost = 1e300;
     for (uint32_t c = 2; c <= 16; ++c) {
-        const uint64_t W = (255 + c - 1) / c;
+        const uint64_t W = (SCALAR_BITS + c - 1) / c;
         const uint64_t P = std::max<uint64_t>(1, (4 * threads + W - 1) / W);
         // An inversion per batch, ~60 additions' worth.
         const double K = std::max<double>(16, std::min<double>(MAX_BATCH, double(uint64_t(1) << (c - 1)) / 8));
@@ -366,19 +380,20 @@ Point msm(const Affine *bases, const uint64_t *scalars, uint64_t n) {
     if (n == 0) {
         return result;
     }
-    // The signed digits index buckets for scalars below 2^254 only: one above would write past them.
+    // The signed digits index buckets for scalars below 2^FR_BITS only: one above would write past them.
+    constexpr uint32_t TOP_SHIFT = Curve::FR_BITS - 64 * (SCALAR_LIMBS - 1);
     bool wide = false;
 #pragma omp parallel for reduction(|| : wide)
     for (uint64_t i = 0; i < n; ++i) {
-        wide = wide || (scalars[4 * i + 3] >> 62) != 0;
+        wide = wide || (scalars[SCALAR_LIMBS * i + SCALAR_LIMBS - 1] >> TOP_SHIFT) != 0;
     }
     if (wide) {
-        throw std::invalid_argument("msm: a scalar is not canonical (not below 2^254)");
+        throw std::invalid_argument("msm: a scalar is not canonical (not below 2^" + std::to_string(Curve::FR_BITS) + ")");
     }
     const uint64_t threads = omp_get_max_threads();
     if (n < 256) {
         E.g1.multiMulByScalar(result, const_cast<Affine *>(bases),
-                              reinterpret_cast<uint8_t *>(const_cast<uint64_t *>(scalars)), 32,
+                              reinterpret_cast<uint8_t *>(const_cast<uint64_t *>(scalars)), 8 * SCALAR_LIMBS,
                               static_cast<unsigned int>(n));
         return result;
     }
@@ -399,7 +414,7 @@ Point msm(const Affine *bases, const uint64_t *scalars, uint64_t n) {
             const uint64_t lo = (t / W) * chunk, hi = std::min(n, lo + chunk);
             buckets.reset();
             for (uint64_t i = lo; i < hi; ++i) {
-                const int64_t d = digits.digit(scalars + 4 * i, w);
+                const int64_t d = digits.digit(scalars + SCALAR_LIMBS * i, w);
                 if (d == 0) {
                     continue;
                 }

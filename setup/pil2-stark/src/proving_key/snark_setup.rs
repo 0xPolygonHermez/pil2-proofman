@@ -23,10 +23,7 @@ use pilfflonk_setup::command::{DEFAULT_MAX_Q_DEGREE, PROVING_KEY_DIR};
 use pilfflonk_setup::solidity::VERIFIER_SOL_FILE;
 use pilfflonk_setup::{run_setup_pilfflonk_with_external_fixed, ExternalFixedColumn, SetupPilfflonkOptions};
 use proofman_common::hash_family::BLAKE3_WRAP_FAMILY;
-use proofman_fields::Bn128 as Fr;
-
-const FIELD_NAME: &str = "bn128";
-const CURVE_NAME: &str = "BN128";
+use proofman_pilfflonk::curve::{Fr, FIELD_NAME, NAME as CURVE_NAME};
 use proofman_pilfflonk::{CalldataLayout, FrBytes, JsonFile, PilfflonkGlobalInfo, Vkey};
 use crate::types::stark_struct::{generate_stark_struct, StarkSettings};
 
