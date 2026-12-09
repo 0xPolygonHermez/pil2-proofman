@@ -18,6 +18,8 @@ use super::common::MlParams;
 pub trait MlPcs {
     /// A committed matrix of columns (carries the encoded codewords + Merkle tree).
     type Commitment;
+    /// The committed batched column `Φ` (the oracle the opening folds first).
+    type BatchedCommitment;
     /// The opening proof produced by [`open`](MlPcs::open) and checked by [`verify`](MlPcs::verify).
     type OpeningProof: serde::Serialize + serde::de::DeserializeOwned + Clone + std::fmt::Debug;
 
@@ -33,6 +35,13 @@ pub trait MlPcs {
     /// Load a commitment written by [`save_commitment`](MlPcs::save_commitment).
     fn load_commitment(path: &std::path::Path) -> Result<Self::Commitment, MlError>;
 
+    /// Commit `Φ` (its hypercube MLE table); its root is absorbed before the
+    /// opening reduction draws `u`.
+    fn commit_batched(phi_table: &[Ext], params: &MlParams) -> Self::BatchedCommitment;
+
+    /// Merkle root of the batched commitment.
+    fn batched_root(commitment: &Self::BatchedCommitment) -> [Goldilocks; 4];
+
     /// Prove `Σ_b Φ(b)·eq(b, u) = σ`. `phi_table` is the hypercube MLE table of
     /// `Φ` and `point` the evaluation point `u`; `matrices` are the
     /// commitments anchoring the query phase.
@@ -41,6 +50,7 @@ pub trait MlPcs {
         transcript: &mut MlTranscript,
         phi_table: Vec<Ext>,
         point: &[Ext],
+        phi: &Self::BatchedCommitment,
         matrices: &[&Self::Commitment],
     ) -> Self::OpeningProof;
 
@@ -53,6 +63,7 @@ pub trait MlPcs {
         n_vars: usize,
         sigma: Ext,
         proof: &Self::OpeningProof,
+        phi_root: &[Goldilocks; 4],
         stage_roots: &[[Goldilocks; 4]],
         stage_n_cols: &[usize],
         column_coeffs: &[Ext],
@@ -66,6 +77,9 @@ pub type Pcs = crate::pcs::Whir;
 
 /// The active scheme's commitment type (`<Pcs as MlPcs>::Commitment`).
 pub type PcsCommitment = <Pcs as MlPcs>::Commitment;
+
+/// The active scheme's batched-commitment type.
+pub type PcsBatchedCommitment = <Pcs as MlPcs>::BatchedCommitment;
 
 /// The active scheme's opening-proof type (`<Pcs as MlPcs>::OpeningProof`).
 pub type PcsOpening = <Pcs as MlPcs>::OpeningProof;

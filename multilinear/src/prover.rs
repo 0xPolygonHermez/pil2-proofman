@@ -38,6 +38,8 @@ pub struct MlProof {
     pub claims: Vec<Vec<Ext>>,
     /// Proof-of-work nonce before the batching challenges `δ, γ` (0 at 0 bits).
     pub batching_nonce: u64,
+    /// Merkle root of the committed batched column `Φ = Σ_j δ^j f_j`.
+    pub phi_root: [Goldilocks; 4],
     /// Opening-reduction round polynomials.
     pub reduction_round_polys: Vec<Vec<Ext>>,
     pub opening: PcsOpening,
@@ -377,6 +379,11 @@ pub fn prove_air(
         crate::par::zip_for_each_mut(&mut w_table, table, |o, v| *o += *wt * *v);
     }
 
+    // Commit Φ before `u` is drawn; block 1 of the opening folds this oracle.
+    let phi_commit = Pcs::commit_batched(&phi_table, params);
+    let phi_root = Pcs::batched_root(&phi_commit);
+    transcript.absorb_root(&phi_root);
+
     // Opening reduction: one plain sumcheck of `Σ_b Φ(b)·W(b) = σ` collapses
     // every (column, kernel) claim to evaluations at its challenge point `u`;
     // the sharing of challenges is what makes all claims land on one point.
@@ -401,7 +408,7 @@ pub fn prove_air(
     matrices.extend(const_matrix);
     matrices.extend(custom_matrices.iter());
 
-    let opening = Pcs::open(params, &mut transcript, phi_table, &u, &matrices);
+    let opening = Pcs::open(params, &mut transcript, phi_table, &u, &phi_commit, &matrices);
     timer_stop_and_log_debug!(ML_PROVE_OPENING);
 
     Ok(MlProof {
@@ -415,6 +422,7 @@ pub fn prove_air(
         bus: bus_proof,
         claims,
         batching_nonce,
+        phi_root,
         reduction_round_polys,
         opening,
         publics: publics.to_vec(),

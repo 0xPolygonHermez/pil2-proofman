@@ -267,6 +267,7 @@ pub fn verify_air(
     if proof.reduction_round_polys.len() != n {
         return Err(MlError::Malformed(format!("expected {n} opening-reduction round polynomials")));
     }
+    transcript.absorb_root(&proof.phi_root);
     let mut red_claim = sigma;
     let mut u = Vec::with_capacity(n);
     for (t, evals) in proof.reduction_round_polys.iter().enumerate() {
@@ -305,7 +306,18 @@ pub fn verify_air(
     roots.extend(proof.custom_roots.iter().copied());
     stage_n_cols.extend(ir.custom_commits.iter().map(|c| c.n_cols as usize));
 
-    Pcs::verify(params, &mut transcript, n, phi_at_u, &proof.opening, &roots, &stage_n_cols, &col_coeffs, &u)?;
+    Pcs::verify(
+        params,
+        &mut transcript,
+        n,
+        phi_at_u,
+        &proof.opening,
+        &proof.phi_root,
+        &roots,
+        &stage_n_cols,
+        &col_coeffs,
+        &u,
+    )?;
 
     Ok(())
 }
@@ -512,7 +524,7 @@ mod tests {
 
     /// Bus + univariate skip: the bus reduction point coexists with the skip-form
     /// zerocheck kernels. l = 2 also runs blake3 trees, stored last levels and the
-    /// batching grind, and rejects a wrong batching nonce.
+    /// batching grind, and rejects a wrong batching nonce or Φ root.
     #[test]
     fn bus_prove_verify_roundtrip_with_skip() {
         let n_bits = 5;
@@ -530,9 +542,12 @@ mod tests {
                 prove_air(&ir, &witness, &consts, None, &[], None, &[], seed, &[], &[Ext::ZERO], &[]).expect("prove");
             verify_air(&ir, &proof, &[], None, seed, None).unwrap_or_else(|e| panic!("verify l={l}: {e}"));
             if l == 2 {
-                let mut bad = proof;
+                let mut bad = proof.clone();
                 bad.batching_nonce += 1;
                 assert!(verify_air(&ir, &bad, &[], None, seed, None).is_err(), "wrong batching nonce must fail");
+                let mut bad = proof;
+                bad.phi_root[0] += Goldilocks::ONE;
+                assert!(verify_air(&ir, &bad, &[], None, seed, None).is_err(), "tampered Φ root must fail");
             }
         }
     }

@@ -356,7 +356,7 @@ pub fn ml_skip_bits(ir: &AirIr) -> usize {
     l
 }
 
-/// The WHIR fold schedule for an `n_bits`-variate opening: `k1` (the stage trees' fibre
+/// The WHIR fold schedule for an `n_bits`-variate opening: `k1` (Φ's fibre
 /// packing), then `ML_FOLD_BITS` per block until at most `ML_FINAL_VARS` remain.
 pub fn ml_fold_schedule(n_bits: usize, k1: usize) -> Vec<usize> {
     let mut ks = vec![k1.min(n_bits)];

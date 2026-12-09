@@ -29,9 +29,8 @@ the environment at prove time.
 
 The schedule comes from a cost study of the recursive verifier: blake3
 compressions, measured on 12 ZisK AIR shapes against a model validated on real
-proofs. `k₁` sets the stage trees' fibre width, so wide AIRs want it small and narrow
-ones large; picking it per AIR and folding 4 bits per block after it matches each
-AIR's own optimum on ZisK (0.911M hashes; any fixed `k₁` is ≥ 5% worse).
+proofs. `k₁` sets Φ's fibre width (§4); the setup picks it per AIR and folds 4 bits per
+block after it.
 
 The setup refuses an AIR unless both of these reach 128 bits:
 
@@ -92,12 +91,14 @@ is exactly binding the multilinear MLE of the values to `X₁ = r`. Variable
 ## 4. Commitments
 
 - **Stage matrices**, in this order: stage 1, stage 2, …, constants (built at
-  setup, `<AIR>.mlconst.bin`), then the custom commits. Each is
-  **fibre-packed** with `k₁`: leaf `j`, for `j < 2^(D−k₁)`, holds the rows
-  `j + t·2^(D−k₁)` for `t in 0..2^k₁`, back to back, all columns in order.
-- **Φ**, the batched column `Φ = Σ_j δ^j·w_j` over the global column order
-  (stage columns, then constants, then customs), is **not committed**. Encoding
-  is linear, so the verifier rebuilds Φ's fibre from the stage fibres.
+  setup, `<AIR>.mlconst.bin`), then the custom commits. Each is a **row tree**:
+  leaf `j` is row `j` of the 2^D × cols codeword matrix, all columns in order.
+  It has the same shape as the univariate stage trees, minus the iNTT.
+- **Φ**, the batched column `Φ = Σ_j δ^j·w_j` over the global column order:
+  stage columns, then constants, then customs. It is committed in `E` with
+  fold-fibre packing `k₁`. Leaf `j`, for `j < 2^(D−k₁)`, is
+  `[Φcw[j + t·2^(D−k₁)] for t in 0..2^k₁]`, 3 limbs each. Encoding is linear,
+  so an honest `Φcw[x]` equals `Σ δ^c · row_x[c]`.
 - **Fold oracles `fᵢ`** (WHIR blocks `i < R`): the bound MLE, re-encoded in `E`
   over 2^(D−i) points, with packing `k_{i+1}`.
 - **Verifying key** (`<AIR>.verkey.json`, the contribution's rootC): the
@@ -140,6 +141,7 @@ zerocheck, fused with the bus input layer (degree d = max(constraint, bus term))
 absorb  claims: for each column (global order), its value under each kernel
 grind   batching bits
 squeeze δ, γ
+absorb  Φ root
 n reduction rounds: absorb [g(1), g(2)]; squeeze u_t                    → point u
 WHIR, block i = 1..R (k = kᵢ):
     k rounds: absorb [g(1), g(2)]; grind folding[i][r]; squeeze α
@@ -159,9 +161,19 @@ proofman's `set_global_challenge` does, so a multilinear and a univariate
 instance get the same bus `γ`. Only stage 1 is committed: the witness cannot
 depend on challenges the prover derives itself.
 
-**Query bits.** Block `i` draws leaf positions `p` over `D − (i−1) − kᵢ` bits.
-On block 1 the verifier opens every stage leaf `p` and rebuilds Φ's fibre as
-`Φ[t] = Σ_c δ^c·row_{p+t·2^(D−k₁)}[c]` before folding it.
+**Query bits.** Block 1 draws indices `x` over the **full** domain (`D` bits).
+It opens the stage rows at `x` and the Φ leaf `p = x mod 2^(D−k₁)`, and checks
+`Φleaf[x >> (D−k₁)] == Σ_c δ^c·row_x[c]`. Drawing over the full domain is what
+makes the consistency check cover every point. Block `i ≥ 2` draws `p` over
+`D − (i−1) − kᵢ` bits.
+
+**Why commit Φ.** Without it, block 1 must open every stage's `2^k₁`-row fibre
+per query and rebuild Φ's fibre from them. The committed Φ is the batched
+codeword of FRI's `s1_vals` and STIR's `stirF0Claims`: if `Φcw` differs from
+`Σ δ^c·row` on a fraction `ρ` of the domain, each full-domain query catches it
+with probability `ρ`, and an undetected `ρ` only adds to WHIR's distance. On ZisK it
+ties fibre stage trees with a per-AIR `k₁` on the total, but cuts the widest AIRs
+(Keccakf ~30%) and the verifier's per-query arithmetic; `stats --ml` prints both.
 
 ## 6. Proof (`MlProof`, bincode)
 
@@ -172,9 +184,9 @@ On block 1 the verifier opens every stage leaf `p` and rebuilds Φ's fibre as
 | `zerocheck_round_polys` | the skip round (if `l > 0`), then `n−l` Gruen rounds |
 | `bus` | `BusProof` (the GKR layers), if there is a bus |
 | `claims[col][kernel]` | `w̃_col` under each kernel; corner kernels are plain trace reads |
-| `batching_nonce` | §5 |
+| `batching_nonce`, `phi_root` | §5 |
 | `reduction_round_polys` | `n × [g(1), g(2)]` |
-| `opening` | `WhirOpeningProof`: `stage_last_levels`, `blocks[R]`, `tail_round_polys`, `final_poly` |
+| `opening` | `WhirOpeningProof`: `stage_last_levels`, `phi_last_level`, `blocks[R]`, `tail_round_polys`, `final_poly` |
 | `publics, air_values, airgroup_values, proof_values` | statement / aggregation |
 
 `WhirBlock` contains:
@@ -182,7 +194,7 @@ On block 1 the verifier opens every stage leaf `p` and rebuilds Φ's fibre as
 - `round_polys[k]` and `folding_nonces[k]`;
 - `fold_root`, `fold_last_level`, `ood_nonce` and `ood_answer` (empty on the last block);
 - `pow_nonce`;
-- `query_openings[tᵢ]`: a `First { leaves, paths }` (one fibre per stage)
+- `query_openings[tᵢ]`: a `First { rows, row_paths, phi_leaf, phi_path }`
   opening on block 1, a `Fold { leaf, path }` opening afterwards.
 
 ## 7. Verifier checks (`verify_air`, `Whir::verify`)
@@ -199,8 +211,8 @@ On block 1 the verifier opens every stage leaf `p` and rebuilds Φ's fibre as
 7. WHIR:
    - check the last levels;
    - per block: rounds and grinding, the commit and OOD (or the final
-     polynomial), ground query positions, the Merkle openings, Φ's
-     fibre rebuilt from the stage fibres on block 1, and the fold of each fibre to `y_j`;
+     polynomial), ground query positions, the Merkle openings, the Φ
+     consistency check on block 1, and the fold of each fibre to `y_j`;
    - accumulate `γ`-batched `eq(z)` and `pow(z_j)` weights;
    - final check `claim == Φ̃_final(rs)·W(rs)`.
 

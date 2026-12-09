@@ -42,9 +42,9 @@ verifier. This README is a guided tour of the code.
 
 ## The protocol in five steps
 
-1. **Commit** each stage matrix fibre-packed: leaf `j` holds the `2^k₁` codeword
-   rows that WHIR's first fold combines. The constant tree is built at setup
-   (`<AIR>.mlconst.bin`).
+1. **Commit** each stage matrix as a row tree: leaf `j` is row `j` of the
+   codeword matrix. This is the same shape as the univariate trees. The
+   constant tree is built at setup (`<AIR>.mlconst.bin`).
 2. **Bus (LogUp-GKR).** The terms `num/den` of every row form the leaves of a
    fraction tree. The GKR walk reduces the output `p_out/q_out` to a claim on
    the leaves at a point `(u_row ‖ u_term)`: term bits are the high variables,
@@ -61,8 +61,8 @@ verifier. This README is a guided tour of the code.
      boundary constraints.
    - The prover sends the whole `claims[col][kernel]` matrix and grinds.
    - The verifier draws δ (columns) and γ (kernels).
-   - A product sumcheck `Σ_b Φ(b)·W(b) = σ`, with Φ = Σ δ^c w_c, reduces
-     everything to `Φ̃(u)`.
+   - The prover commits Φ = Σ δ^c w_c.
+   - A product sumcheck `Σ_b Φ(b)·W(b) = σ` reduces everything to `Φ̃(u)`.
 5. **WHIR** on Φ. In each block:
    - `k` sumcheck rounds;
    - re-encode the bound polynomial over a domain halved once, so the rate
@@ -70,8 +70,8 @@ verifier. This README is a guided tour of the code.
    - one OOD sample;
    - `tᵢ` ground queries, batched by γ into the next weight.
 
-   Φ is never committed: block 1 opens the stage fibres and rebuilds Φ's fibre
-   from them. The last block sends the remaining polynomial in the clear.
+   Block 1 opens the stage rows at the queried point and checks that they match
+   Φ there. The last block sends the remaining polynomial in the clear.
 
 The setup pins every parameter (`ml_params` in
 `setup/pil2-stark/src/output/mlinfo.rs`); `SPEC.md` §1 lists them and why.

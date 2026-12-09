@@ -492,9 +492,9 @@ fn transcript_hashes(geom: &VerifierGeometry, family: HashFamily) -> u64 {
 
 /// Hashes the multilinear verifier (`verify_air` + WHIR) performs for one air proved inside a
 /// vadcop proof (global seed). Replays `proofman_multilinear`'s verifier: `leaf`/`merkle` are the
-/// committed matrices, `fri` the WHIR fold oracles, `grinding` every proof-of-work check.
+/// committed matrices, `fri` is Φ and the WHIR fold oracles, `grinding` every proof-of-work check.
 pub fn ml_verifier_hashes(ir: &proofman_multilinear::AirIr) -> HashCounts {
-    ml_verifier_hashes_with(ir, &MlOpening::Fiber)
+    ml_verifier_hashes_with(ir, &MlOpening::CommittedPhi)
 }
 
 /// How block 1 of the WHIR opening reads the batched column Φ.

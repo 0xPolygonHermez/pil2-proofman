@@ -1,5 +1,5 @@
 //! Multilinear STARK for one AIR instance: zerocheck (with univariate skip) and
-//! LogUp-GKR, reduced to one opening of the batched column `Φ`, proven
+//! LogUp-GKR, reduced to one opening of a committed batched column `Φ`, proven
 //! with the WHIR polynomial commitment scheme over Goldilocks and its cubic
 //! extension, hashed with blake3.
 //!

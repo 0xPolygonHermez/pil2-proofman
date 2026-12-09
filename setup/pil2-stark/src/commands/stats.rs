@@ -173,6 +173,19 @@ pub fn run_stats(opts: &StatsOptions) -> Result<()> {
                     "    ML total: {:>9} | leaf: {:>8} merkle: {:>8} whir: {:>8} transcript: {:>5} grinding: {} (stage widths {:?})",
                     counts.total(), counts.leaf, counts.merkle, counts.fri, counts.transcript, counts.grinding, ir.cols_per_stage,
                 ));
+                let (fiber, phi, stacked) = ml_opening_counts(&ir, &stark_struct)?;
+                stats_lines.push(format!(
+                    "    openings: fiber {} | committed Φ {} | stacked {}",
+                    fiber.total(),
+                    phi.total(),
+                    stacked.map(|(s, c)| format!("{} (s={s})", c.total())).unwrap_or_else(|| "-".into()),
+                ));
+                summary_lines.push(format!(
+                    "{airgroup_name} | {air_name} | ML openings | fiber: {} | phi: {} | stacked: {}",
+                    fiber.total(),
+                    phi.total(),
+                    stacked.map(|(s, c)| format!("{} s={s}", c.total())).unwrap_or_else(|| "-".into()),
+                ));
                 let (dense, used) = crate::verifier_hashes::ml_claim_counts(&ir);
                 stats_lines.push(format!(
                     "    claims: {dense} sent ({} offsets), at most {used} read by the constraints and the bus",
@@ -211,6 +224,50 @@ fn ml_counts(
         proofman_multilinear::MlHashFamily::from_id(hash.as_str())?,
     )?;
     Ok((crate::verifier_hashes::ml_verifier_hashes(&ir), ir))
+}
+
+/// The verifier's hashes under each block-1 layout; stacked takes the best stacking depth.
+#[allow(clippy::type_complexity)]
+fn ml_opening_counts(
+    ir: &proofman_multilinear::AirIr,
+    stark_struct: &crate::types::stark_struct::StarkStruct,
+) -> Result<(
+    crate::verifier_hashes::HashCounts,
+    crate::verifier_hashes::HashCounts,
+    Option<(u32, crate::verifier_hashes::HashCounts)>,
+)> {
+    use crate::verifier_hashes::{ml_verifier_hashes_with, MlOpening};
+    let fiber = ml_verifier_hashes_with(ir, &MlOpening::Fiber);
+    let phi = ml_verifier_hashes_with(ir, &MlOpening::CommittedPhi);
+    let widths: Vec<u32> = ir
+        .cols_per_stage
+        .iter()
+        .copied()
+        .chain([ir.n_const_cols])
+        .chain(ir.custom_commits.iter().map(|c| c.n_cols))
+        .filter(|&c| c > 0)
+        .collect();
+    let max_s = widths.iter().map(|&w| w.next_power_of_two().trailing_zeros()).max().unwrap_or(0);
+    let mut best: Option<(u32, crate::verifier_hashes::HashCounts)> = None;
+    for s in 1..=max_s {
+        let cut = |c: u32| c.div_ceil(1 << s);
+        let mut st = ir.clone();
+        st.n_bits += s;
+        st.cols_per_stage = st.cols_per_stage.iter().map(|&c| cut(c)).collect();
+        st.n_const_cols = cut(st.n_const_cols);
+        for cc in &mut st.custom_commits {
+            cc.n_cols = cut(cc.n_cols);
+        }
+        let mut ss = stark_struct.clone();
+        ss.n_bits += s as usize;
+        ss.n_bits_ext += s as usize;
+        let Ok(params) = crate::output::mlinfo::ml_params(&ss, &st, ir.params.hash) else { continue };
+        let c = ml_verifier_hashes_with(ir, &MlOpening::Stacked { s, params });
+        if best.as_ref().is_none_or(|(_, b)| c.total() < b.total()) {
+            best = Some((s, c));
+        }
+    }
+    Ok((fiber, phi, best))
 }
 
 /// Stats from a built proving key: every circuit's as-built `starkinfo.json` (basic airs and,
