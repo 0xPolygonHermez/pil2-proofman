@@ -1,5 +1,6 @@
 require "goldilocks.pil"
 require "bn128.pil"
+require "bls12381.pil"
 
 /*
 Available std modes:
@@ -128,10 +129,12 @@ function set_array_size(const int limit) {
 ------------|------|-------------------------------------------------------------------------- 
  Goldilocks |  0   | 2^64 - 2^32 + 1
  BN128      |  1   | r, the order of the groups of the BN128 curve
+ BLS12-381  |  2   | r, the order of the groups of the BLS12-381 curve
 */
 
 const int FIELD_GOLDILOCKS = 0;
 const int FIELD_BN128 = 1;
+const int FIELD_BLS12381 = 2;
 
 function get_field_code(const int prime): int {
     switch (prime) {
@@ -139,8 +142,10 @@ function get_field_code(const int prime): int {
             return FIELD_GOLDILOCKS;
         case Bn128_r:
             return FIELD_BN128;
+        case Bls12381_r:
+            return FIELD_BLS12381;
         default:
-            error(`Unknown field of order ${prime}: the std supports Goldilocks and BN128`);
+            error(`Unknown field of order ${prime}: the std supports Goldilocks, BN128 and BLS12-381`);
     }
 }
 
@@ -172,6 +177,15 @@ switch (ACTIVE_FIELD) {
         }
 
         k_coset = Bn128_k;
+
+    case FIELD_BLS12381:
+        assert(length(Bls12381_Gen) <= length(GEN));
+
+        for (int i = 0; i < length(Bls12381_Gen); i++) {
+            GEN[i] = Bls12381_Gen[i];
+        }
+
+        k_coset = Bls12381_k;
 
     default:
         error("Unknown field");
