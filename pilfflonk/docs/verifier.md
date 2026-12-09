@@ -5,6 +5,11 @@ reference, and a Solidity contract generated from the vkey, which accepts exactl
 verifier accepts. Both compute what [protocol.md#verifier-equations](protocol.md#verifier-equations)
 says; the files they read are in [formats.md](formats.md).
 
+The JS verifier works over either curve ([README.md#the-curve](README.md#the-curve)), reading the
+vkey's `curve`. So does the Solidity contract: on BLS12-381 it calls the EIP-2537 precompiles
+(Prague), on BN254 the `alt_bn128` ones ([BLS12-381](#bls12-381)). What follows is BN254's unless
+that section says otherwise.
+
 ## JS verifier
 
 `pilfflonk/js/` (Node 18 or later), `verify(vkey, publics, proof, logger) → true | false` in
@@ -19,8 +24,8 @@ arguments are wrong or a file cannot be read as JSON, and 3 if the verifier fail
 (it does not load, or it throws what is not a malformed input). pil-stark's old `main_verifier.js`
 exited with 0 either way; this one does not. `proofman-cli pilfflonk verify` runs it with Node, as
 `verify-snark` runs snarkjs (`proofman_pilfflonk::js_verifier`). The verifier is the crate's `js/`
-directory, or the copy `PILFFLONK_JS` names. Its dependencies, `ffjavascript` (BN128 and the
-pairing) and `@noble/hashes` (Keccak-256), those of snarkjs 0.7.6, are looked for as Node looks for
+directory, or the copy `PILFFLONK_JS` names. Its dependencies, `ffjavascript` (the curves and
+the pairing) and `@noble/hashes` (Keccak-256), those of snarkjs 0.7.6, are looked for as Node looks for
 them, in a `node_modules/` of that directory or of an ancestor; if one is missing, `npm install` runs
 there.
 
@@ -68,7 +73,7 @@ at the first check that fails.
   roots of each distinct `(k, offsets)`; `Z_{T_i}(y) ≠ 0`; the denominators `inv` inverts, in the
   order of [protocol.md#inverses](protocol.md#inverses), and `inv·Π = 1` (`isValidInverse`; in
   Solidity `inverseArray` with the proof's `inv`, checked before it is used).
-- **7. Pairing** (`shplonk.js`; Solidity: `computeR`, `computeFEJ`, `checkPairing`). `r_i(y)`, `F`,
+- **7. Pairing** (`shplonk.js`; Solidity: `computeR`, `computeP`, `checkPairing`). `r_i(y)`, `F`,
   `E` and `J`, with the vkey's fixed commitments, and the pairing with `X_2`
   ([protocol.md#pairing-check](protocol.md#pairing-check)).
 
@@ -88,11 +93,14 @@ vkey, and an error stops it.
 
 **Template.** snarkjs 0.7.6's FFLONK verifier (`templates/verifier_fflonk.sol.ejs`): one contract,
 `PilfflonkVerifier`, with one `assembly` block of Yul functions; snarkjs's `checkField`,
-`checkPointBelongsToBN128Curve`, `inverseArray`, `g1_acc`, `g1_mulAcc`, `g1_mulAccC` and
-`checkPairing`; the Montgomery batch inversion with the proof's `inv`, checked before it is used; the
+`checkPointBelongsToBN128Curve` (here `checkPoint`), `inverseArray` and `checkPairing`; the Montgomery
+batch inversion with the proof's `inv`, checked before it is used; the
 closed forms of the Lagrange denominators ([Closed forms](#closed-forms)); and the precompiles `0x06`,
 `0x07` and `0x08`. It departs from snarkjs where the JS verifier does: a list of `f_i` with their `k`
-and offsets, the `qVerifier`, and the challenges of `numChallenges`. Every step names the JS function
+and offsets, the `qVerifier`, and the challenges of `numChallenges`; and where it sums the opening:
+`computeP` adds every term into one point `P = F − E − J + y·[W']`, the negations in the scalars, and
+the pairing takes `−[x]_2`, a constant, so the contract never negates a point. Four Yul functions per
+curve, `setC`/`setK`/`addC`/`addK` (and `sumP`), are the only difference between the curves there. Every step names the JS function
 it does, so the two can be read side by side. The old system's two contracts, `PilFflonkVerifier` and
 shplonkjs's `ShPlonkVerifier`, called with `staticcall`, are the structural reference for `computeQ`
 and for the roots shared between `f` of the same shape; here there is one contract, as in snarkjs.
@@ -160,6 +168,37 @@ otherwise:
 - **solc warning 5667.** snarkjs's contract reads the proof at fixed calldata offsets and leaves its
   `proof` parameter unused; pilfflonk's uses it (`checkInput(proof, …)`) and compiles without a warning.
 
+### BLS12-381
+
+The contract over BLS12-381 is the same template (`setup/pilfflonk/src/tera/verifier_pilfflonk.sol.tera`, its `bls` branches): the
+scalar half (transcript, `Z_H`, `Q(ξ)`, inversions, `r_i(y)`) is unchanged, as `r` is below 2^255 and
+`mulmod` works on it; the group half is EIP-2537's:
+
+- **Points.** A coordinate is 48 bytes, so a point of the calldata is 3 words, `x‖y` big-endian
+  ([formats.md#calldata](formats.md#calldata)), and the transcript absorbs those 96 bytes as they are.
+  EIP-2537 takes a coordinate as 64 bytes (16 zero bytes, then the 48): `g1FromCalldata` copies a
+  point into that form, and the constants (`[1]_1`, `[1]_2`, `-[x]_2`, the fixed commitments) are
+  written as two words per coordinate, `hi` (the top 16 bytes) and `lo`.
+- **One MSM.** `computeP` computes `P = F − E − J + y·[W']` as a single G1MSM (`0x0c`) of `f + 3`
+  pairs, `[f_0]` with scalar 1, then `q_i·[f_i]`, `(r − e)·[1]_1`, `(r − q_0)·[W]` and `y·[W']`: the
+  negations are in the scalars, so the contract never computes in `Fq`. The pairing (`0x0f`) then
+  checks `e(P, [1]_2)·e([W'], −[x]_2) = 1`, with `−[x]_2` a constant of the contract.
+- **Checks.** `checkPoint` refuses only the point at infinity; every point of the proof is in the MSM,
+  and G1MSM refuses a coordinate not below `q`, a point off the curve and one not in G1 (the cofactor
+  is not 1), so the contract accepts exactly the points `g1FromObject` accepts. The transcript's rule
+  (`checkAbsorbed`) reads the top 64 bits of each 48-byte coordinate.
+- **Gas of a failed call.** A precompile that refuses its input burns all the gas it is given, and
+  the contract gives G1MSM and the pairing all of it but 2,000, as BN254's precompiles: a proof with a
+  point outside G1 costs its sender about 63/64 of the gas limit. A bound at today's prices would make
+  the contract, which cannot change, refuse every honest proof after a repricing or on a chain that
+  charges more.
+
+**Gas.** About 7 % more than BN254 on the same key, and 20 % more calldata (3 words a point, not 2):
+Fibonacci 182,843 (BN254: 170,160), `all_sum` 224,409 (208,296), `signed_unpacked_d2` 307,880; the
+code is the same size. The tests of [Tests](#tests) and the differential fuzzer run on both curves; on
+BLS12-381 the fuzzer compares only the verdict of a coordinate not below q, a point off the curve
+or one not in G1, which the contract leaves to the G1MSM precompile.
+
 ## Calldata encoder
 
 ```
@@ -178,8 +217,8 @@ snarkjs's `zkey export soliditycalldata` gives those of its `FflonkVerifier`; it
   needs the vkey: the shape of the proof and the auxiliary inverses depend on it.
 - **What it does.** It replays the transcript on the proof, step by step as `computeChallenges`, with
   the C++ core's `Keccak256Transcript`, the prover's (`verifier_challenges`), takes
-  `ξ = xiSeed^powerW`, and computes the auxiliary inverses `1/(ξ − ω^j)` with `ω = 5^((r−1)/N)` in
-  `Bn128`. It replays the transcript even without inverses, so it refuses the same for every key.
+  `ξ = xiSeed^powerW`, and computes the auxiliary inverses `1/(ξ − ω^j)` with `ω = g^((r−1)/N)` (the curve's
+  `ROOT_GENERATOR`) in its `Fr`. It replays the transcript even without inverses, so it refuses the same for every key.
 - **What it refuses**, with exit status 1, a message and no file written: a vkey that does not read or
   whose digest is not its content's; a proof of another key, or bytes of another length; publics of
   another number or not below `r`; a proof with a commitment or a `W` the transcript does not absorb
@@ -230,7 +269,7 @@ A transaction that calls `verifyProof` directly costs about 21,000, plus the cal
 **Where it goes.** The precompiles take 66 % to 89 % of the gas. Their minimum is
 `113,000 + 6,150·(f + 2) + 100·(2f + 5)`: `f + 2` multiplications (`q_i·[f_i]` for `f − 1` of the `f`,
 `E`, `J` and `y·[W']`), `f + 2` additions, a pairing of two pairs (121,206 on every key), and 100 per
-call. `computeFEJ` is `12,716 + 6,866·(f − 1)`. The rest is Yul and grows with the packing: the
+call. `computeP` is about `12,700 + 6,870·(f − 1)`. The rest is Yul and grows with the packing: the
 inversions (6,058 to 33,417) and `r_i(y)` (1,125 to 21,837) grow with the roots and `k`, so keys
 grouped with large `k` (`packed`, `signed`, `all`) spend a third of their gas there. The input checks
 cost about 160–210 per word of calldata, `Q(ξ)` about 75 per `qVerifier` entry, the transcript 1,175
@@ -308,7 +347,8 @@ agree on every case.
   takes one at random, with a fixed seed (`FUZZ_SEED`; `PILFFLONK_FUZZ_SEED` changes it). 25 families:
   any word changed (a bit, a random value, a boundary value of the fields: 0, 1, `r − 1`, `r`, `r + 1`,
   `q − 1`, `q`, `2^256 − 1`); a point replaced by another point of G1, by one off the curve, by
-  `(0, 0)` or by `(1, ±2)`; two scalars or two points swapped; a public (`+ 1`, random, `p + r`, `r`,
+  `(0, 0)`, by one with a short `x` (`(1, ±2)` on BN254), or, on BLS12-381, by one of the curve
+outside G1; two scalars or two points swapped; a public (`+ 1`, random, `p + r`, `r`,
   any 256 bits); each value with a check of its own (`W`, `W'`, `inv`, `invZh`, an auxiliary inverse, a
   piece of `Q`); the length of the calldata; and the fixed-up mutations, including the pieces of `Q`
   rebalanced and the forgery `W' = y⁻¹·(E + J − F)`.
@@ -332,7 +372,7 @@ agree on every case.
 
 Foundry v1.8.3 and solc 0.8.37, pinned and installed outside the repository. The tests find them at
 `PILFFLONK_FORGE` and `PILFFLONK_SOLC`, as the compiler at `PIL2C_EXEC`, and are `#[ignore]` without
-them, so a `cargo test` without Foundry passes; CI's `test-pilfflonk-bn128` installs both. The
+them, so a `cargo test` without Foundry passes; CI's `test-pilfflonk-bn254` installs both. The
 Foundry project has no `forge-std`: its tests declare the cheatcodes they use. `foundry.toml` sets
 `offline = true` and `solc = "0.8.37"`, and the tests give the compiler's path with
 `FOUNDRY_SOLC=$PILFFLONK_SOLC`, so Foundry downloads nothing.

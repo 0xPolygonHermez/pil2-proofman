@@ -3,6 +3,10 @@
 Time and memory of the setup, the prover and the JS verifier on the CPU, and the GPU path with its
 speed-up. Every proof in these measurements verifies.
 
+**Every figure here was measured over BN254**, before BLS12-381 became pilfflonk's curve.
+BLS12-381 has not been measured yet; its `Fq` is 48 bytes, so its MSMs, points and SRS are
+larger, while its `Fr`, and so the NTTs and the interpreter, are the same size.
+
 ## CPU
 
 ### Method
@@ -240,9 +244,9 @@ calls them (`rapidsnark/plonk_prover_gpu.c.cuh`):
 - `ntt_bn128_gpu_dev_ptr` and `intt_bn128_gpu_dev_ptr` (`bn128/src/ntt/ntt_bn128.cu`, sppark's NTT), in
   natural order in and out;
 - the PLONK prover's helpers (`rapidsnark/plonk_prover.cu`): device memory, copies, its tables of
-  powers (`gpu_plonk_precompute_omega_tables_async`), its running product
-  (`gpu_plonk_prefix_scan_multiply`) and its exact division by `X − β`
-  (`gpu_plonk_compute_div_zerofier`), and sppark's `cuda_available` to know whether there is a GPU.
+  powers (`pilfflonk_gpu_power_tables_async`), its running product
+  (`pilfflonk_gpu_prefix_scan_multiply`) and its exact division by `X − β`
+  (`pilfflonk_gpu_div_zerofier`), and sppark's `cuda_available` to know whether there is a GPU.
 
 The elementwise work around them is pilfflonk's own kernels (`pilfflonk_kernels.cu`,
 `pilfflonk_lde.cu`, `pilfflonk_expressions.cu`, `pilfflonk_hints.cu`, `pilfflonk_shplonk.cu`), each
@@ -534,7 +538,7 @@ The BN128 wrap's key (`N = 2^20`, 20 `f`, `|O|` up to 57, `Σ k·|O| = 874` root
 `ρ_j` the interpolant of degree below `|O_i|` through `(ξ·ω^s, p_j(ξ·ω^s))` (the same polynomial: it
 agrees with `f_i` on `T_i` and has degree below `|T_i|`), costs `O(k·|O_i|²)`: `SHPLONK_R` 8.6 s →
 0.006 s, on either device. On the device, `W` divided each component by `Y − ξ·ω^s` once per offset
-with the PLONK prover's affine scan (`gpu_plonk_compute_div_zerofier`, three host round trips per
+with the PLONK prover's affine scan (`pilfflonk_gpu_div_zerofier`, three host round trips per
 division, about 0.3 ms at `N = 2^20`). Now an `f` of 4 offsets or more divides each component by
 `Z_{T_i}` on a coset (`OpeningGpu::divideOnCoset`: two NTTs, `1/Z` once per `f`, a batch inversion
 whose every lane calls sppark's warp-paired reciprocal), whatever `|O|`, exact if and only if the
@@ -588,7 +592,7 @@ target/release/proofman-cli verify-snark -p $B/wrap/snark_proof.bin \
 ```
 
 `setup-snark` sets up the key's recursivef, and its wrap needs 15,204,438 powers `[τ^i]₁`, a ptau of
-power 23 (Hermez's `powersOfTau28_hez_final_23`). Then
+power 23, over the build's curve (on BN254, Hermez's `powersOfTau28_hez_final_23`). Then
 `PROVE_SNARK_PROVING_KEY=$B/build/provingKeySnark PROVE_SNARK_PROOF=$B/proofs/vadcop_final_proof.bin`
 runs `cli/tests/snark_pilfflonk.rs` on the key and the proof; CI does not, as the wrap needs about
 35 GB of memory. On the Solidity side, `proofman-cli pilfflonk

@@ -5,11 +5,15 @@ What the setup, the prover and the verifiers compute, normatively. The file form
 
 ## Notation
 
-- `r` is the order of BN128's groups and `Fr` its scalar field; `q` is the modulus of the base field
-  `Fq`. Every value of a polynomial is in `Fr`.
+- The curve is BLS12-381, or BN254 in a test build ([README.md#the-curve](README.md#the-curve)).
+  `r` is the order of its groups and `Fr` its scalar field; `q` is the modulus of the base field
+  `Fq`. Every value of a polynomial is in `Fr`. `TWO_ADICITY` is `v₂(r − 1)`: 32 on BLS12-381, 28 on
+  BN254.
 - An AIR has `N = 2^nBits` rows and `H = ⟨ω_N⟩`. The roots of unity are ffiasm's and ffjavascript's:
-  `ω_k = 5^((r−1)/k)` for every `k` that divides `r − 1`. 5 is the smallest quadratic non-residue, and
-  `r − 1 = 2^28 · odd`, so no domain of roots of unity, and no trace, has more than `2^28` points.
+  `ω_k = g^((r−1)/k)` for every `k` that divides `r − 1`, with `g` the curve's `ROOT_GENERATOR`: 7 on
+  BLS12-381 (sppark's, so that the CPU and the GPU agree bit for bit; 5 is a cube there), 5 on BN254.
+  `r − 1 = 2^TWO_ADICITY · odd`, so no domain of roots of unity, and no trace, has more than
+  `2^TWO_ADICITY` points.
 - `[x]₁ = x·G1` and `[x]₂ = x·G2`. The SRS is `[τ^i]₁`, `[1]₂` and `[τ]₂`, from a snarkjs ptau.
 - A polynomial is opened at a set `O` of signed row offsets: at `ξ·ω^s` for each `s ∈ O`.
 - The canonical order: AIRs by `(airgroupId, airId)`, instances by `(airgroupId, airId, index)`.
@@ -53,7 +57,7 @@ introduced, where `δ_i` is 1 if constraint `i` is not `everyRow` and 0 if it is
 `Z_H/Z_{D_i}` adds almost `N` to its degree. If no constraint depends on a column, `qDeg` would be
 negative, and the setup refuses the pilout.
 
-The setup chooses the im pols with the search of `pil-info` (`PilInfoCfg::bn128()`, degree policy
+The setup chooses the im pols with the search of `pil-info` (the curve's `PilInfoCfg`, degree policy
 `Search { max: D }`): it tries the constraint degrees `2 … D`, with `D` from
 `--max-constraint-degree` (9 by default, as pil-stark), and keeps the one that minimises
 `nImPols + qDeg`. On a tie it keeps the lowest degree, as pil-stark's `cp_prover.js`, so that the
@@ -77,14 +81,14 @@ Every bound is a number of coefficients:
 The **extended domain** is the smallest power of two that is at least `Q`'s coefficients and at least
 `N + |O|_max + 1`: the columns with blinding are extended to it too, and with a small `qDeg` the first
 condition alone could give a domain too small for them. It has `2^nBitsExt` points, and
-`nBitsExt ≤ 28`. It is that of the whole `Q` also when `Q` is split: the prover computes `Q` whole
+`nBitsExt ≤ TWO_ADICITY`. It is that of the whole `Q` also when `Q` is split: the prover computes `Q` whole
 and then splits it.
 
 The **degree of an `f_i`**, the `degree` of its layout entry, is its bound in coefficients,
 `max_j(deg_j·k + j)` with `deg_j` the bound of `p_j` ([Layout](#layout)). The SRS must hold at least
-as many powers `[τ^i]₁` as the largest `degree` of the layout. The largest ptau there is, of power 28,
-has `2^29 − 1`, which bounds the degree of every `f_i`. The size of an AIR is bounded by the extended
-domain instead, `nBitsExt ≤ 28`: with `qDeg` up to 8, `N ≤ 2^24`.
+as many powers `[τ^i]₁` as the largest `degree` of the layout, which the ptau bounds (on BN254 the
+largest, of power 28, has `2^29 − 1`). The size of an AIR is bounded by the extended domain instead,
+`nBitsExt ≤ TWO_ADICITY`: on BN254, with `qDeg` up to 8, `N ≤ 2^24`.
 
 ## Q pieces
 
@@ -140,7 +144,7 @@ generalised to signed offsets:
 3. **Distribution of `extraMuls`** (`applyExtraScalarMuls`).
    - The layout has `#groups + extraMuls` polynomials `f`: each group `g` is split into `c_g + 1`
      consecutive chunks, with `Σ c_g = extraMuls`.
-   - Each chunk has a size `k` with `k | r − 1` and `v₂(k) + nBits ≤ 28`, that is `kN | r − 1`.
+   - Each chunk has a size `k` with `k | r − 1` and `v₂(k) + nBits ≤ TWO_ADICITY`, that is `kN | r − 1`.
      shplonkjs does not check it; the setup does, and never enumerates an invalid size.
    - Only non-decreasing sequences of sizes are enumerated.
    - The cost of a chunk is `max_j(deg_j·k + j)`, and that of a group the largest of its chunks'.
@@ -242,13 +246,14 @@ one the existing FFLONK prover uses; the JS verifier reproduces it, as snarkjs d
 **Encoding.**
 
 - An `Fr` is 32 bytes, big-endian, canonical. An integer is absorbed as an `Fr`.
-- A G1 point is `x‖y`, 64 bytes, big-endian. The point at infinity and points with a coordinate below
-  `2^192` are never absorbed, as `Keccak256Transcript` does not encode them as `x‖y`: for the point at
-  infinity it erases the first 64 bytes of its buffer and writes none, and ffiasm's `RawFq::toRprBE`,
-  which it calls, writes a coordinate below `2^192` as 8-byte words without right-aligning them. The
+- A G1 point is `x‖y`, `2·FQ_BYTES` bytes (96 on BLS12-381, 64 on BN254), big-endian. The point at
+  infinity and points with a coordinate whose top 64-bit word is zero (below `2^320` on BLS12-381,
+  `2^192` on BN254) are never absorbed, as `Keccak256Transcript` does not encode them as `x‖y`: for the point at
+  infinity it erases the first `2·FQ_BYTES` bytes of its buffer and writes none, and ffiasm's `RawFq::toRprBE`,
+  which it calls, writes such a coordinate as 8-byte words without right-aligning them. The
   prover refuses such points with `PILFFLONK_ERR_INVALID_POINT`, and so do the JS verifier and the
   calldata encoder. Every point absorbed is a blinded commitment or `W`, so this does not happen in
-  practice: a random point has a coordinate below `2^192` with probability about `2^−61`.
+  practice: a random point has such a coordinate with probability about `2^−61`.
 
 **`squeeze`.** `h = keccak256(buffer) mod r`, and the buffer becomes `enc(h)`: the old system's
 `reset()` followed by `addScalar(h)`.
