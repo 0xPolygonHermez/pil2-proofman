@@ -1,6 +1,7 @@
 # pilfflonk
 
-pilfflonk proves PIL2 programs with fflonk over BN128. The committed polynomials are packed into a
+pilfflonk proves PIL2 programs with fflonk over BLS12-381 (BN254 is kept for tests only, see
+[The curve](#the-curve)). The committed polynomials are packed into a
 few polynomials `f_i`, each is committed with KZG, and one SHPLONK opening of all of them is checked
 with one pairing. The proof is a handful of points and scalars, and the verifier runs in JS (the
 reference) or as a generated Solidity contract.
@@ -43,10 +44,11 @@ change to a proof, its publics or the witness is rejected.
 
 1. **A path beside the STARK one.** The STARK runtime is untouched. `proofman-pilfflonk` depends on
    neither `proofman-common` nor `proofman-witness`, and the STARK runtime stays `F: PrimeField64`.
-2. **Rust orchestrates, C++ computes.** The BN128 arithmetic of the prover (MSMs, NTTs, polynomials)
-   is C++: ffiasm and rapidsnark's polynomials on the CPU, `pil2-stark/src/bn128/src/{msm,ntt}` on the
-   GPU. Rust reaches it through a hand-written FFI, as the STARK path does. No curve library is added:
-   Rust only has big integers in the setup (`num-bigint`) and the field type `Bn128` to compute
+2. **Rust orchestrates, C++ computes.** The curve arithmetic of the prover (MSMs, NTTs, polynomials)
+   is C++: ffiasm and rapidsnark's polynomials on the CPU, sppark's MSM and NTT on the GPU
+   (`pil2-stark/src/bls12_381/gpu`, or `pil2-stark/src/bn128/src/{msm,ntt}` for BN254).
+   Rust reaches it through a hand-written FFI, as the STARK path does. No curve library is added:
+   Rust only has big integers in the setup (`num-bigint`) and the curve's field type `curve::Fr` to compute
    witnesses in ([Witness](#witness)).
 3. **The setup decides, the prover executes.** The degrees, the layout and the bytecode are fixed by
    the setup; the prover makes no choice.
@@ -61,7 +63,7 @@ change to a proof, its publics or the witness is rejected.
 
 ```
 program.pil
-  │  proofman-setup compile-pil --field bn128               compile over BN128
+  │  proofman-setup compile-pil --field bls12381            compile over BLS12-381's Fr
   ▼
 program.pilout
   │  proofman-setup setup-pilfflonk --powers-of-tau <ptau>    setup
@@ -79,25 +81,27 @@ accepted or rejected
 ### compile-pil
 
 ```
-proofman-setup compile-pil -p <program.pil> -o <program.pilout> -I <std dir> --field bn128
+proofman-setup compile-pil -p <program.pil> -o <program.pilout> -I <std dir> --field bls12381
 ```
 
-`--field` is passed to pil2com, which knows two fields by name: `goldilocks`, its default, and
-`bn128`, the scalar field `r` of BN128 that pilfflonk proves over. Any other name is refused.
+`--field` is passed to pil2com, which knows three fields by name: `goldilocks`, its default,
+`bls12381`, the scalar field `r` of BLS12-381 that pilfflonk proves over, and `bn128`, BN254's, for a
+build with the `bn254` feature. Any other name is refused (`curve::FIELD_NAME` is the build's).
 
-The compiler must have `--field`. setup/pil2-stark's has it: `package.json` takes it from
-pil2-compiler's branch `develop-0.15.0`, which also encodes field values of 64 bits and more
-correctly. `PIL2C_EXEC` names another. One without `--field`, such as `develop-0.14.0`'s, ignores
+The compiler must have `--field` and know `bls12381`. setup/pil2-stark's `package.json` takes it
+from pil2-compiler's branch `develop-0.15.0`, which also encodes field values of 64 bits and more
+correctly (`bls12381` is pending upstream). `PIL2C_EXEC` names another. One without `--field`, such as `develop-0.14.0`'s, ignores
 it and compiles over Goldilocks; setup-pilfflonk then refuses the pilout, saying so. With
-`--field bn128`, the pilout's `baseField` is `r`. The fixed columns are in the pilout, or, with
+`--field bls12381`, the pilout's `baseField` is `r`. The fixed columns are in the pilout, or, with
 `-u <dir> --fixed-to-file`, in `<dir>/<air>.fixed`, each value four 64-bit
 limbs, little-endian: the layout of `<air>.const`, which `setup-pilfflonk -u <dir>` reads
 ([formats.md#fixed-columns](formats.md#fixed-columns)). Either way, the compiler writes no values of
 the columns it declares `#pragma fixed_external`, and the caller of the setup gives these.
 
-The std works over BN128 through `pil2-components/lib/std/pil/bn128.pil`, selected when `PRIME` is
-`r`: `Bn128_Gen[i] = 5^((r−1)/2^i)` for `i ≤ 28` and `Bn128_k = 5^(2^28)`, the root of unity and the
-coset shift of the connections. The rest of the std works with `PRIME` already.
+The std works over BLS12-381 through `pil2-components/lib/std/pil/bls12381.pil`, selected when
+`PRIME` is its `r`: `Bls12381_Gen[i] = 7^((r−1)/2^i)` for `i ≤ 32` and `Bls12381_k`, the root of unity
+and the coset shift of the connections (over BN254, `bn128.pil`: `5^((r−1)/2^i)` for `i ≤ 28`).
+The rest of the std works with `PRIME` already.
 
 ### setup-pilfflonk
 
@@ -114,15 +118,17 @@ proofman-setup setup-pilfflonk -a <pilout> -b <build dir> --powers-of-tau <ptau>
 The ptau is a snarkjs powers-of-tau file. Only its sections 2 (`[τ^i]₁`) and 3 (`[τ^i]₂`) are read, so
 it need not be prepared for phase 2, and it needs at least as many powers as the largest `degree` of
 the layout. The largest ptau there is has `2^29 − 1` powers (`powersOfTau28_hez_final.ptau`), which
-bounds the degree of every `f_i`. The size of an AIR is bounded by the extended domain instead,
-`N·2^extendBits ≤ 2^28` ([protocol.md#degrees](protocol.md#degrees)): with `qDeg` up to 8, `N ≤ 2^24`.
+bounds the degree of every `f_i` on BN254; BLS12-381 has no public ceremony the tests read yet
+([Tests](#tests)). The size of an AIR is bounded by the extended domain instead,
+`N·2^extendBits ≤ 2^TWO_ADICITY` (32 on BLS12-381, 28 on BN254;
+[protocol.md#degrees](protocol.md#degrees)).
 
 The steps, each a pure function but for the file I/O and the fixed commitments:
 
 1. Read the pilout and validate it ([What the setup refuses](#what-the-setup-refuses)), and its
    fixed columns, with the values of the external ones if it has any, or from `-u`'s fixed file
    ([formats.md#fixed-columns](formats.md#fixed-columns)).
-2. Run the symbolic passes of `pil-info`, the STARK's, with `PilInfoCfg::bn128()`: field `r`,
+2. Run the symbolic passes of `pil-info`, the STARK's, with the curve's `PilInfoCfg`: field `r`,
    extension dimension 1, the degree search of
    [protocol.md#degree-search](protocol.md#degree-search), and no FRI.
 3. Derive the committed polynomials, their bounds and `nBitsExt`, and group them into the layout
@@ -147,7 +153,7 @@ changes no other file: the globalInfo does not record it.
 
 The setup stops with an error, before it writes any file, when:
 
-- the pilout's `baseField` is not BN128's `r` (a Goldilocks pilout says how to compile one over BN128);
+- the pilout's `baseField` is not the curve's `r` (a Goldilocks pilout says how to compile one over it);
 - it has custom commits, periodic columns or public tables;
 - it has more than one AIR, air values, airgroup values, proof values or global constraints
   ([Scope](#scope)). The hints are checked before the values, so that an `im_airval` is refused by its
@@ -177,12 +183,12 @@ The setup stops with an error, before it writes any file, when:
 - two columns would have the same name in the proof and the layout, once the setup has indexed the
   im pols and the columns that share a name and have no `lengths`
   ([formats.md#proof-names](formats.md#proof-names)); the error names them;
-- a fixed value is not below `r`. A pilout over BN128 has none, and reducing one would hide a
+- a fixed value is not below `r`. A pilout over the curve's `Fr` has none, and reducing one would hide a
   compiler bug;
 - a fixed column has no values, in the pilout or external; or an external fixed column is not one
   the pilout has without values, is given twice, or has not one value per row
   ([formats.md#fixed-columns](formats.md#fixed-columns));
-- the extended domain does not fit in BN128's 2-adicity: `nBitsExt > 28`
+- the extended domain does not fit in the curve's 2-adicity: `nBitsExt > TWO_ADICITY` (32, or 28 on BN254)
   ([protocol.md#degrees](protocol.md#degrees));
 - the grouping has no valid partition, or `--extra-muls` is too large or makes the search too large
   ([protocol.md#grouping-errors](protocol.md#grouping-errors));
@@ -304,25 +310,27 @@ The witness comes from one of two sources, chosen with exactly one of `--witness
 
 - **A witness directory**, read by `FileWitnessSource` and written by `Witness::write`, which the
   fixtures' generators call ([formats.md#witness-directory](formats.md#witness-directory)).
-- **A witness library**: a dynamic library that computes the witness over BN128's `Fr`, as the
+- **A witness library**: a dynamic library that computes the witness over the curve's `Fr`, as the
   STARK's witness libraries do over Goldilocks, but on a path of its own: no `ProofCtx`, no
   `WitnessManager`.
   - It implements `PilfflonkWitnessLibrary::witness(&mut self, shape, public_inputs) -> Witness` and
     is exported with `pilfflonk_witness_library!(Name)`, which defines the symbol
     `pilfflonk_init_library`. The STARK's loader looks for `init_library`, so neither loader takes
     the other's libraries; `load_witness_library` refuses a STARK library and says so.
-  - Its rows are the typed rows `pil-helpers` generates for a BN128 pilout: unpacked rows over `F`
+  - Its rows are the typed rows `pil-helpers` generates for a pilout over the curve's `Fr`: unpacked rows over `F`
     (`trace_row!` asks `PrimeField64` only of the typed accessors), no `FieldExtension`, and publics of
-    type `Bn128`.
+    type `Bls12381` (`Bn128` on BN254).
   - `-i/--public-inputs <json>` names the public inputs the library reads (only with
     `--witness-lib`). Their values are decimal strings (`"5"`, not `5`): a JSON number is refused.
   - `compute_witness` checks the witness against the shape of the key, as `FileWitnessSource::open`
     checks a directory. The library is never unloaded.
 
-`proofman_fields::Bn128` is BN128's scalar field `Fr`, of order `r` (not the base field `Fq`), in
-pure Rust: Montgomery form in four 64-bit limbs, always reduced, the same as ffiasm's `RawFr::Element`.
-It implements `Field` and `PrimeField` but not `PrimeField64`; integers convert with `Bn128::from_int`
-(a negative `x` is `r − |x|`). `GENERATOR = 5`, `TWO_ADICITY = 28` and `W[i] = 5^((r−1)/2^i)`.
+`proofman_fields::Bls12381` (and `Bn128`) is the curve's scalar field `Fr`, of order `r` (not the base
+field `Fq`), in pure Rust (`fields/src/mont4.rs`): Montgomery form in four 64-bit limbs, always reduced,
+the same as ffiasm's `RawFr::Element`. It implements `Field` and `PrimeField` but not `PrimeField64`;
+integers convert with `from_int` (a negative `x` is `r − |x|`). BLS12-381: `GENERATOR = 7`,
+`TWO_ADICITY = 32`; BN254: `5` and `28`; `W[i] = GENERATOR^((r−1)/2^i)`. `proofman_pilfflonk::curve::Fr`
+is the build's.
 `to_le_bytes`/`from_le_bytes` use the 32-byte canonical little-endian encoding, and serde the
 canonical decimal string ([formats.md#json-encoding](formats.md#json-encoding)). It is for computing
 witnesses only: the prover's arithmetic is ffiasm's.
@@ -331,13 +339,13 @@ witnesses only: the prover's arithmetic is ffiasm's.
 
 | Component | Where | Language | What it does |
 |---|---|---|---|
-| Compiler | `pil2-compiler`, branch `develop-0.15.0` (`setup/pil2-stark/package.json`) | JS | the pilout over BN128 |
-| Std constants | `pil2-components/lib/std/pil/bn128.pil` | PIL | `GEN` and `k_coset` over BN128 |
+| Compiler | `pil2-compiler`, branch `develop-0.15.0` (`setup/pil2-stark/package.json`) | JS | the pilout over the curve's `Fr` |
+| Std constants | `pil2-components/lib/std/pil/{bls12381,bn128}.pil` | PIL | `GEN` and `k_coset` over each curve |
 | Symbolic passes | `pil-info`, `setup/pil-info/` | Rust | the STARK's passes, parameterised by the field (`PilInfoCfg`); the `"chps"` container; temporaries; `globalConstraints.json` |
 | Setup | `pilfflonk-setup`, `setup/pilfflonk/` | Rust | validation, layout, bytecode, keys, `provingKey/`, digest, Solidity |
 | Setup commands | `pil2-stark-setup` (`proofman-setup`) | Rust | `setup-pilfflonk` and `pilfflonk-solidity`, which call `pilfflonk-setup` |
 | Types and orchestration | `proofman-pilfflonk`, `pilfflonk/` | Rust | the types of every pilfflonk file, the proving key, the stage loop, `WitnessSource`, witness libraries, `check`, the calldata |
-| BN128 core | `pil2-stark/src/pilfflonk/` | C++ | the `Fr` interpreter, the LDE on a coset, blinding, packing, MSMs, `Q`, evaluations, the prover side of SHPLONK, the GPU path |
+| Curve core | `pil2-stark/src/pilfflonk/` (one file per curve in `curves/`) | C++ | the `Fr` interpreter, the LDE on a coset, blinding, packing, MSMs, `Q`, evaluations, the prover side of SHPLONK, the GPU path |
 | C API | `pil2-stark/src/api/pilfflonk_api.{hpp,cpp}` | C++ | the surface Rust sees: status codes, never `exitProcess` |
 | Bindings | `provers/starks-lib-c/bindings_pilfflonk.rs`, `src/ffi_pilfflonk.rs` | Rust | the hand-written FFI, as `bindings_starks.rs` and `ffi_starks.rs` |
 | CLI | `cli/src/commands/pilfflonk/` | Rust | `pilfflonk prove`, `check`, `verify` and `calldata` |
@@ -386,15 +394,20 @@ them as Rust writes them.
 - **Logs and timers.** `tracing`, and the C++ timers `TimerStart`/`TimerStopAndLog` with names
   `PILFFLONK_*`, logged at trace level (`-vv`).
 - **Format and lints.** `rustfmt` (`max_width = 120`) and `clippy -D warnings`.
-- **The curve's name.** BN128, as the rest of the repository, circom and snarkjs call it: the curve
-  of Ethereum's precompiles (`alt_bn128`). pilfflonk works over its scalar field `Fr`, of order
-  `r = 21888242871839275222246405745257275088548364400416034343698204186575808495617` (the `Bn128`
-  type, `proofman_fields::Bn128`), and its points' coordinates are in its base field `Fq`.
+- **The curve.** <a id="the-curve"></a>Chosen at compile time, one file per curve: BLS12-381 by
+  default, BN254 (called BN128 in circom, snarkjs and the rest of the repository) with the `bn254`
+  feature, for tests only, so that the curve-generic code does not rot. The Rust side is
+  `pilfflonk/src/curve/{bls12_381,bn254}.rs` (`Fr`, `ID`, `NAME`, `FIELD_NAME`, `R_DECIMAL`, ...), the
+  C++ side `pil2-stark/src/pilfflonk/curves/` picked by `PILFFLONK_CURVE_<NAME>`
+  (`pil2-stark/Makefile`'s `PILFFLONK_CURVE`, which `provers/starks-lib-c/build.rs` sets from the
+  feature; each curve builds into its own `build-<curve>`/`lib-<curve>`). pilfflonk works over the
+  curve's scalar field `Fr` (32 bytes on both), and its points' coordinates are in its base field
+  `Fq` (48 bytes on BLS12-381, 32 on BN254). Adding a curve is those files and a field type.
 
 ### C API
 
-- **Encoding.** A scalar is 32 bytes, canonical, little-endian (`FrBytes`); a G1 point is 64 bytes,
-  `x‖y`, each coordinate little-endian. The transcript encodes big-endian internally
+- **Encoding.** A scalar is 32 bytes, canonical, little-endian (`FrBytes`); a G1 point is
+  `2·FQ_BYTES` bytes, `x‖y`, each coordinate little-endian. The transcript encodes big-endian internally
   ([protocol.md#transcript](protocol.md#transcript)).
 - **Handles.** Every object is opaque and has a `_free` function.
 - **Errors.** A function that creates an object returns `NULL` on error; the others return an `int`
@@ -407,18 +420,23 @@ them as Rust writes them.
 
 ## Tests
 
-- **Powers of tau.** The tests read official ptau files of the Hermez ceremony, those of the table in
-  snarkjs's README, and never make one. `pilfflonk/tests/download-ptau.sh [<power>...]` downloads
-  them from circom.info into `PILFFLONK_PTAU_DIR` (by default `$XDG_CACHE_HOME/pilfflonk/ptau`, or
-  `~/.cache/pilfflonk/ptau`) and checks each against the README's blake2b, pinned in the script;
-  without arguments it downloads 12 (8191 powers `[τ^i]₁`, 4.8 MB) and 19 (1,048,575, 604 MB, for the
-  wraps' keys); the blake3 wrap key of wrap-witness's device test reads 22 (8,388,607, 4.8 GB), and
-  the wrap of fibonacci-square's blake3 key 23 (16,777,215, 9.7 GB). A test takes the file of the fewest powers that holds
-  what it needs (`pilfflonk/tests/data/ptau.rs` in Rust, `officialPtau` in C++), and fails, naming
-  the file to download, if there is none; the tests never download. Nobody knows the files' `τ`: a
-  test checks a commitment against the SRS's, or a proof by verifying it, and a malformed ptau, or
-  one of another `[τ]₂`, is a copy of an official one changed. Outside the tests the ptau is an
-  input of the setup.
+- **Powers of tau.** On BLS12-381 the tests read development ptau files, of one snarkjs
+  contribution of a known entropy, which `pilfflonk/tests/make-dev-ptau-bls12381.sh [<power>...]`
+  makes into `PILFFLONK_PTAU_DIR` (by default `$XDG_CACHE_HOME/pilfflonk/ptau`, or
+  `~/.cache/pilfflonk/ptau`) as `bls12381_dev_<power>.ptau`: for tests only, as their `τ` is known.
+  12 and 15 cover the suites; the blake3 wrap key of wrap-witness's device test needs 22. The script,
+  and the reference witnesses of plonk2pil's and wrap-witness's tests, run the `snarkjs` on PATH
+  (`npm install -g snarkjs@0.7.6`, or `$SNARKJS` for the tests): no package of the repository
+  depends on it. On BN254 they
+  read the official files of the Hermez ceremony, those of the table in snarkjs's README, which
+  `pilfflonk/tests/download-ptau.sh [<power>...]` downloads from circom.info and checks against the
+  README's blake2b, pinned in the script: 12 (8191 powers `[τ^i]₁`, 4.8 MB), 19 (1,048,575, 604 MB,
+  for the wraps' keys) and 22 (8,388,607, 4.8 GB). The blake3 wrap of fibonacci-square needs 23
+  (16,777,215). A test takes the file of the fewest powers that holds what it needs
+  (`pilfflonk/tests/data/ptau.rs` in Rust, `officialPtau` in C++), and fails, naming the script to
+  run, if there is none; the tests never make or download one. A test checks a commitment against the
+  SRS's, or a proof by verifying it, and a malformed ptau, or one of another `[τ]₂`, is a copy of one
+  changed. Outside the tests the ptau is an input of the setup.
 - **The oracle.** `proofman_pilfflonk::oracle` (feature `oracle`, tests only) evaluates a pilout's
   constraints, the std's hint columns and `Q` from the pilout alone, with `num-bigint`. The prover's
   bytecode, the `qVerifier` and `pilfflonk check` are checked against it.
@@ -441,15 +459,15 @@ them as Rust writes them.
   `make -C pil2-stark pilfflonk_gpu_test` the same tests against the GPU library
   ([performance.md#gpu](performance.md#gpu)).
 - **CI.** The workspace's `cargo test` runs what needs neither the compiler nor Foundry.
-  `test-pilfflonk` runs the C++ tests against the CPU library and the JS verifier's,
-  `test-pilfflonk-bn128` the `#[ignore]`d suites with the compiler, Foundry and solc (ptau of powers 12,
-  19 and 22), and
-  `test-pilfflonk-wrap` prove-snark and verify-snark on the Fibonacci fixture, with the official ptau
-  of power 12. The wrap of a real vadcop_final proof
-  ([performance.md#reproducing-the-wrap](performance.md#reproducing-the-wrap)) needs about 35 GB of
-  memory in `prove-snark` and the ptau of power 23, more than the runner holds;
-  `setup/pil2-stark/tests/setup_snark.rs` covers how `setup-snark` sets up its recursivef. Each job caches the ptau files it reads, by name, and runs
-  the download script.
+  `test-pilfflonk` runs the C++ tests against the CPU library, on both curves, and the JS verifier's;
+  `test-pilfflonk-bls12381` the `#[ignore]`d suites with the compiler, the Solidity verifier on
+  Foundry and solc and its differential fuzzer included (development ptau of powers 12 and 15);
+  `test-pilfflonk-bn254` the same with `--features ...bn254`, plus what only BN254 has so far
+  (pil-info over BN128; official ptau of powers 12, 19 and 22); and `test-snark-pilfflonk` `prove-snark`'s proof and `verify-snark`
+  on the Fibonacci fixture. The wrap of a real vadcop_final proof is not in CI: the blake3 wrap of
+  fibonacci-square needs about 35 GB of memory in `prove-snark` and a ptau of power 23
+  ([performance.md#reproducing-the-wrap](performance.md#reproducing-the-wrap)). Each job caches the
+  ptau files it reads.
   The GPU tests need a GPU, which CI has not; `pilfflonk_gpu_test` reads the ptau of power 19.
 
 ## Fixtures
@@ -470,7 +488,7 @@ columns are computed in PIL, as the PIL1 generators computed them.
 | `sm_fibonacci/fibonacci.pil` | `fibonacci/fibonacci.pil` | 2^8 | The publics are inputs, tied to the trace with the fixed columns `L1` and `LLAST` (the compiler emits only `everyRow` constraints). |
 | `sel {a, b', a*b'} in SEL {A, B, cc}` | `plookup/plookup.pil` | 2^8 | Sum bus: `lookup_assumes(1, [a, b', a·b'], sel)` and `lookup_proves(1, [A, B, cc], mul)`, with `mul` a new column, the times each row of the table is looked up, and `(1 − SEL)·mul = 0`. Product bus: the std's lookup has none, as a product cannot take multiplicities, so the tuples go to the std's permutation with `mul` as the table's selector. PIL1's plookup (`h1`/`h2` and `Z`) is the std's bus. |
 | `selC {c, c} is selD {d, d}` | `permutation/permutation.pil` | 2^8 | `permutation_assumes(2, [c, c], selC)` and `permutation_proves(2, [d, d], selD)`. `a` and `b` are read by no constraint, so they are not committed, as in PIL1, and the setup says so. |
-| `{a, b, c} connect {S1, S2, S3}` | `connection/connection.pil` | 2^10 (2^8 in `all`) | `connection(3, [a, b, c], [S1, S2, S3])`, the `S_i` from the identity `k^(i−1)·ω^row` with BN128's `k_coset` and `GEN[BITS]`, and the swaps of `sm_connection.js` in the same order. |
+| `{a, b, c} connect {S1, S2, S3}` | `connection/connection.pil` | 2^10 (2^8 in `all`) | `connection(3, [a, b, c], [S1, S2, S3])`, the `S_i` from the identity `k^(i−1)·ω^row` with the curve's `k_coset` and `GEN[BITS]`, and the swaps of `sm_connection.js` in the same order. |
 | — | `range_check/range_check.pil` | 2^6 | New: `v ∈ [0, 16)` against a fixed table of the same AIR. Sum bus: a lookup. Product bus: as plookup, `h1` then `h2` are the values of `v` and of the table sorted, which the std's permutation checks. The std's own range check cannot be used ([Upstream issues](#std-range-check)). |
 | `sm_all/all_main.pil` | `all/all.pil` | 2^8 | One AIR, `All`, which calls the four state machines as PIL2 functions. A PIL2 AIR has one scope and the proof names each evaluation by its column, so the witness columns take their state machine's name as a prefix (`connection_a`, `permutation_a`, `plookup_a`). PIL1's `Global.L1` is the std's `__L1__`. |
 
@@ -487,11 +505,11 @@ with `im_low` on the product bus), each with its hint.
 - `sum_bus/`, `prod_bus/`, `prod_bus_im/`: one bus of the std each, of two stages; `prod_bus_im` with
   `im_col` columns.
 - `mixed_bus/`: both buses of the std in one AIR, the Connection on the product bus and the Plookup on
-  the sum bus, as plonk2pil's BN128 wrap has its connection and its range checks' lookup. Each closes
+  the sum bus, as plonk2pil's blake3 wrap has its connection and its range checks' lookup. Each closes
   on its own.
 - `pilfflonk/tests/data/domains.rs`: pilouts built in code with `prost`, for the domains the compiler
   does not emit (`firstRow`, `lastRow` and `everyFrame`).
-- `std_bn128/`: the std's connections over BN128, against `bn128.pil`.
+- `std_bn128/`: the std's connections over BN128, against `bn128.pil` (BN254 builds only).
 - `packed/packed_external.pil` and `connection/connection_external.pil`: `packed.pil` and
   `connection_prod.pil` with fixed columns declared `#pragma fixed_external` (`K[4]` and `S`;
   `S1`, `S2` and `S3`), whose values the setup takes from its caller
@@ -501,8 +519,9 @@ with `im_low` on the product bus), each with its hint.
 
 **Witness libraries.** `fibonacci/rs`, `connection/rs` and `all/rs` are the witness libraries of
 those fixtures (crates `pilfflonk-fibonacci`, `pilfflonk-connection` and `pilfflonk-all`, `dylib`,
-workspace members that are not default members). Their `pil_helpers` are versioned, as the BN128
-pilout needs `PIL2C_EXEC`, and a test checks that they are what `pil-helpers` writes. One library
+workspace members that are not default members). Their `pil_helpers` are versioned, one set per
+curve (`src/{bls12_381,bn254}/pil_helpers`, picked by the `bn254` feature), as a pilout over the
+curve's `Fr` needs `PIL2C_EXEC`, and a test checks that they are what `pil-helpers` writes. One library
 serves both buses of a fixture: the two pilouts have the same stage-1 columns and publics. Their
 witness is the generator's, byte for byte.
 
