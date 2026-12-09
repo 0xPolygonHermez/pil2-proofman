@@ -16,6 +16,7 @@ include "transcript.circom";
         DeepConstantsBN128
         VerifySingleQueryBN128: per query the Merkle openings (BN128Open, bn128_open_<family>.circom),
                                 DeepQueryBN128, VerifyFRIBN128
+        VerifyFinalPolBN128 (finalPol sent as values, no finalPolCoefs)
 */
 
 // A constant's bound is at least 1: the GL ops size their quotients from `maxNum - 1`, which a bound
@@ -497,6 +498,23 @@ template VerifyFRIBN128(prevStepBits, currStepBits, nextStepBits, nBitsExt, nIn,
     enable * normC[2] === 0;
 }
 
+// finalPol is sent as evaluations: its coefficients above the degree bound must vanish.
+template VerifyFinalPolBN128(nLastBits, maxDegSize) {
+    signal input {maxNum} finalPol[1 << nLastBits][3];
+    signal input {binary} enable;
+
+    signal lastIFFT[1 << nLastBits][3] <== FFT(nLastBits, 1)(finalPol);
+
+    for (var k = maxDegSize; k < 1 << nLastBits; k++) {
+        for (var e = 0; e < 3; e++) {
+            enable * lastIFFT[k][e] === 0;
+        }
+    }
+    for (var k = 0; k < maxDegSize; k++) {
+        _ <== lastIFFT[k];
+    }
+}
+
 /*
     One BN128-verified STARK proof of the compilation's key k (key_*(k), lib_params.rs) from its flat
     proof; the family half (bn128_open_<family>.circom, picked by the generated verifier's include) opens
@@ -664,6 +682,9 @@ template StarkVerifierBN128(k) {
         for (var t = 0; t < nTrees; t++) { BN128RootCheck(lastLevels, arity, STEPS[0])(treeLast[t], treeRoot[t], enabled); }
         for (var f = 0; f < nFoldTrees; f++) { BN128RootCheck(lastLevels, arity, STEPS[f + 1])(foldLast[f], foldRoot[f], enabled); }
     }
+    if (key_finalPolCoefs(k) == 0) {
+        VerifyFinalPolBN128(STEPS[nSteps - 1], finalPolDegreeBound(nBits, nBitsExt, nSteps, STEPS))(finalPolGL, enabled);
+    }
 }
 
 /*
@@ -731,7 +752,7 @@ template parallel VerifySingleQueryBN128(k) {
         for (var c = 0; c < foldCosetSize(STEPS, 1); c++) { firstCoset[c] <== cosets[c]; }
         DeepQueryBN128(nOpenings, nPols, key_nColumnGroups(k), key_nPrefixSums(k), STEPS[0], STEPS[1], L0_TREE_START[nTrees], key_nBits(k), 0, key_OPENING_EXPONENT(k), key_PREFIX_SUMS(k), key_COLUMN_GROUPS(k))(queriesL0, xi, friConsts, leaves, firstCoset, enable);
     } else {
-        DeepQueryBN128(nOpenings, nPols, key_nColumnGroups(k), key_nPrefixSums(k), STEPS[0], 0, L0_TREE_START[nTrees], key_nBits(k), finalPolSize(key_finalPolBits(k)), key_OPENING_EXPONENT(k), key_PREFIX_SUMS(k), key_COLUMN_GROUPS(k))(queriesL0, xi, friConsts, leaves, finalPol, enable);
+        DeepQueryBN128(nOpenings, nPols, key_nColumnGroups(k), key_nPrefixSums(k), STEPS[0], 0, L0_TREE_START[nTrees], key_nBits(k), key_finalPolCoefs(k) == 1 ? finalPolSize(key_finalPolBits(k)) : 0, key_OPENING_EXPONENT(k), key_PREFIX_SUMS(k), key_COLUMN_GROUPS(k))(queriesL0, xi, friConsts, leaves, finalPol, enable);
     }
 
     component foldStep[nonEmpty(nFoldTrees)];
@@ -803,5 +824,5 @@ template QueryFoldStepBN128(k, s) {
         nextCoset.maxNum = cosets.maxNum;
         for (var c = 0; c < nextCosetSize; c++) { nextCoset[c] <== cosets[foldCosetStart(STEPS, s) + c]; }
     }
-    VerifyFRIBN128(STEPS[s - 1], STEPS[s], nextBits, key_nBitsExt(k), STEPS[0], foldsIntoFinalPol == 1 ? nextCosetSize : 0)(queriesL0, rFold, coset, nextCoset, enable);
+    VerifyFRIBN128(STEPS[s - 1], STEPS[s], nextBits, key_nBitsExt(k), STEPS[0], foldsIntoFinalPol == 1 && key_finalPolCoefs(k) == 1 ? nextCosetSize : 0)(queriesL0, rFold, coset, nextCoset, enable);
 }

@@ -240,7 +240,9 @@ pub(super) mod tests {
                 "transcriptArity": if merkle_tree_custom { 4 } else { 16 },
                 "foldingFactors": [4],
                 "logDegrees": [6, 2],
-                "logDomainSizes": [10, 6]
+                "logDomainSizes": [10, 6],
+                // setup-recursivef's
+                "finalPolCoefs": true
             },
             "nStages": 2,
             "qDim": 3,

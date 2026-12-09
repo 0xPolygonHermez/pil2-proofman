@@ -34,6 +34,12 @@ pub(crate) fn gen_stark_verifier_gl(
 ) -> Result<KeyVerifier> {
     let sfx = key_suffix(si);
     let info = parse_stark_info(si)?;
+    // Only the recursivef sends FRI's final polynomial as coefficients, and the BN128 verifier verifies it.
+    if info.stark_struct.low_degree_test.fri().is_some_and(|f| f.final_pol_coefs) {
+        anyhow::bail!(
+            "gen_stark_verifier_gl: finalPolCoefs is the BN128 verifier's (the recursivef's), not the GL one's"
+        );
+    }
     let (dag, ctx) = super::dag_and_ctx(&info, vi)?;
     let roots = constraint_roots(&sfx, &dag, &ctx)?;
     let data = KeyData::new(
@@ -291,6 +297,7 @@ pub(crate) mod tests {
                 "function key_STEPS(k) { return [17, 14]; }",
                 "function key_STIR_NUM_QUERIES(k) { return [10, 6]; }",
                 "function key_finalPolBits(k) { return 10; }",
+                "function key_finalPolCoefs(k) { return 0; }",
                 "function key_stirM(k) { return 2; }",
                 "function key_offNonce(k) { return -1; }",
             ],

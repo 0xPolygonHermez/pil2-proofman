@@ -336,7 +336,7 @@ template StarkVerifierGL(k) {
         }
     }
 
-    // Once per proof: the levels sent in clear hash to the committed roots.
+    // Once per proof: the levels sent in clear hash to the committed roots, finalPol's degree.
     if (lastLevels > 0) {
         for (var t = 0; t < nTrees; t++) { VerifyMerkleRoot(lastLevels, arity, 1 << nBitsExt)(treeLast[t], treeRoot[t], enabled); }
         for (var f = 0; f < nQueryFoldTrees; f++) { VerifyMerkleRoot(lastLevels, arity, 1 << STEPS[f + 1])(foldLast[f], foldRoot[f], enabled); }
@@ -383,6 +383,8 @@ template StarkVerifierGL(k) {
         }
         rounds.finalPol <== finalPol;
         rounds.enable <== enabled;
+    } else if (key_finalPolCoefs(k) == 0) {
+        VerifyFinalPol(STEPS[nSteps - 1], finalPolDegreeBound(nBits, nBitsExt, nSteps, STEPS))(finalPol, enabled);
     }
 }
 
@@ -443,7 +445,7 @@ template parallel QueryBatchGL(k, n) {
             l0Opening[q][t].enable <== enable;
         }
 
-        deep[q] = DeepQuery(nOpenings, nPols, key_nColumnGroups(k), key_nPrefixSums(k), STEPS[0], nextFoldDomainBits(STEPS, nSteps, 0), L0_TREE_START[nTrees], fri == 1 && nQueryFoldTrees == 0 ? finalPolSize(key_finalPolBits(k)) : 0, key_OPENING_ROOT(k), key_PREFIX_SUMS(k), key_COLUMN_GROUPS(k));
+        deep[q] = DeepQuery(nOpenings, nPols, key_nColumnGroups(k), key_nPrefixSums(k), STEPS[0], nextFoldDomainBits(STEPS, nSteps, 0), L0_TREE_START[nTrees], fri == 1 && nQueryFoldTrees == 0 && key_finalPolCoefs(k) == 1 ? finalPolSize(key_finalPolBits(k)) : 0, key_OPENING_ROOT(k), key_PREFIX_SUMS(k), key_COLUMN_GROUPS(k));
         deep[q].queriesL0 <== queriesL0[q];
         deep[q].xi <== xi;
         deep[q].friConsts <== friConsts;
@@ -548,6 +550,6 @@ template QueryFoldStep(k, s) {
         } else {
             for (var c = 0; c < 1 << (STEPS[s] - nextBits); c++) { nextCoset[c] <== foldCosets[foldCosetStart(STEPS, s) + c]; }
         }
-        VerifyFRIFold(STEPS[s - 1], STEPS[s], nextBits, foldCosetShiftInv(key_nBitsExt(k), STEPS, s), STEPS[0], foldsIntoFinalPol == 1 ? finalPolSize(key_finalPolBits(k)) : 0)(queriesL0, rFold[0], coset, nextCoset, enable);
+        VerifyFRIFold(STEPS[s - 1], STEPS[s], nextBits, foldCosetShiftInv(key_nBitsExt(k), STEPS, s), STEPS[0], foldsIntoFinalPol == 1 && key_finalPolCoefs(k) == 1 ? finalPolSize(key_finalPolBits(k)) : 0)(queriesL0, rFold[0], coset, nextCoset, enable);
     }
 }

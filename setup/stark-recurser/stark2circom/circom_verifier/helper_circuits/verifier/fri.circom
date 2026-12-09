@@ -46,3 +46,20 @@ template VerifyFRIFold(prevStepBits, currStepBits, nextStepBits, e0, nIn, nFinal
     enable * (lowValues[1] - evalPol[1]) === 0;
     enable * (lowValues[2] - evalPol[2]) === 0;
 }
+
+// finalPol is sent as evaluations: its coefficients above the degree bound must vanish.
+template VerifyFinalPol(nLastBits, maxDegSize) {
+    signal input finalPol[1 << nLastBits][3];
+    signal input {binary} enable;
+
+    signal lastIFFT[1 << nLastBits][3] <== FFT(nLastBits, 3, 1)(finalPol);
+
+    for (var k = maxDegSize; k < 1 << nLastBits; k++) {
+        for (var e = 0; e < 3; e++) {
+            enable * lastIFFT[k][e] === 0;
+        }
+    }
+    for (var k = 0; k < maxDegSize; k++) {
+        _ <== lastIFFT[k];
+    }
+}

@@ -481,9 +481,9 @@ void genProof_gpu(SetupCtx& setupCtx, gl64_t *d_aux_trace, gl64_t *d_const_pols,
                 }
                 else
                 {
-                    // f_M is sent as its coefficients, which overwrite its values at d_deepPol.
+                    // With finalPolCoefs f_M is sent as its coefficients, which overwrite its values at d_deepPol.
                     uint64_t nFinalCoefs = setupCtx.starkInfo.starkStruct.friFinalPolSize();
-                    friFinalPolCoefficientsGPU((gl64_t *)d_deepPol, currentBits, nFinalCoefs, stream);
+                    if (setupCtx.starkInfo.starkStruct.finalPolCoefs) friFinalPolCoefficientsGPU((gl64_t *)d_deepPol, currentBits, nFinalCoefs, stream);
                     calculateHash(d_transcript_helper, d_challenge, setupCtx, (Goldilocks::Element *)d_deepPol, nFinalCoefs * FIELD_EXTENSION, stream);
                     d_transcript->put(d_challenge, HASH_SIZE, stream);
                 }

@@ -153,6 +153,7 @@ pub(crate) const FIELDS: &[&str] = &[
     "stir",
     "stirM",
     "finalPolBits",
+    "finalPolCoefs",
     "STEPS",
     "STIR_LOG_DOMAIN_SIZES",
     "STIR_FOLDING_FACTORS",
@@ -457,14 +458,15 @@ impl KeyData {
             ("nSteps", n(steps.len())),
             ("stir", n(u64::from(stir.is_some()))),
             ("stirM", n(fl_stir)),
-            // log2 of finalPol's rows: its coefficients, FRI and STIR alike.
+            // log2 of finalPol's rows: STIR's coefficients; FRI's values, or coefficients with finalPolCoefs.
             (
                 "finalPolBits",
                 n(match &ss.low_degree_test {
                     LowDegreeTest::Stir(st) => *st.log_degrees.last().unwrap(),
-                    LowDegreeTest::Fri(f) => *f.log_degrees.last().unwrap(),
+                    LowDegreeTest::Fri(f) => f.final_pol_bits(),
                 }),
             ),
+            ("finalPolCoefs", n(u64::from(ss.low_degree_test.fri().is_some_and(|f| f.final_pol_coefs)))),
             ("STEPS", a(&steps)),
             ("STIR_LOG_DOMAIN_SIZES", a(&st(stir.map(|s| &s.log_domain_sizes)))),
             ("STIR_FOLDING_FACTORS", a(&st(stir.map(|s| &s.folding_factors)))),

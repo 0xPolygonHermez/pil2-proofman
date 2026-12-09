@@ -19,9 +19,9 @@ public:
     static void merkelize(uint64_t step, FRIProof<ElementType> &proof, Goldilocks::Element* pol, MerkleTreeType* treeFRI, uint64_t currentBits, uint64_t nextBits);
     static void proveQueries(uint64_t* friQueries, uint64_t nQueries, FRIProof<ElementType> &fproof, MerkleTreeType **trees, uint64_t nTrees);
     static void proveFRIQueries(uint64_t* friQueries, uint64_t nQueries, uint64_t step, uint64_t currentBits, FRIProof<ElementType> &fproof, MerkleTreeType *treeFRI);
-    /// f_M's first nCoefs coefficients over the subgroup of its 2^nBits domain, the INTT of its
-    /// values there: what the proof carries of the final polynomial.
-    static void finalPolCoefficients(Goldilocks::Element *coefs, Goldilocks::Element *pol, uint64_t nBits, uint64_t nCoefs);
+    /// What the proof carries of f_M, its values over its 2^nBits domain: with coefs their INTT's
+    /// first nOut coefficients, otherwise the values themselves (nOut = 2^nBits).
+    static void finalPolCoefficients(Goldilocks::Element *out, Goldilocks::Element *pol, uint64_t nBits, uint64_t nOut, bool coefs);
     static void verify_fold(Goldilocks::Element* value, uint64_t step, uint64_t nBitsExt, uint64_t currentBits, uint64_t prevBits, Goldilocks::Element *challenge, uint64_t idx, std::vector<Goldilocks::Element> &v);
 private:
     static vector<MerkleProof<ElementType>> queryPol(MerkleTreeType *trees[], uint64_t nTrees, uint64_t idx, ElementType* buff);
@@ -140,13 +140,17 @@ void FRI<ElementType>::proveFRIQueries(uint64_t* friQueries, uint64_t nQueries, 
 }
 
 template <typename ElementType>
-void FRI<ElementType>::finalPolCoefficients(Goldilocks::Element *coefs, Goldilocks::Element *pol, uint64_t nBits, uint64_t nCoefs) {
+void FRI<ElementType>::finalPolCoefficients(Goldilocks::Element *out, Goldilocks::Element *pol, uint64_t nBits, uint64_t nOut, bool coefs) {
     uint64_t n = uint64_t(1) << nBits;
-    assert(nCoefs <= n);
+    assert(nOut <= n);
+    if (!coefs) {
+        std::memcpy(out, pol, nOut * FIELD_EXTENSION * sizeof(Goldilocks::Element));
+        return;
+    }
     std::vector<Goldilocks::Element> tmp(pol, pol + n * FIELD_EXTENSION);
     NTT_Goldilocks ntt(n, 1);
     ntt.INTT(tmp.data(), tmp.data(), n, FIELD_EXTENSION);
-    std::memcpy(coefs, tmp.data(), nCoefs * FIELD_EXTENSION * sizeof(Goldilocks::Element));
+    std::memcpy(out, tmp.data(), nOut * FIELD_EXTENSION * sizeof(Goldilocks::Element));
 }
 
 template <typename ElementType>

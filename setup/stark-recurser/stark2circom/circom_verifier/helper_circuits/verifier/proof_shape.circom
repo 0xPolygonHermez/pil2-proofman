@@ -50,8 +50,15 @@ function foldCosetShiftInv(nBitsExt, STEPS, s) {
 // Committed oracles after f_0's: FRI's fold trees, STIR's T_0..T_{M-1}.
 function nFoldTrees(stir, nSteps, stirM) { return stir == 1 ? stirM : nSteps - 1; }
 
-// finalPol rows in the proof: its coefficients, FRI and STIR alike.
+// finalPol rows in the proof: STIR's coefficients; FRI's values over the last domain, or its coefficients (finalPolCoefs).
 function finalPolSize(finalPolBits) { return 1 << finalPolBits; }
+
+// Coefficients of FRI's finalPol below the degree bound, when it is sent as values.
+function finalPolDegreeBound(nBits, nBitsExt, nSteps, STEPS) {
+    var blowup = nBitsExt - nBits;
+    var fb = STEPS[nSteps - 1];
+    return 1 << (fb > blowup ? fb - blowup : 0);
+}
 
 // The low-degree test's squeezes in draw order (transcript output ldt). FRI: rFold[0..nFoldTrees), the query
 // challenge. STIR: rFold[0], then per iteration i >= 1: rOut, rFold[i], rComb, query challenge of round

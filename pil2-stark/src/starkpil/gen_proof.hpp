@@ -291,7 +291,7 @@ void genProof(SetupCtx& setupCtx, uint64_t airgroupId, uint64_t airId, uint64_t 
             }
             else
             {
-                FRI<Goldilocks::Element>::finalPolCoefficients(finalPolCoefs.data(), deepPol, currentBits, nFinalCoefs);
+                FRI<Goldilocks::Element>::finalPolCoefficients(finalPolCoefs.data(), deepPol, currentBits, nFinalCoefs, setupCtx.starkInfo.starkStruct.finalPolCoefs);
                 Goldilocks::Element hash[HASH_SIZE];
                 starks.calculateHash(hash, finalPolCoefs.data(), nFinalCoefs * FIELD_EXTENSION);
                 starks.addTranscript(transcript, hash, HASH_SIZE);

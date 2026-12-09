@@ -212,7 +212,7 @@ void *genRecursiveProofBN128(SetupCtx& setupCtx, uint64_t airgroupId, uint64_t a
         }
         else
         {
-            FRI<RawFr::Element>::finalPolCoefficients(finalPolCoefs.data(), deepPol, setupCtx.starkInfo.starkStruct.logDomainSizes[step], nFinalCoefs);
+            FRI<RawFr::Element>::finalPolCoefficients(finalPolCoefs.data(), deepPol, setupCtx.starkInfo.starkStruct.logDomainSizes[step], nFinalCoefs, setupCtx.starkInfo.starkStruct.finalPolCoefs);
             starks.addTranscriptGL(transcript, finalPolCoefs.data(), nFinalCoefs * FIELD_EXTENSION);
         }
     }

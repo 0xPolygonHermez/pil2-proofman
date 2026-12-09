@@ -131,9 +131,8 @@ pub fn proof_inputs(si: &StarkInfo) -> Result<Vec<ProofInput>, String> {
             for f in 1..steps.len() {
                 v.tree(&format!("s{f}_"), "", 3 << (steps[f - 1] - steps[f]), nq, steps[f], Origin::Proof);
             }
-            // the final polynomial's coefficients: 2^(its log degree)
-            let final_bits = fri.log_degrees.last().copied().unwrap_or(0);
-            v.push("finalPol".into(), vec![1 << final_bits, 3], Origin::Proof);
+            // the final polynomial: its coefficients with finalPolCoefs, else its values
+            v.push("finalPol".into(), vec![1 << fri.final_pol_bits(), 3], Origin::Proof);
             let nonce = if fri.grinding_bits_queries > 0 { Origin::Proof } else { Origin::Unread };
             v.push("nonce".into(), vec![], nonce);
         }
@@ -226,7 +225,7 @@ mod tests {
             ..layout.clone()
         };
         assert_eq!(offset(&fri, "s1_root"), no_folds.flat_proof_words() - (3 << 8) - 1);
-        assert_eq!((offset(&fri, "finalPol"), offset(&fri, "nonce")), (n - (3 << 2) - 1, n - 1));
+        assert_eq!((offset(&fri, "finalPol"), offset(&fri, "nonce")), (n - (3 << 4) - 1, n - 1));
 
         let stir = stark_info(json!({
             "lowDegreeTest": "STIR", "foldingFactors": [2, 2], "logDegrees": [8, 6, 4], "logDomainSizes": [10, 9, 8],
