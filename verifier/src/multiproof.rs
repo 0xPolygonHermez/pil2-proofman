@@ -598,7 +598,7 @@ mod tests {
             arity: 2,
             last_level_verification: 0,
             hash_commits: true,
-            ldt: LowDegreeLayout::Fri { steps: vec![6, 4, 2], n_queries: 3, final_pol_bits: 1 },
+            ldt: LowDegreeLayout::Fri { steps: vec![6, 4, 2], n_queries: 3, final_pol_bits: 2 },
         }
     }
 

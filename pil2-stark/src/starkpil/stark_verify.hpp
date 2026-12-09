@@ -4,7 +4,8 @@
 #include "merkleTreeGL.hpp"
 #include "merkleTreeBN128.hpp"
 
-// FRI's final polynomial: the proof's coefficients of it over the final domain's subgroup.
+// FRI's final polynomial as the proof carries it: its coefficients over the final domain's
+// subgroup (finalPolCoefs) or its values over that domain.
 inline std::vector<Goldilocks::Element> friFinalPolCoefs(json &jproof, StarkInfo &starkInfo) {
     std::vector<Goldilocks::Element> coefs(starkInfo.starkStruct.friFinalPolSize() * FIELD_EXTENSION);
     for (uint64_t i = 0; i < starkInfo.starkStruct.friFinalPolSize(); ++i) {
@@ -15,8 +16,13 @@ inline std::vector<Goldilocks::Element> friFinalPolCoefs(json &jproof, StarkInfo
     return coefs;
 }
 
-// That polynomial at w^idx, the idx-th point of the final domain's 2^nBits subgroup.
-inline void friFinalPolValue(Goldilocks::Element *out, const std::vector<Goldilocks::Element> &coefs, uint64_t nBits, uint64_t idx) {
+// That polynomial at w^idx, the idx-th point of the final domain's 2^nBits subgroup: by Horner on
+// its coefficients, or its idx-th value when the proof carries its values (no finalPolCoefs).
+inline void friFinalPolValue(Goldilocks::Element *out, const std::vector<Goldilocks::Element> &coefs, uint64_t nBits, uint64_t idx, bool isCoefs) {
+    if (!isCoefs) {
+        for (uint64_t e = 0; e < FIELD_EXTENSION; ++e) out[e] = coefs[idx * FIELD_EXTENSION + e];
+        return;
+    }
     stir::E3 x;
     stir::embed(x, Goldilocks::pow(Goldilocks::w(nBits), idx));
     stir::evalPoly(*(stir::E3 *)out, coefs.data(), coefs.size() / FIELD_EXTENSION, x);
@@ -568,7 +574,7 @@ bool starkVerify(json jproof, StarkInfo& starkInfo, ExpressionsBin& expressionsB
             }
         } else {
             Goldilocks::Element finalValue[FIELD_EXTENSION];
-            friFinalPolValue(finalValue, finalPolCoefs, starkInfo.starkStruct.logDomainSizes[0], idx);
+            friFinalPolValue(finalValue, finalPolCoefs, starkInfo.starkStruct.logDomainSizes[0], idx, starkInfo.starkStruct.finalPolCoefs);
             if(!Goldilocks::isZero(finalValue[0] - buffQueries[q*FIELD_EXTENSION]) 
                 || !Goldilocks::isZero(finalValue[1] - buffQueries[q*FIELD_EXTENSION + 1]) 
                 || !Goldilocks::isZero(finalValue[2] - buffQueries[q*FIELD_EXTENSION + 2])) {
@@ -865,7 +871,7 @@ bool starkVerify(json jproof, StarkInfo& starkInfo, ExpressionsBin& expressionsB
                     }
                 } else {
                     Goldilocks::Element finalValue[FIELD_EXTENSION];
-                    friFinalPolValue(finalValue, finalPolCoefs, starkInfo.starkStruct.logDomainSizes[step], idx);
+                    friFinalPolValue(finalValue, finalPolCoefs, starkInfo.starkStruct.logDomainSizes[step], idx, starkInfo.starkStruct.finalPolCoefs);
                     for(uint64_t i = 0; i < FIELD_EXTENSION; ++i) {
                         if(!Goldilocks::isZero(value[i] - finalValue[i])) {
                             isValidFolding = false;
@@ -879,6 +885,25 @@ bool starkVerify(json jproof, StarkInfo& starkInfo, ExpressionsBin& expressionsB
             }
         }
 
+        if (!starkInfo.starkStruct.finalPolCoefs) {
+            // Its values: the degree bound is that their INTT is zero past 2^(last - blowup).
+            zklog.trace("Verifying final pol");
+            uint64_t finalPolSize = starkInfo.starkStruct.friFinalPolSize();
+            NTT_Goldilocks ntt(finalPolSize, 1);
+            std::vector<Goldilocks::Element> finalPol(finalPolCoefs);
+            ntt.INTT(finalPol.data(), finalPol.data(), finalPolSize, FIELD_EXTENSION);
+            uint64_t lastStep = starkInfo.starkStruct.logDomainSizes[starkInfo.starkStruct.logDomainSizes.size() - 1];
+            uint64_t blowupFactor = starkInfo.starkStruct.nBitsExt - starkInfo.starkStruct.nBits;
+            uint64_t init = blowupFactor > lastStep ? 0 : 1 << (lastStep - blowupFactor);
+            for(uint64_t i = init; i < finalPolSize; ++i) {
+                for(uint64_t j = 0; j < FIELD_EXTENSION; ++j) {
+                    if (!Goldilocks::isZero(finalPol[i*FIELD_EXTENSION + j])) {
+                        zklog.error("Final polynomial is not zero at position " + std::to_string(i));
+                        isValid = false;
+                    }
+                }
+            }
+        }
         delete[] xDivXSub;
         delete[] trace;
         delete[] aux_trace;

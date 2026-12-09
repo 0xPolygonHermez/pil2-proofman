@@ -301,7 +301,7 @@ void genProof(SetupCtx& setupCtx, uint64_t airgroupId, uint64_t airId, uint64_t 
             }
             else
             {
-                FRI<Goldilocks::Element>::finalPolCoefficients(finalPolCoefs.data(), deepPol, currentBits, nFinalCoefs);
+                FRI<Goldilocks::Element>::finalPolCoefficients(finalPolCoefs.data(), deepPol, currentBits, nFinalCoefs, setupCtx.starkInfo.starkStruct.finalPolCoefs);
                 if(!setupCtx.starkInfo.starkStruct.hashCommits) {
                     starks.addTranscriptGL(transcript, finalPolCoefs.data(), nFinalCoefs * FIELD_EXTENSION);
                 } else {

@@ -69,6 +69,8 @@ impl RecursivefGeometry {
             final_degree: Some(final_degree),
             last_level_verification: Some(self.last_levels),
             grinding_bits: Some(self.grinding),
+            // f_M as its coefficients: the wrap's circuit evaluates it, no IFFT and degree check.
+            final_pol_coefs: Some(true),
             ..Default::default()
         })
     }

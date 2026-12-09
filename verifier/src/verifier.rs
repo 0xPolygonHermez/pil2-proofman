@@ -8,8 +8,8 @@ use num_traits::Float;
 use crate::layout::{merkle_proof_levels, sibling_words};
 use crate::replay::{fri_transcript, prefix_transcript};
 use proofman_fields::{
-    cubic_mul_acc, DotAcc, partial_merkle_tree, verify_fold, verify_mt, CubicExtensionField, Field, Goldilocks, Hash,
-    PrimeField64, TranscriptLike,
+    cubic_mul_acc, intt_tiny, DotAcc, partial_merkle_tree, verify_fold, verify_mt, CubicExtensionField, Field,
+    Goldilocks, Hash, PrimeField64, TranscriptLike,
 };
 
 #[allow(dead_code)]
@@ -446,16 +446,7 @@ where
         last_levels_fri.resize(n_fri_steps_minus_1, Vec::new());
     }
 
-    // f_M travels as its coefficients over the terminal domain's subgroup; their count is its degree bound.
-    let Some(final_pol_bits) = verifier_info.fri_final_pol_bits() else {
-        v_error!(
-            "FRI terminal layer 2^{:?} is smaller than the blowup 2^{}; the final polynomial has no degree bound",
-            verifier_info.fri_steps.last(),
-            verifier_info.n_bits_ext - verifier_info.n_bits
-        );
-        return false;
-    };
-    let final_pol_capacity = 1usize << final_pol_bits;
+    let final_pol_capacity = 1usize << verifier_info.fri_steps[(verifier_info.n_fri_steps - 1) as usize];
     let mut final_pol = Vec::with_capacity(final_pol_capacity);
     for _ in 0..final_pol_capacity {
         let pol = CubicExtensionField {
@@ -568,6 +559,11 @@ where
         // If support for additional boundary types is required, implement logic here.
     }
 
+    let mut final_pol_vals: Vec<Goldilocks> = Vec::with_capacity(final_pol.len() * 3);
+    for pol in &final_pol {
+        final_pol_vals.extend_from_slice(&pol.value);
+    }
+
     v_debug!("Verifying proof");
 
     let deep_consts =
@@ -614,7 +610,7 @@ where
                 && query_fri[1] == vals_fri[q][0][group_idx * 3 + 1]
                 && query_fri[2] == vals_fri[q][0][group_idx * 3 + 2]
         } else {
-            query_fri == fri_final_pol_at(&final_pol, verifier_info.fri_steps[0], idx)
+            query_fri == final_pol[idx as usize]
         };
         if !valid_query {
             v_error!("FRI query verification failed for query {}", q);
@@ -655,9 +651,8 @@ where
                     }
                 }
             } else {
-                let final_value = fri_final_pol_at(&final_pol, verifier_info.fri_steps[s as usize + 1], idx);
                 for (i, val) in value.iter().enumerate().take(3usize) {
-                    if final_value.value[i] != *val {
+                    if final_pol[idx as usize][i] != *val {
                         v_error!("Final polynomial verification failed at index {} for query {}", idx, q,);
                         return false;
                     }
@@ -741,19 +736,37 @@ where
     }
     v_debug!("Quotient polynomial verification passed");
 
+    v_debug!("Verifying final polynomial");
+    let terminal_bits = verifier_info.fri_steps[(verifier_info.n_fri_steps - 1) as usize];
+    let final_pol_size = 1usize << terminal_bits;
+    intt_tiny(&mut final_pol_vals, terminal_bits as usize, 3);
+    // The terminal layer carries 2^terminal_bits evaluations at the committed rate, so the degree
+    // bound is 2^(terminal_bits - blowup). A wrapping_sub here put `init` past the end whenever the
+    // terminal layer was smaller than the blowup, which skipped this check -- and it IS the check
+    // that gives FRI its degree bound. Every shipped schedule clears it, poseidon vadcop_final by
+    // one bit, so refuse rather than wrap.
+    let Some(shift) = terminal_bits.checked_sub(verifier_info.n_bits_ext - verifier_info.n_bits) else {
+        v_error!(
+            "FRI terminal layer 2^{} is smaller than the blowup 2^{}; the final polynomial has no \
+             degree bound left to check",
+            terminal_bits,
+            verifier_info.n_bits_ext - verifier_info.n_bits
+        );
+        return false;
+    };
+    let init = 1usize << shift;
+    for i in init..final_pol_size {
+        for j in 0..3usize {
+            if final_pol_vals[i * 3 + j] != Goldilocks::ZERO {
+                v_error!("Final polynomial has non-zero value at index {}: {:?}", i, final_pol_vals[i * 3 + j]);
+                return false;
+            }
+        }
+    }
+    v_debug!("Final polynomial verification passed");
     v_debug!("Proof verification succeeded");
 
     true
-}
-
-/// FRI's final polynomial, by its coefficients over the terminal domain's subgroup, at that
-/// 2^bits subgroup's idx-th point.
-fn fri_final_pol_at(
-    coeffs: &[CubicExtensionField<Goldilocks>],
-    bits: u64,
-    idx: u64,
-) -> CubicExtensionField<Goldilocks> {
-    crate::stir::eval_pol_base(coeffs, Goldilocks::new(Goldilocks::W[bits as usize]).exp_u64(idx))
 }
 
 #[cfg(test)]

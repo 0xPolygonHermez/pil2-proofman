@@ -9,7 +9,7 @@ use proofman_verifier::{
 
 type T = Blake3Transcript<Goldilocks>;
 
-const VK: [u64; 4] = [2399149474594001037, 16199253254677062044, 5650986107021319896, 14282126145798407194];
+const VK: [u64; 4] = [18340197221422479417, 8938428392300945921, 411837121511453426, 14159028078049047241];
 
 fn layout(ldt: LowDegreeLayout) -> ProofLayout {
     ProofLayout {
@@ -39,7 +39,7 @@ fn stir() -> ProofLayout {
 }
 
 fn fri() -> ProofLayout {
-    layout(LowDegreeLayout::Fri { steps: vec![23, 19, 16, 13, 10, 7], n_queries: 41, final_pol_bits: 2 })
+    layout(LowDegreeLayout::Fri { steps: vec![23, 19, 15, 11, 8], n_queries: 41, final_pol_bits: 8 })
 }
 
 fn wire(name: &str) -> Vec<u64> {
@@ -102,7 +102,7 @@ fn stir_fixture_round_trips() {
         "multiproof_stir.bin",
         stir(),
         37394,
-        [7795814376869937461, 5062228416827344126, 17574903097652637052, 7684350701679946511],
+        [6694226346582352319, 9008143886349686640, 13700033906418492139, 8411194751221972452],
     );
 }
 
@@ -133,7 +133,7 @@ fn fri_fixture_round_trips() {
     check(
         "multiproof_fri.bin",
         fri(),
-        42992,
-        [16759872925675453392, 3605289327195267611, 10799738250138397406, 16931558878513411106],
+        42760,
+        [13779139022878427377, 6598195400157273254, 13048093804633654918, 3035684251374134388],
     );
 }

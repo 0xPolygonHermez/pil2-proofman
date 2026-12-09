@@ -460,7 +460,27 @@ template MapValues() {
 {% if pol.dim == 1 %}    cm{{ stage_pols.stage }}_{{ pol.stage_id }} <== GLCopy()(vals{{ stage_pols.stage }}[{{ pol.stage_pos }}]);
 {% else %}    cm{{ stage_pols.stage }}_{{ pol.stage_id }} <== [vals{{ stage_pols.stage }}[{{ pol.stage_pos }}],vals{{ stage_pols.stage }}[{{ pol.stage_pos + 1 }}] , vals{{ stage_pols.stage }}[{{ pol.stage_pos + 2 }}]];
 {% endif %}{% endfor %}{% endfor %}}
+{% if not final_pol_coefs %}
+template VerifyFinalPol() {
+    signal input {maxNum} finalPol[{{ final_pol_size }}][3];
+    signal input {binary} enable;
 
+    // Calculate the IFFT to get the coefficients of finalPol
+    signal lastIFFT[{{ final_pol_size }}][3] <== FFT({{ n_last_bits }}, 1)(finalPol);
+
+    // Check that the degree of the final polynomial is bounded
+    for (var k= {{ max_deg_size }}; k< {{ final_pol_size }}; k++) {
+        for (var e=0; e<3; e++) {
+            enable * lastIFFT[k][e] === 0;
+        }
+    }
+
+    // The coefficients of lower degree can have any value
+    for (var k= 0; k < {{ max_deg_size }}; k++) {
+        _ <== lastIFFT[k];
+    }
+}
+{% endif %}
 template parallel VerifySingleQuery() {
     signal input {binary} queriesL0[{{ step0_bits }}];
     signal input {maxNum} challengeOut[3];
@@ -748,6 +768,7 @@ template StarkVerifier() {
 {% for cc in custom_commits %}    VerifyMerkleRoot({{ last_level_verification }}, {{ arity }}, {{ step0_bits_size }})(s0_last_levels_{{ cc.name }}_0, root_{{ cc.name }}_0, enabled);
 {% endfor %}{% for step in fri_steps_info %}{% if step.s > 0 %}    VerifyMerkleRoot({{ last_level_verification }}, {{ arity }}, {{ step.mt_size }})(s{{ step.s }}_{{ ll }}, s{{ step.s }}_root, enabled);
 {% endif %}{% endfor %}
+{% endif %}{% if not final_pol_coefs %}    VerifyFinalPol()(finalPolGL, enabled);
 {% endif %}}
 
 {% if not skip_main %}

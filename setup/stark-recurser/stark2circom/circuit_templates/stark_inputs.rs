@@ -261,10 +261,13 @@ pub fn define_stark_inputs(stark_info: &Value, prefix: &str, opts: &StarkInputOp
             }
         }
 
-        // Final polynomial, by its coefficients (as STIR's)
-        let log_degrees: Vec<u64> =
-            ss["logDegrees"].as_array().map_or(vec![], |a| a.iter().filter_map(|v| v.as_u64()).collect());
-        let final_pol_len = 1usize << log_degrees.last().copied().unwrap_or(0);
+        // Final polynomial: its coefficients with finalPolCoefs (as STIR's), otherwise its values
+        let final_pol_bits = if ss["finalPolCoefs"].as_bool().unwrap_or(false) {
+            ss["logDegrees"].as_array().and_then(|a| a.last()).and_then(|v| v.as_u64()).unwrap_or(0)
+        } else {
+            steps.last().copied().unwrap_or(0)
+        };
+        let final_pol_len = 1usize << final_pol_bits;
         out.push_str(&format!("    signal input {prefix_}finalPol[{final_pol_len}][3];\n"));
 
         // Proof-of-work nonce (optional)

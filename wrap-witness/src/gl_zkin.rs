@@ -108,8 +108,12 @@ pub fn gl_proof_zkin(stark_info: &Value, proof: &[u64], publics: &[u64]) -> Wrap
             zkin.insert(format!("s{step}_last_mt_levels"), many(last_nodes, 4, &mut take)?);
         }
     }
-    // The final polynomial's coefficients: 2^(its log degree) of them.
-    let final_bits = ss["logDegrees"].as_array().and_then(|d| d.last()).and_then(|d| d.as_u64()).unwrap_or(0);
+    // The final polynomial: its 2^logDegrees.last() coefficients with finalPolCoefs, else its values.
+    let final_bits = if ss["finalPolCoefs"].as_bool().unwrap_or(false) {
+        ss["logDegrees"].as_array().and_then(|d| d.last()).and_then(|d| d.as_u64()).unwrap_or(0)
+    } else {
+        steps[steps.len() - 1]
+    };
     zkin.insert("finalPol".into(), many(1 << final_bits, 3, &mut take)?);
     let nonce = take(1)?;
     if ss["grindingBitsQueries"].as_u64().unwrap_or(0) > 0 {

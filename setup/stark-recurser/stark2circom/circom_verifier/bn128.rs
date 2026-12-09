@@ -136,9 +136,11 @@ fn build_tera_context_bn128(
     let n_last_bits = last_step_bits;
     let max_deg_bits = (n_last_bits as isize - (n_bits_ext - n_bits) as isize).max(0) as usize;
     let max_deg_size: usize = 1 << max_deg_bits;
-    // The proof carries the final polynomial as its coefficients, the INTT of its values over the
-    // final domain's subgroup: max_deg_size of them.
-    let final_pol_size: usize = max_deg_size;
+    // With finalPolCoefs (the recursivef's) the proof carries the final polynomial as its
+    // coefficients, the INTT of its values over the final domain's subgroup: max_deg_size of them.
+    // Otherwise its values, whose degree VerifyFinalPol checks.
+    let final_pol_coefs = si["starkStruct"]["finalPolCoefs"].as_bool().unwrap_or(false);
+    let final_pol_size: usize = if final_pol_coefs { max_deg_size } else { 1 << last_step_bits };
     let n_publics = si["nPublics"].as_u64().unwrap_or(0) as usize;
     let n_constants = si["nConstants"].as_u64().unwrap_or(0) as usize;
     let ev_map_len = si["evMap"].as_array().map_or(0, |a| a.len());
@@ -331,7 +333,7 @@ fn build_tera_context_bn128(
             };
             let is_last = s == n_steps - 1;
             let next_pol = if is_last { "finalPol".to_string() } else { format!("s{}_vals_p", s + 1) };
-            let final_coefs = if is_last { final_pol_size } else { 0 };
+            let final_coefs = if is_last && final_pol_coefs { final_pol_size } else { 0 };
             let val_size = if n_bits_s == 0 { 1usize } else { 1 << n_bits_s };
             serde_json::json!({
                 "s": s,
@@ -642,7 +644,8 @@ fn build_tera_context_bn128(
     ctx.insert("s0_last_mt_size", &s0_last_mt_size);
     ctx.insert("transcript_arity", &transcript_arity);
     ctx.insert("final_pol_size", &final_pol_size);
-    ctx.insert("query_final_coefs", &(if n_steps > 1 { 0 } else { final_pol_size }));
+    ctx.insert("final_pol_coefs", &final_pol_coefs);
+    ctx.insert("query_final_coefs", &(if n_steps > 1 || !final_pol_coefs { 0 } else { final_pol_size }));
     ctx.insert("n_last_bits", &n_last_bits);
     ctx.insert("max_deg_bits", &max_deg_bits);
     ctx.insert("max_deg_size", &max_deg_size);
