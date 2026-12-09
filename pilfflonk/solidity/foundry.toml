@@ -27,6 +27,8 @@ solc = "0.8.37"
 # The verifier's size is below EIP-170's 24576 bytes with the optimizer
 # (pilfflonk/docs/verifier.md#solidity-verifier).
 optimizer = true
+# EIP-2537's BLS12-381 precompiles (the BLS12-381 verifier) are Prague's.
+evm_version = "prague"
 optimizer_runs = 200
 # The test reads the cases and writes their results there.
 fs_permissions = [{ access = "read-write", path = "./cases" }]

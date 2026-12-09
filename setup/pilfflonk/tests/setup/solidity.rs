@@ -11,6 +11,8 @@ use pilfflonk_setup::digest::seal_vkey;
 use pilfflonk_setup::solidity::{export_verifier_sol, verifier_sol, VERIFIER_SOL_FILE};
 use pilfflonk_setup::{run_setup_pilfflonk, SetupError, SetupPilfflonkOptions};
 use prost::Message;
+use proofman_pilfflonk::calldata::POINT_WORDS;
+use proofman_pilfflonk::field::FQ_BYTES;
 use proofman_pilfflonk::{Boundary, CalldataLayout, FqBytes, G1Affine, G2Affine, JsonFile, PilfflonkGlobalInfo, Vkey};
 
 use crate::common::*;
@@ -90,7 +92,7 @@ fn solidity_writes_the_verifier_next_to_the_vkey_and_changes_nothing_else() {
         layout,
         CalldataLayout { n_commitments: 3, n_evaluations: vkey.ev_map.len() as u64, n_q_pieces: 0, aux_rows: vec![] }
     );
-    assert_eq!(layout.words(), 2 * (3 + 2) + vkey.ev_map.len() as u64 + 2);
+    assert_eq!(layout.words(), POINT_WORDS * (3 + 2) + vkey.ev_map.len() as u64 + 2);
     assert!(
         sol.starts_with("// SPDX-License-Identifier: MIT OR Apache-2.0\npragma solidity >=0.7.0 <0.9.0;\n"),
         "{sol}"
@@ -105,13 +107,27 @@ fn solidity_writes_the_verifier_next_to_the_vkey_and_changes_nothing_else() {
     assert!(sol.contains(&format!("uint256 constant DIGEST = {};", vkey.digest.to_fr().to_decimal())), "{sol}");
     // The fixed commitments, the vkey's: of L1, C[0] and C[1].
     assert_eq!(vkey.fixed_commitments.0.len(), 3);
+    // Each coordinate a word on BN254, and EIP-2537's two on BLS12-381, hi then lo: the last word of
+    // a coordinate is its value, or its low 256 bits.
+    let w = FQ_BYTES.div_ceil(32);
+    let lo = |c: &FqBytes| {
+        let low = &c.to_be_bytes()[FQ_BYTES - 32..];
+        if FQ_BYTES == 32 {
+            c.to_decimal()
+        } else {
+            format!("0x{}", hex_trimmed(low))
+        }
+    };
+    let constant = |name: &str, word: usize, c: &FqBytes| format!("uint256 constant {name}_{word} = {};", lo(c));
     for (i, g) in vkey.fixed_commitments.0.iter().enumerate() {
-        assert!(sol.contains(&format!("uint256 constant f{i}x = {};", g.x.to_decimal())), "f{i}: {sol}");
-        assert!(sol.contains(&format!("uint256 constant f{i}y = {};", g.y.to_decimal())), "f{i}: {sol}");
+        assert!(sol.contains(&constant(&format!("f{i}"), w - 1, &g.x)), "f{i}: {sol}");
+        assert!(sol.contains(&constant(&format!("f{i}"), 2 * w - 1, &g.y)), "f{i}: {sol}");
     }
-    // [τ]₂, the vkey's.
-    assert!(sol.contains(&format!("uint256 constant X2x1 = {};", vkey.x_2.x[0].to_decimal())), "{sol}");
-    assert!(sol.contains(&format!("uint256 constant X2y2 = {};", vkey.x_2.y[1].to_decimal())), "{sol}");
+    // -[τ]₂, the vkey's negated: its x is X_2's, c1 first on BN254 (EIP-197), c0 on BLS12-381.
+    let x = &vkey.x_2.x;
+    let (first, second) = if FQ_BYTES == 32 { (&x[1], &x[0]) } else { (&x[0], &x[1]) };
+    assert!(sol.contains(&constant("NX2", w - 1, first)), "{sol}");
+    assert!(sol.contains(&constant("NX2", 2 * w - 1, second)), "{sol}");
 }
 
 #[test]
@@ -249,4 +265,15 @@ fn a_vkey_with_an_offset_of_n_or_more_is_refused() {
     assert_ne!(far.layout, vkey.layout, "the sample opens a column at offset 1");
     let err = verifier_sol(&seal_vkey(far).unwrap()).unwrap_err().to_string();
     assert!(err.contains(&format!("offset {}, and an offset must be below N = {n}", n + 1)), "{err}");
+}
+
+/// `bytes` as lowercase hexadecimal, without leading zeros (`0` if all are).
+fn hex_trimmed(bytes: &[u8]) -> String {
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let trimmed = hex.trim_start_matches('0');
+    if trimmed.is_empty() {
+        "0".into()
+    } else {
+        trimmed.into()
+    }
 }

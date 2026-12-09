@@ -14,6 +14,11 @@
 //! proofs of every fixture is `pilfflonk_prove.rs`'s test.
 //!
 //! It needs neither `PIL2C_EXEC` nor Node.js nor Foundry, and runs in CI.
+//!
+//! A point is 2 words on BN254 and 3 on BLS12-381 (`POINT_WORDS`), so the word counts and the
+//! selectors are the curve's.
+
+const BN254: bool = cfg!(feature = "bn254");
 
 #[allow(dead_code)]
 #[path = "../../pilfflonk/tests/data/domains.rs"]
@@ -32,7 +37,7 @@ use pilfflonk_setup::{run_setup_pilfflonk, SetupPilfflonkOptions};
 use prost::Message;
 use proofman_pilfflonk::{
     prove, Calldata, CalldataLayout, FrBytes, JsonFile, PilfflonkGlobalInfo, ProofOutput, ProveOptions, ProvingKey,
-    Vkey, BN128_R,
+    Vkey, R_DECIMAL,
 };
 use serde_json::{json, Value};
 
@@ -148,7 +153,7 @@ fn written(f: &Fixture, proof: &Path, format: &str) -> String {
 }
 
 fn r() -> BigUint {
-    BigUint::parse_bytes(BN128_R.as_bytes(), 10).unwrap()
+    BigUint::parse_bytes(R_DECIMAL.as_bytes(), 10).unwrap()
 }
 
 fn big(value: &FrBytes) -> BigUint {
@@ -209,38 +214,43 @@ fn writes_the_calldata(f: &Fixture, selector: &str, aux: &[FrBytes]) {
 }
 
 /// `Domains`: `boundaries` everyRow, firstRow, lastRow and everyFrame {1, 2}, `N = 16`, two
-/// publics. Its calldata is the proof's 26 words, `1/(ξ − 1)` and `1/(ξ − ω^15)` for the prover's
-/// `ξ`, and the publics: `verifyProof(bytes32[28],uint256[2])`, whose selector solc gives as
-/// `0x556e1ba3`.
+/// publics. Its calldata is the proof's 26 words (33 on BLS12-381), `1/(ξ − 1)` and
+/// `1/(ξ − ω^15)` for the prover's `ξ`, and the publics: `verifyProof(bytes32[28],uint256[2])`,
+/// whose selector solc gives as `0x556e1ba3` (`bytes32[35]`, `0xd465ba0a`).
 #[test]
 fn the_calldata_is_the_proof_and_an_inverse_per_first_row_and_last_row() {
     let f = fixture("domains", domains::Air::All);
     let layout = CalldataLayout::of(&f.vkey);
     let n = 1u64 << f.vkey.power;
-    assert_eq!((layout.aux_rows.as_slice(), layout.proof_words(), f.out.publics.0.len()), (&[0, n - 1][..], 26, 2));
+    assert_eq!(
+        (layout.aux_rows.as_slice(), layout.proof_words(), f.out.publics.0.len()),
+        (&[0, n - 1][..], if BN254 { 26 } else { 33 }, 2)
+    );
 
-    // 1/(ξ − ω^j), with ξ = xiSeed^powerW of the prover and ω = 5^((r − 1)/N): each times ξ − ω^j is 1.
+    // 1/(ξ − ω^j), with ξ = xiSeed^powerW of the prover and ω = g^((r − 1)/N): each times ξ − ω^j is 1.
     let r = r();
     let xi = big(&f.out.challenges.xi_seed).modpow(&BigUint::from(f.vkey.power_w), &r);
-    let omega = BigUint::from(5u32).modpow(&((&r - 1u32) / n), &r);
+    let g = BigUint::parse_bytes(proofman_pilfflonk::curve::ROOT_GENERATOR.as_bytes(), 10).unwrap();
+    let omega = g.modpow(&((&r - 1u32) / n), &r);
     let aux: Vec<FrBytes> = proofman_pilfflonk::auxiliary_inverses(&f.vkey, &f.out.challenges.xi_seed).unwrap();
     for (&j, a) in layout.aux_rows.iter().zip(&aux) {
         let row = omega.modpow(&BigUint::from(j), &r);
         assert_eq!((&xi + &r - row) % &r * big(a) % &r, BigUint::from(1u32), "the inverse of row {j}");
     }
-    writes_the_calldata(&f, "556e1ba3", &aux);
+    writes_the_calldata(&f, if BN254 { "556e1ba3" } else { "d465ba0a" }, &aux);
 }
 
 /// `Frames`: six `everyFrame`, no `firstRow` nor `lastRow`, and no publics. Its calldata is the
 /// proof's bytes and nothing else, and `verifyProof` has no `pubSignals`:
-/// `verifyProof(bytes32[34])`, whose selector solc gives as `0xf85fc817`.
+/// `verifyProof(bytes32[34])`, whose selector solc gives as `0xf85fc817` (`bytes32[41]`,
+/// `0x72b0e6d3`, on BLS12-381).
 #[test]
 fn the_calldata_of_a_key_without_first_or_last_row_is_the_proof() {
     let f = fixture("frames", domains::Air::Frames);
     assert!(CalldataLayout::of(&f.vkey).aux_rows.is_empty());
     assert!(f.out.publics.0.is_empty());
-    assert_eq!(CalldataLayout::of(&f.vkey).words(), 34);
-    writes_the_calldata(&f, "f85fc817", &[]);
+    assert_eq!(CalldataLayout::of(&f.vkey).words(), if BN254 { 34 } else { 41 });
+    writes_the_calldata(&f, if BN254 { "f85fc817" } else { "72b0e6d3" }, &[]);
     assert!(!written(&f, &f.proof_json, "solidity").contains("],["));
 }
 
@@ -248,7 +258,7 @@ fn the_calldata_of_a_key_without_first_or_last_row_is_the_proof() {
 /// code 1, a message that says why and no file written: a vkey whose digest is not its contents',
 /// the proof of another key, a proof's bytes of another length, publics of another number or not
 /// below `r`, a proof with a commitment the transcript (pilfflonk/docs/protocol.md#transcript) does
-/// not absorb (off the curve, or with a coordinate below 2^192), and a file that is not there.
+/// not absorb (off the curve, or with a short coordinate), and a file that is not there.
 #[test]
 fn the_calldata_of_inputs_that_do_not_go_together_is_refused() {
     let f = fixture("refused", domains::Air::All);
@@ -272,7 +282,7 @@ fn the_calldata_of_inputs_that_do_not_go_together_is_refused() {
 
     let publics = read(&f.publics);
     let one_public = file("one_public.json", json!([publics[0]]).to_string());
-    let r_public = file("r_public.json", json!([publics[0], BN128_R]).to_string());
+    let r_public = file("r_public.json", json!([publics[0], R_DECIMAL]).to_string());
 
     let mut proof = read(&f.proof_json);
     let first = proof["polynomials"].as_object().unwrap().keys().find(|k| k.starts_with('f')).unwrap().clone();

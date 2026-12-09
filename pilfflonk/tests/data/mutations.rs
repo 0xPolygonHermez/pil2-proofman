@@ -10,18 +10,18 @@
 use std::sync::OnceLock;
 
 use num_bigint::BigUint;
-use proofman_pilfflonk::{verifier_challenges, FrBytes, Proof, Vkey, BN128_Q, BN128_R};
+use proofman_pilfflonk::{verifier_challenges, FrBytes, Proof, Vkey, Q_DECIMAL, R_DECIMAL};
 
 /// BN128's scalar field modulus `r`.
 pub fn r() -> BigUint {
     static R: OnceLock<BigUint> = OnceLock::new();
-    R.get_or_init(|| BigUint::parse_bytes(BN128_R.as_bytes(), 10).unwrap()).clone()
+    R.get_or_init(|| BigUint::parse_bytes(R_DECIMAL.as_bytes(), 10).unwrap()).clone()
 }
 
 /// BN128's base field modulus `q`.
 pub fn q() -> BigUint {
     static Q: OnceLock<BigUint> = OnceLock::new();
-    Q.get_or_init(|| BigUint::parse_bytes(BN128_Q.as_bytes(), 10).unwrap()).clone()
+    Q.get_or_init(|| BigUint::parse_bytes(Q_DECIMAL.as_bytes(), 10).unwrap()).clone()
 }
 
 pub fn big(value: &FrBytes) -> BigUint {
@@ -54,9 +54,11 @@ pub fn fr_sub(a: &BigUint, b: &BigUint) -> BigUint {
     (a + r() - (b % r())) % r()
 }
 
-/// `5^((r−1)/n)`, a primitive `n`-th root of unity (`shplonk.js`, `rootOfUnity`).
+/// `g^((r−1)/n)`, `g` the curve's `ROOT_GENERATOR`: a primitive `n`-th root of unity (`shplonk.js`,
+/// `rootOfUnity`).
 pub fn root_of_unity(n: u64) -> BigUint {
-    BigUint::from(5u32).modpow(&((r() - 1u32) / n), &r())
+    let g = BigUint::parse_bytes(proofman_pilfflonk::curve::ROOT_GENERATOR.as_bytes(), 10).unwrap();
+    g.modpow(&((r() - 1u32) / n), &r())
 }
 
 /// `ξ = xiSeed^powerW`.

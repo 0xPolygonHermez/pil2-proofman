@@ -34,6 +34,8 @@ contract PilfflonkFuzzTest {
     Vm constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
 
     string constant RESULTS = "cases/results.txt";
+    // The gas of each call, as a sender's limit: a precompile that refuses a point burns what it gets.
+    uint256 constant CALL_GAS = 10_000_000;
 
     function test_verifyProof_on_the_fuzz_cases() public {
         PilfflonkVerifier verifier = new PilfflonkVerifier();
@@ -61,11 +63,11 @@ contract PilfflonkFuzzTest {
     function runCase(address verifier, address probe, uint256 i, bool write) internal {
         bytes memory data = vm.readFileBinary(string.concat("cases/", vm.toString(i), ".bin"));
         uint256 before = gasleft();
-        (bool ok, bytes memory ret) = verifier.staticcall(data);
+        (bool ok, bytes memory ret) = verifier.staticcall{gas: CALL_GAS}(data);
         uint256 used = before - gasleft();
         string memory line = string.concat(vm.toString(i), " ", outcome(ok, ret), " ", vm.toString(used));
         before = gasleft();
-        (ok, ret) = probe.staticcall(data);
+        (ok, ret) = probe.staticcall{gas: CALL_GAS}(data);
         used = before - gasleft();
         line = string.concat(line, ok ? " return " : " revert ", vm.toString(used));
         if (ok) {

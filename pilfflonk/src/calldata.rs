@@ -27,11 +27,12 @@
 
 use std::path::Path;
 
-use proofman_fields::{Bn128, Field};
+use proofman_fields::Field;
 use proofman_starks_lib_c::{pilfflonk_keccak256_c, PilFflonkErrorKind};
 
+use crate::curve::Fr;
 use crate::error::{invalid, PilfflonkError, PilfflonkResult};
-use crate::field::{FrBytes, G1Affine, FIELD_BYTES};
+use crate::field::{FrBytes, G1Affine, G1_BYTES};
 use crate::json::JsonFile;
 use crate::names::{commitment_name, W};
 use crate::pilfflonk_info::Boundary;
@@ -39,8 +40,15 @@ use crate::proof::{Proof, ProofNames, Publics};
 use crate::prover::{native, Transcript};
 use crate::vkey::Vkey;
 
+/// Bytes of a word of the calldata, the EVM's.
+pub const WORD_BYTES: usize = 32;
+
 /// A word of the calldata: 32 bytes, big-endian.
-pub type Word = [u8; FIELD_BYTES];
+pub type Word = [u8; WORD_BYTES];
+
+/// Words of a G1 point of the proof, `x‖y` big-endian: 2 on BN254, 3 on BLS12-381.
+pub const POINT_WORDS: u64 = (G1_BYTES / WORD_BYTES) as u64;
+const _: () = assert!(G1_BYTES.is_multiple_of(WORD_BYTES));
 
 /// Bytes of the selector of `verifyProof`, before its arguments.
 pub const SELECTOR_BYTES: usize = 4;
@@ -48,7 +56,7 @@ pub const SELECTOR_BYTES: usize = 4;
 /// Where the verifier finds each value in its `proof` argument, in words (see the module).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CalldataLayout {
-    /// The commitments of the non-fixed `f_i`, `x` and `y` each a word, from word 0.
+    /// The commitments of the non-fixed `f_i`, [`POINT_WORDS`] each, from word 0.
     pub n_commitments: u64,
     /// The evaluations of the evMap, in the order of the proof: the fixed columns' first
     /// (pilfflonk/docs/formats.md#proof).
@@ -86,7 +94,7 @@ impl CalldataLayout {
     /// `W'`, the evaluations, the pieces of `Q`, `inv` and `invZh`. Format version 1 has no air,
     /// airgroup or proof values.
     pub fn proof_words(&self) -> u64 {
-        2 * (self.n_commitments + 2) + self.n_evaluations + self.n_q_pieces + 2
+        POINT_WORDS * (self.n_commitments + 2) + self.n_evaluations + self.n_q_pieces + 2
     }
 
     /// The words of the `proof` argument: the proof's and the auxiliary inverses.
@@ -96,7 +104,7 @@ impl CalldataLayout {
 
     /// The word of the first scalar, the first evaluation (or, with none, the first piece of `Q`).
     pub fn first_scalar(&self) -> u64 {
-        2 * (self.n_commitments + 2)
+        POINT_WORDS * (self.n_commitments + 2)
     }
 }
 
@@ -207,7 +215,7 @@ pub fn verifier_challenges(vkey: &Vkey, proof: &Proof, publics: &[FrBytes]) -> P
 
 /// The auxiliary inverses of the calldata of a proof of `vkey` whose `xiSeed` is `xi_seed`:
 /// `1/(ξ − ω^j)` for each row `j` of [`CalldataLayout::aux_rows`], with `ξ = xiSeed^powerW` and `ω`
-/// the root of unity of the domain, `5^((r − 1)/N)` (`Bn128::W`, `shplonk.js`'s `rootOfUnity`).
+/// the root of unity of the domain, `5^((r − 1)/N)` (`Fr::W`, `shplonk.js`'s `rootOfUnity`).
 /// Refuses a `ξ` that is a row of the domain: then `Z_H(ξ) = 0`, and the verifier rejects the proof
 /// for its `invZh`.
 pub fn auxiliary_inverses(vkey: &Vkey, xi_seed: &FrBytes) -> PilfflonkResult<Vec<FrBytes>> {
@@ -215,10 +223,10 @@ pub fn auxiliary_inverses(vkey: &Vkey, xi_seed: &FrBytes) -> PilfflonkResult<Vec
     if rows.is_empty() {
         return Ok(Vec::new());
     }
-    let Some(omega) = usize::try_from(vkey.power).ok().and_then(|power| Bn128::W.get(power)) else {
-        return invalid!("power {} is above the 2-adicity of r − 1, {}", vkey.power, Bn128::TWO_ADICITY);
+    let Some(omega) = usize::try_from(vkey.power).ok().and_then(|power| Fr::W.get(power)) else {
+        return invalid!("power {} is above the 2-adicity of r − 1, {}", vkey.power, Fr::TWO_ADICITY);
     };
-    let xi = Bn128::from(*xi_seed).exp_u64(vkey.power_w);
+    let xi = Fr::from(*xi_seed).exp_u64(vkey.power_w);
     rows.iter()
         .map(|&j| match (xi - omega.exp_u64(j)).try_inverse() {
             Some(inverse) => Ok(FrBytes::from(inverse)),
@@ -291,7 +299,7 @@ impl Calldata {
             );
         }
         let bytes = proof.to_bytes();
-        let mut words: Vec<Word> = bytes.as_chunks::<FIELD_BYTES>().0.to_vec();
+        let mut words: Vec<Word> = bytes.as_chunks::<WORD_BYTES>().0.to_vec();
         words.extend(aux.iter().map(FrBytes::to_be_bytes));
         if words.len() as u64 != layout.words() {
             return invalid!("the calldata has {} words, and the vkey's {}", words.len(), layout.words());
@@ -314,7 +322,7 @@ impl Calldata {
     /// in place: the words of `proof`, then those of `pubSignals`.
     pub fn to_abi_bytes(&self) -> PilfflonkResult<Vec<u8>> {
         let selector = selector(&self.signature())?;
-        let mut bytes = Vec::with_capacity(SELECTOR_BYTES + FIELD_BYTES * (self.proof.len() + self.pub_signals.len()));
+        let mut bytes = Vec::with_capacity(SELECTOR_BYTES + WORD_BYTES * (self.proof.len() + self.pub_signals.len()));
         bytes.extend_from_slice(&selector);
         for word in self.proof.iter().copied().chain(self.pub_signals.iter().map(FrBytes::to_be_bytes)) {
             bytes.extend_from_slice(&word);

@@ -7,7 +7,8 @@
 //! `include_str!` and one `render`). It is snarkjs 0.7.6's fflonk verifier
 //! (`templates/verifier_fflonk.sol.ejs`) generalised as the JS verifier
 //! (`pilfflonk/js/src/verify.js`, pilfflonk/docs/verifier.md#js-verifier) generalises snarkjs's
-//! `fflonk_verify.js`, and it accepts exactly the proofs the JS verifier accepts. This module
+//! `fflonk_verify.js`, and it accepts exactly the proofs the JS verifier accepts. Over BLS12-381 its
+//! group operations are EIP-2537's (pilfflonk/docs/verifier.md#bls12-381). This module
 //! computes what the template takes from the vkey:
 //! - the constants: `[τ]₂`, the fixed commitments, `digest mod r` and the roots of unity;
 //! - where each value is in the calldata ([`CalldataLayout`]) and in memory;
@@ -30,8 +31,8 @@ use std::fs;
 use std::path::Path;
 
 use num_bigint::BigUint;
-use proofman_pilfflonk::calldata::SELECTOR_BYTES;
-use proofman_pilfflonk::field::r;
+use proofman_pilfflonk::calldata::{POINT_WORDS, SELECTOR_BYTES};
+use proofman_pilfflonk::field::{q, r, FqBytes, FQ_BYTES, G1_BYTES};
 use proofman_pilfflonk::names::evaluation_name;
 use proofman_pilfflonk::{Boundary, CalldataLayout, FrBytes, JsonFile, PolType, Vkey};
 use serde::Serialize;
@@ -76,13 +77,15 @@ fn fr_neg(a: &BigUint) -> BigUint {
     (r() - a) % r()
 }
 
-/// `5^((r−1)/n)`, a primitive `n`-th root of unity for `n | r − 1` (`shplonk.js`, `rootOfUnity`).
+/// `g^((r−1)/n)` for `g` the curve's `ROOT_GENERATOR`, a primitive `n`-th root of unity for
+/// `n | r − 1` (`shplonk.js`, `rootOfUnity`).
 fn root_of_unity(n: &BigUint) -> Result<BigUint, SetupError> {
     let order = r() - 1u32;
     if n == &BigUint::ZERO || &order % n != BigUint::ZERO {
         return fail(format!("there is no root of unity of order {n}: it does not divide r − 1"));
     }
-    Ok(BigUint::from(5u32).modpow(&(order / n), r()))
+    let generator = BigUint::parse_bytes(proofman_pilfflonk::curve::ROOT_GENERATOR.as_bytes(), 10).unwrap_or_default();
+    Ok(generator.modpow(&(order / n), r()))
 }
 
 /// `base^s`, the inverse of `base^|s|` for `s < 0` (`shplonk.js`, `signedPower`).
@@ -98,6 +101,39 @@ fn signed_pow(base: &BigUint, s: i64) -> BigUint {
 // ---------------------------------------------------------------------------------------------
 // The calldata
 // ---------------------------------------------------------------------------------------------
+
+/// `c` as an integer.
+fn fq_of(c: &FqBytes) -> BigUint {
+    BigUint::from_bytes_be(&c.to_be_bytes())
+}
+
+/// Whether the verifier is BLS12-381's, on EIP-2537's precompiles (BN254's, on EIP-196/197's, if not).
+const BLS: bool = FQ_BYTES > WORD as usize;
+
+/// An `Fp` element as the precompiles take it: on BLS12-381 EIP-2537's 64 bytes, the words `hi` (its
+/// top 16 bytes) and `lo`; on BN254 a word.
+fn fp_words(v: &BigUint) -> Vec<String> {
+    if BLS {
+        let lo_mask = (BigUint::from(1u32) << 256u32) - 1u32;
+        vec![format!("0x{:x}", v >> 256u32), format!("0x{:x}", v & lo_mask)]
+    } else {
+        vec![v.to_str_radix(10)]
+    }
+}
+
+/// A G2 point `x.c0, x.c1, y.c0, y.c1` as the pairing takes it: `c0` first on EIP-2537, `c1` first
+/// on EIP-197.
+fn g2_words(c: [BigUint; 4]) -> Vec<String> {
+    let [x0, x1, y0, y1] = c;
+    let order = if BLS { [x0, x1, y0, y1] } else { [x1, x0, y1, y0] };
+    order.iter().flat_map(fp_words).collect()
+}
+
+/// The words of a G1 constant `name`, `name_0, name_1, …`: the arguments of setK and addK.
+fn point_args(name: &str) -> String {
+    let n = 2 * fp_words(&BigUint::ZERO).len();
+    (0..n).map(|w| format!("{name}_{w}")).collect::<Vec<_>>().join(", ")
+}
 
 /// The byte offset of `word` of the `proof` argument in the calldata, after the selector.
 fn calldata_offset(word: u64) -> u64 {
@@ -145,13 +181,23 @@ fn sanitize(text: &str) -> String {
 
 #[derive(Serialize)]
 struct Context {
+    /// See [`BLS`].
+    bls: bool,
+    r: String,
+    fq: String,
+    fq_bytes: usize,
+    /// `[1]_1`, `[1]_2` and `-[x]_2` as the precompiles take them ([`fp_words`], [`g2_words`]).
+    g1_words: Vec<String>,
+    g2_words: Vec<String>,
+    neg_x2_words: Vec<String>,
+    /// [`point_args`] of `[1]_1`.
+    g1_point: String,
     digest: String,
     digest_fr: String,
     power: u64,
     n: u64,
     power_w: u64,
     n_public: u64,
-    x2: [[String; 2]; 2],
     fixed: Vec<FixedCommitment>,
 
     // The calldata.
@@ -189,8 +235,7 @@ struct Context {
 #[derive(Serialize)]
 struct FixedCommitment {
     index: usize,
-    x: String,
-    y: String,
+    words: Vec<String>,
 }
 
 /// `Zi(D)` at `ξ` for a boundary `D` (`qverifier.js`, `computeZi`).
@@ -261,6 +306,8 @@ struct F {
     /// `f<i>` if fixed, the vkey's; otherwise its calldata constant.
     fixed: bool,
     commitment: String,
+    /// If fixed, [`point_args`] of its commitment.
+    point: String,
     /// The slot of `Z_{T_i}(y)`, then of its inverse, `i ≥ 1`.
     p_inv_zt: Option<String>,
     /// `Z_{T_i}(y)` of its root set.
@@ -573,12 +620,12 @@ impl Context {
         };
         let mut commitment_of = BTreeMap::new();
         for (c, (i, f)) in layout.iter().enumerate().skip(n_fixed).enumerate() {
-            let name = cd_slot(format!("pF{i}"), 2 * c as u64, format!("[f{i}]_1, stage {}", f.stage));
+            let name = cd_slot(format!("pF{i}"), POINT_WORDS * c as u64, format!("[f{i}]_1, stage {}", f.stage));
             commitment_of.insert(i, name);
         }
         let n_c = cd.n_commitments;
-        cd_slot("pW".into(), 2 * n_c, "[W]_1".into());
-        cd_slot("pWp".into(), 2 * n_c + 2, "[W']_1".into());
+        cd_slot("pW".into(), POINT_WORDS * n_c, "[W]_1".into());
+        cd_slot("pWp".into(), POINT_WORDS * (n_c + 1), "[W']_1".into());
 
         // The evaluations, in the proof's order: the fixed columns' first, each in evMap order.
         let names: HashMap<(PolType, u64), &str> = layout
@@ -755,9 +802,6 @@ impl Context {
             .map(|i| (i > 0).then(|| mem.alloc(format!("pInvZt{i}"), 1, format!("Z_T(y) of f{i}, then its inverse"))))
             .collect();
         let p_r: Vec<String> = (0..layout.len()).map(|i| mem.alloc(format!("pR{i}"), 1, format!("r_{i}(y)"))).collect();
-        mem.alloc("pF".into(), 2, "[F]_1".into());
-        mem.alloc("pE".into(), 2, "[E]_1".into());
-        mem.alloc("pJ".into(), 2, "[J]_1".into());
 
         // --- The transcript, challenges.js ----------------------------------------------------
         let mut t = TranscriptCode::default();
@@ -769,7 +813,7 @@ impl Context {
         let absorb_stage = |t: &mut TranscriptCode, s: u64| {
             let of_stage: Vec<usize> = committed.iter().filter(|(_, stage)| *stage == s).map(|(i, _)| *i).collect();
             if let Some(first) = of_stage.first() {
-                t.calldata(&commitment_of[first], 2 * WORD * of_stage.len() as u64);
+                t.calldata(&commitment_of[first], G1_BYTES as u64 * of_stage.len() as u64);
             }
         };
         for s in 1..=n_stages {
@@ -795,7 +839,7 @@ impl Context {
         }
         t.squeeze("pAlpha");
         t.comment("Step 5: [W]_1; y");
-        t.calldata("pW", 2 * WORD);
+        t.calldata("pW", G1_BYTES as u64);
         t.squeeze("pY");
 
         // --- Zi (qverifier.js, computeZi) -----------------------------------------------------
@@ -891,6 +935,7 @@ impl Context {
                     offsets: offsets_text(&f.offsets),
                     fixed: f.stage == 0,
                     commitment: if f.stage == 0 { format!("f{i}") } else { commitment_of[&i].clone() },
+                    point: point_args(&format!("f{i}")),
                     p_inv_zt: p_inv_zt[i].clone(),
                     p_zt: set.p_zt.clone(),
                     p_r: p_r[i].clone(),
@@ -904,23 +949,37 @@ impl Context {
             .0
             .iter()
             .enumerate()
-            .map(|(index, p)| FixedCommitment { index, x: p.x.to_decimal(), y: p.y.to_decimal() })
+            .map(|(index, p)| FixedCommitment {
+                index,
+                words: [&p.x, &p.y].into_iter().flat_map(|c| fp_words(&fq_of(c))).collect(),
+            })
             .collect();
         let x2 = &vkey.x_2;
+        let decimal = |c: &str| BigUint::parse_bytes(c.as_bytes(), 10).unwrap_or_default();
+        let [g1x, g1y] = proofman_pilfflonk::curve::G1_GENERATOR.map(decimal);
+        let neg = |c: &FqBytes| (q() - fq_of(c)) % q();
+        let neg_x2 = [fq_of(&x2.x[0]), fq_of(&x2.x[1]), neg(&x2.y[0]), neg(&x2.y[1])];
         Ok(Context {
+            bls: BLS,
+            r: r().to_str_radix(10),
+            fq: q().to_str_radix(10),
+            fq_bytes: FQ_BYTES,
+            g1_words: [g1x, g1y].iter().flat_map(fp_words).collect(),
+            g2_words: g2_words(proofman_pilfflonk::curve::G2_GENERATOR.map(decimal)),
+            neg_x2_words: g2_words(neg_x2),
+            g1_point: point_args("G1"),
             digest: vkey.digest.to_hex(),
             digest_fr: vkey.digest.to_fr().to_decimal(),
             power: vkey.power,
             n: n_rows,
             power_w: vkey.power_w,
             n_public: vkey.n_public,
-            x2: [[x2.x[0].to_decimal(), x2.x[1].to_decimal()], [x2.y[0].to_decimal(), x2.y[1].to_decimal()]],
             fixed,
             words: cd.words(),
             proof_words: cd.proof_words(),
             calldata,
-            check_points: (0..n_c + 2).map(|i| calldata_offset(2 * i)).collect(),
-            check_absorbed: (0..n_c + 1).map(|i| calldata_offset(2 * i)).collect(),
+            check_points: (0..n_c + 2).map(|i| calldata_offset(POINT_WORDS * i)).collect(),
+            check_absorbed: (0..n_c + 1).map(|i| calldata_offset(POINT_WORDS * i)).collect(),
             check_scalars: (cd.first_scalar()..cd.words())
                 .map(calldata_offset)
                 .chain((0..vkey.n_public).map(|i| p_public + WORD * i))
