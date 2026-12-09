@@ -40,7 +40,9 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use num_bigint::BigUint;
-use proofman_pilfflonk::calldata::{Word, SELECTOR_BYTES};
+use proofman_pilfflonk::calldata::{Word, POINT_WORDS, SELECTOR_BYTES};
+use proofman_pilfflonk::curve::{G1_B, G1_COFACTOR_ONE, G1_GENERATOR};
+use proofman_pilfflonk::field::{FQ_BYTES, G1_BYTES};
 use proofman_pilfflonk::names::{INV, INV_ZH, W, WP};
 use proofman_pilfflonk::{
     auxiliary_inverses, js_verifier, verifier_challenges, Calldata, CalldataLayout, FqBytes, FrBytes, G1Affine,
@@ -59,6 +61,19 @@ pub const ROUND: usize = 250;
 /// A case refused by the pairing costs at least this fraction of the honest proof's gas.
 const PAIRING_GAS: (u64, u64) = (9, 10);
 
+/// BLS12-381's contract leaves a point's coordinates, curve and group to G1MSM, at its end.
+const BLS: bool = !G1_COFACTOR_ONE;
+
+/// Words of a point of the calldata.
+const PW: usize = POINT_WORDS as usize;
+
+/// Whether the contract makes `check` where the JS verifier does: not so on BLS12-381 for the checks
+/// G1MSM makes, which the contract reaches last (an absorbed point it refuses has changed the
+/// transcript first). For those only the verdict is compared.
+fn same_place(check: Check) -> bool {
+    !(BLS && matches!(check, Check::CoordinateNotBelowQ | Check::OffCurve | Check::NotInG1))
+}
+
 // ---------------------------------------------------------------------------------------------
 // The checks
 // ---------------------------------------------------------------------------------------------
@@ -70,13 +85,15 @@ const PAIRING_GAS: (u64, u64) = (9, 10);
 pub enum Check {
     /// Accepted: `verifyProof` returned `true`.
     Accepted,
-    /// A coordinate of a point not below `q` (`checkPointBelongsToBN128Curve`; `elements.js`).
+    /// A coordinate of a point not below `q` (`checkPoint`; `elements.js`).
     CoordinateNotBelowQ,
     /// A point `(0, 0)`, the point at infinity.
     Infinity,
-    /// A point not on `y² = x³ + 3`.
+    /// A point not on `y² = x³ + b`.
     OffCurve,
-    /// A point the transcript absorbs with a coordinate below `2^192` (`checkAbsorbed`;
+    /// A point of the curve not in G1 (BLS12-381, whose cofactor is not 1; `elements.js`).
+    NotInG1,
+    /// A point the transcript absorbs with a coordinate whose top 64 bits are 0 (`checkAbsorbed`;
     /// `transcript.js`, pilfflonk/docs/protocol.md#transcript).
     ShortCoordinate,
     /// A scalar, an auxiliary inverse or a public not below `r` (`checkFields`; `frFromObject`).
@@ -97,6 +114,9 @@ pub enum Check {
     Pairing,
     /// A precompile that did not return what it must (`checkPointResult`).
     PrecompileResult,
+    /// EIP-2537's G1MSM refused a point (`sumP`): a coordinate not below `q`, off the curve or not
+    /// in G1, which the BLS12-381 contract checks there only.
+    G1Msm,
     /// The call reverted: the ABI decoder, on calldata shorter than the arguments.
     Revert,
 }
@@ -108,7 +128,8 @@ impl Check {
             Check::CoordinateNotBelowQ => "coordinate >= q",
             Check::Infinity => "point at infinity",
             Check::OffCurve => "off the curve",
-            Check::ShortCoordinate => "coordinate < 2^192",
+            Check::NotInG1 => "not in G1",
+            Check::ShortCoordinate => "short coordinate",
             Check::ScalarNotBelowR => "scalar >= r",
             Check::InvZh => "invZh",
             Check::AuxiliaryInverse => "auxiliary inverse",
@@ -118,6 +139,7 @@ impl Check {
             Check::Inv => "inv",
             Check::Pairing => "pairing",
             Check::PrecompileResult => "precompile result",
+            Check::G1Msm => "G1MSM",
             Check::Revert => "revert",
         }
     }
@@ -139,7 +161,8 @@ fn js_check(message: &str) -> Option<Check> {
         ("is not below q", Check::CoordinateNotBelowQ),
         ("the point at infinity", Check::Infinity),
         ("is not on the curve", Check::OffCurve),
-        ("coordinate below 2^192", Check::ShortCoordinate),
+        ("is not in G1", Check::NotInG1),
+        ("top 64-bit word is 0", Check::ShortCoordinate),
         ("is not below r", Check::ScalarNotBelowR),
         ("invZh is not", Check::InvZh),
         ("pieces of Q do not add up", Check::QPieces),
@@ -154,9 +177,12 @@ fn js_check(message: &str) -> Option<Check> {
 /// The check of a `fail()` of the contract, by the Yul function it is in and its place there.
 fn site_check(function: &str, ordinal: usize) -> Check {
     match (function, ordinal) {
-        ("checkPointBelongsToBN128Curve", 0) => Check::CoordinateNotBelowQ,
-        ("checkPointBelongsToBN128Curve", 1) => Check::Infinity,
-        ("checkPointBelongsToBN128Curve", 2) => Check::OffCurve,
+        // On BLS12-381 checkPoint refuses only the point at infinity; G1MSM (sumP) the rest.
+        ("checkPoint", 0) if BLS => Check::Infinity,
+        ("checkPoint", 0) => Check::CoordinateNotBelowQ,
+        ("checkPoint", 1) => Check::Infinity,
+        ("checkPoint", 2) => Check::OffCurve,
+        ("sumP", 0) => Check::G1Msm,
         ("checkAbsorbed", 0) => Check::ShortCoordinate,
         ("checkFields", 0) => Check::ScalarNotBelowR,
         ("computeZh", 0) => Check::InvZh,
@@ -186,7 +212,7 @@ pub const STEPS: [&str; 11] = [
     "computeZ",
     "computeInversions",
     "computeR",
-    "computeFEJ",
+    "computeP",
     "checkPairing",
 ];
 
@@ -269,7 +295,8 @@ impl Probe {
             } else {
                 out.push(line.to_string());
                 if in_body {
-                    let call = text.strip_prefix("let isValid := ").unwrap_or(text);
+                    // `let pP := computeP()`, `let isValid := checkPairing(pP)`.
+                    let call = if text.starts_with("let ") { text.split(":= ").nth(1).unwrap_or(text) } else { text };
                     let name = call.split('(').next().unwrap_or_default();
                     if let Some(step) = STEPS.iter().position(|s| *s == name) {
                         steps_found[step] += 1;
@@ -368,8 +395,10 @@ pub enum Family {
     OffCurve,
     /// A point replaced by `(0, 0)`.
     Infinity,
-    /// A point replaced by `±[1]₁ = (1, ±2)`, of a coordinate below `2^192`.
+    /// A point replaced by one of the curve with a short `x` (`(1, ±2)` on BN254, which is `±[1]₁`).
     ShortPoint,
+    /// A point replaced by one of the curve not in G1 (BLS12-381 only, whose cofactor is not 1).
+    NotInG1,
     /// Two scalars of the transcript's step 4 swapped: evaluations or pieces of `Q`.
     SwapEvaluations,
     /// Two points swapped: commitments, `W` and `W'`.
@@ -414,7 +443,7 @@ pub enum Family {
 }
 
 impl Family {
-    pub const ALL: [Family; 26] = [
+    pub const ALL: [Family; 27] = [
         Family::Honest,
         Family::BitFlip,
         Family::RandomWord,
@@ -423,6 +452,7 @@ impl Family {
         Family::OffCurve,
         Family::Infinity,
         Family::ShortPoint,
+        Family::NotInG1,
         Family::SwapEvaluations,
         Family::SwapPoints,
         Family::Public,
@@ -452,7 +482,8 @@ impl Family {
             Family::ValidPoint => "point of G1",
             Family::OffCurve => "point off the curve",
             Family::Infinity => "point at infinity",
-            Family::ShortPoint => "short point (1, ±2)",
+            Family::ShortPoint => "short point",
+            Family::NotInG1 => "point not in G1",
             Family::SwapEvaluations => "two evaluations swapped",
             Family::SwapPoints => "two points swapped",
             Family::Public => "public",
@@ -481,6 +512,7 @@ impl Family {
             Family::Aux => !shape.layout.aux_rows.is_empty(),
             Family::QPiece | Family::FixedRebalance | Family::FixedQPiece => shape.split(),
             Family::FixedSwap => shape.n_evaluations >= 2 || shape.layout.n_commitments >= 2,
+            Family::NotInG1 => BLS,
             _ => true,
         }
     }
@@ -582,8 +614,12 @@ impl Shape {
     fn word_name(&self, names: &ProofNames, w: usize) -> String {
         let points: Vec<&str> = names.commitments().iter().map(String::as_str).chain([W, WP]).collect();
         let scalars: Vec<&str> = names.evaluations().iter().map(String::as_str).chain([INV, INV_ZH]).collect();
-        if w < 2 * self.n_points() {
-            format!("{}.{}", points[w / 2], if w.is_multiple_of(2) { "x" } else { "y" })
+        if w < PW * self.n_points() {
+            if PW == 2 {
+                format!("{}.{}", points[w / 2], if w.is_multiple_of(2) { "x" } else { "y" })
+            } else {
+                format!("{}[{}]", points[w / PW], w % PW)
+            }
         } else if w < self.proof_words() {
             scalars[w - self.first_scalar()].to_string()
         } else if w < self.layout.words() as usize {
@@ -598,13 +634,55 @@ fn int(word: &Word) -> BigUint {
     BigUint::from_bytes_be(word)
 }
 
-fn point_words(point: &G1Affine) -> [Word; 2] {
-    [point.x.to_be_bytes(), point.y.to_be_bytes()]
+/// The bytes of point `slot` of the calldata's words, `x‖y`.
+fn point_bytes(proof: &[Word], slot: usize) -> Vec<u8> {
+    proof[PW * slot..PW * (slot + 1)].iter().flatten().copied().collect()
+}
+
+fn set_point_bytes(proof: &mut [Word], slot: usize, bytes: &[u8]) {
+    for (k, chunk) in bytes.chunks(32).enumerate() {
+        proof[PW * slot + k].copy_from_slice(chunk);
+    }
+}
+
+/// The coordinates of point `slot`, whatever their values.
+fn point_xy(proof: &[Word], slot: usize) -> (BigUint, BigUint) {
+    let bytes = point_bytes(proof, slot);
+    (BigUint::from_bytes_be(&bytes[..FQ_BYTES]), BigUint::from_bytes_be(&bytes[FQ_BYTES..]))
+}
+
+/// Point `slot` := `(x, y)`, each below `2^(8·FQ_BYTES)`.
+fn set_point(proof: &mut [Word], slot: usize, x: &BigUint, y: &BigUint) {
+    let mut bytes = vec![0u8; G1_BYTES];
+    for (c, at) in [(x, 0), (y, FQ_BYTES)] {
+        let be = c.to_bytes_be();
+        bytes[at + FQ_BYTES - be.len()..at + FQ_BYTES].copy_from_slice(&be);
+    }
+    set_point_bytes(proof, slot, &bytes);
 }
 
 fn on_curve(x: &BigUint, y: &BigUint) -> bool {
     let q = q();
-    (y * y) % &q == (x * x * x + 3u32) % &q
+    (y * y) % &q == (x * x * x + G1_B) % &q
+}
+
+/// `[1]₁`.
+fn generator() -> G1Affine {
+    G1Affine { x: FqBytes::from_decimal(G1_GENERATOR[0]).unwrap(), y: FqBytes::from_decimal(G1_GENERATOR[1]).unwrap() }
+}
+
+/// The point of the curve of the first `x ≥ from` with `x³ + b` a square, `y` its square root
+/// `(x³ + b)^((q+1)/4)` (`q ≡ 3 mod 4`): in G1 if the cofactor is 1, and almost never otherwise.
+fn curve_point(from: BigUint) -> (BigUint, BigUint) {
+    let q = q();
+    let mut x = from % &q;
+    loop {
+        let y = (&x * &x * &x + G1_B).modpow(&((&q + 1u32) >> 2u32), &q);
+        if on_curve(&x, &y) {
+            return (x, y);
+        }
+        x = (x + 1u32) % &q;
+    }
 }
 
 /// An honest proof of the key, its publics and its calldata.
@@ -664,7 +742,7 @@ fn deep(shape: &Shape) -> Vec<Check> {
 
 impl Generator<'_> {
     fn below(&mut self, modulus: &BigUint) -> BigUint {
-        let mut bytes = [0u8; 40];
+        let mut bytes = [0u8; 64];
         self.rng.fill(&mut bytes[..]);
         BigUint::from_bytes_be(&bytes) % modulus
     }
@@ -679,20 +757,25 @@ impl Generator<'_> {
         self.rng.random_range(0..n)
     }
 
-    /// A random point of G1 other than the point at infinity: `(x, y)` for the first `x` from a
-    /// random one with `x³ + 3` a square, `y` its square root `(x³ + 3)^((q+1)/4)` (`q ≡ 3 mod 4`).
-    /// G1 has cofactor 1: every point of the curve is in it.
+    /// A random point of G1 other than the point at infinity: a random multiple of `[1]₁`.
     fn point(&mut self) -> G1Affine {
-        let q = q();
-        let mut x = self.below(&q);
-        loop {
-            let y = (&x * &x * &x + 3u32).modpow(&((&q + 1u32) >> 2u32), &q);
-            if on_curve(&x, &y) {
-                let fq = |c: &BigUint| FqBytes::from_decimal(&c.to_str_radix(10)).unwrap();
-                return G1Affine { x: fq(&x), y: fq(&y) };
-            }
-            x = (x + 1u32) % &q;
-        }
+        let k = self.below(&(r() - 1u32)) + 1u32;
+        generator().mul(&k)
+    }
+
+    /// A random point of the curve not in G1 (BLS12-381 only).
+    fn point_not_in_g1(&mut self) -> (BigUint, BigUint) {
+        let from = self.below(&q());
+        let (x, y) = curve_point(from);
+        let fq = |c: &BigUint| FqBytes::from_decimal(&c.to_str_radix(10)).unwrap();
+        assert!(!G1Affine { x: fq(&x), y: fq(&y) }.is_in_g1(), "a random point of the curve in G1");
+        (x, y)
+    }
+
+    /// A word's worth of random bits below `m`, or below `2^256` if `m` is above.
+    fn below_word(&mut self, m: &BigUint) -> BigUint {
+        let cap = BigUint::from(1u32) << 256u32;
+        self.below(if m > &cap { &cap } else { m })
     }
 
     /// `v + 1 mod r`, a random value below `r`, or `v + r` (not below `r`, and the same in `Fr`),
@@ -774,11 +857,32 @@ impl Generator<'_> {
             Family::RandomWord | Family::Boundary => {
                 let (base, mut proof, mut publics) = self.honest_base();
                 let w = self.index(proof.len() + publics.len());
+                if family == Family::Boundary && PW > 2 && w < PW * n_points {
+                    // A coordinate at a boundary: on BLS12-381 a coordinate is not a word.
+                    let slot = w / PW;
+                    let (x, y) = point_xy(&proof, slot);
+                    let top = (BigUint::from(1u32) << (8 * FQ_BYTES)) - 1u32;
+                    let values = [
+                        (BigUint::ZERO, "0"),
+                        (BigUint::from(1u32), "1"),
+                        (q() - 1u32, "q - 1"),
+                        (q(), "q"),
+                        (top, "max"),
+                    ];
+                    let start = self.index(values.len());
+                    let (is_x, old) = if self.index(2) == 0 { (true, &x) } else { (false, &y) };
+                    let pick = (0..values.len()).map(|k| &values[(start + k) % values.len()]).find(|(v, _)| v != old);
+                    let (v, what) = pick.unwrap();
+                    let (nx, ny) = if is_x { (v, &y) } else { (&x, v) };
+                    set_point(&mut proof, slot, nx, ny);
+                    let label = format!("point {slot}.{} := {what}", if is_x { "x" } else { "y" });
+                    return self.raw(family, label, base, proof, publics, vec![]);
+                }
                 let word = if w < proof.len() { proof[w] } else { publics[w - proof.len()] };
                 let (value, what) = if family == Family::RandomWord {
                     match self.index(3) {
                         0 => (self.word(), "random"),
-                        1 => (self.below(&q()), "random below q"),
+                        1 => (self.below_word(&q()), "random below q"),
                         _ => (self.below(&r()), "random below r"),
                     }
                 } else {
@@ -793,8 +897,9 @@ impl Generator<'_> {
                         (q(), "q"),
                         (max, "2^256 - 1"),
                     ];
+                    // A value of a word (on BLS12-381, q is not), and not the one it holds already.
+                    let values: Vec<_> = values.into_iter().filter(|(v, _)| v.bits() <= 256).collect();
                     let start = self.index(values.len());
-                    // A value the word does not hold already.
                     let pick =
                         (0..values.len()).map(|k| &values[(start + k) % values.len()]).find(|(v, _)| *v != int(&word));
                     let (v, what) = pick.unwrap();
@@ -811,26 +916,27 @@ impl Generator<'_> {
                     Family::Wp => shape.wp(),
                     _ => self.index(n_points),
                 };
-                let old = [proof[2 * slot], proof[2 * slot + 1]];
+                let old = point_bytes(&proof, slot);
                 let (new, what) = loop {
                     let candidate = match self.index(if family == Family::Wp { 4 } else { 3 }) {
-                        0 => (point_words(&self.point()), "a random point"),
+                        0 => (self.point().to_be_bytes().to_vec(), "a random point"),
                         1 => {
-                            let y = int(&old[1]);
-                            ([old[0], be_word(&((q() - y) % q()))], "the point negated")
+                            let (x, y) = point_xy(&proof, slot);
+                            let mut negated = proof.clone();
+                            set_point(&mut negated, slot, &x, &((q() - y) % q()));
+                            (point_bytes(&negated, slot), "the point negated")
                         }
                         2 => {
                             let other = self.index(n_points);
-                            ([proof[2 * other], proof[2 * other + 1]], "another point of the proof")
+                            (point_bytes(&proof, other), "another point of the proof")
                         }
-                        _ => (point_words(&G1Affine { x: FqBytes::from_u64(1), y: FqBytes::from_u64(2) }), "[1]_1"),
+                        _ => (generator().to_be_bytes().to_vec(), "[1]_1"),
                     };
                     if candidate.0 != old {
                         break candidate;
                     }
                 };
-                proof[2 * slot] = new[0];
-                proof[2 * slot + 1] = new[1];
+                set_point_bytes(&mut proof, slot, &new);
                 // A commitment changes xi; W, y; W', the pairing only.
                 let target = if slot < shape.w() {
                     Check::InvZh
@@ -841,17 +947,35 @@ impl Generator<'_> {
                 };
                 self.raw(family, format!("point {slot} := {what}"), base, proof, publics, vec![target])
             }
-            Family::OffCurve | Family::Infinity | Family::ShortPoint => {
+            Family::OffCurve | Family::Infinity | Family::ShortPoint | Family::NotInG1 => {
                 let (base, mut proof, publics) = self.honest_base();
                 let slot = self.index(n_points);
-                let (x, y) = (int(&proof[2 * slot]), int(&proof[2 * slot + 1]));
+                let (x, y) = point_xy(&proof, slot);
+                // Where BLS12-381's contract refuses a point it leaves to G1MSM: a commitment has
+                // changed ξ, W has changed y, and W' gets to G1MSM.
+                let deferred = if slot < shape.w() {
+                    Check::InvZh
+                } else if slot == shape.w() {
+                    Check::Inv
+                } else {
+                    Check::G1Msm
+                };
                 let ((nx, ny), what, target) = match family {
                     Family::Infinity => ((BigUint::ZERO, BigUint::ZERO), "(0, 0)", Check::Infinity),
+                    Family::NotInG1 => (self.point_not_in_g1(), "a point of the curve", deferred),
                     Family::ShortPoint => {
-                        let y = if self.index(2) == 0 { BigUint::from(2u32) } else { q() - 2u32 };
-                        // W' is not absorbed: a short point of the curve is a point like another.
-                        let target = if slot == shape.wp() { Check::Pairing } else { Check::ShortCoordinate };
-                        ((BigUint::from(1u32), y), "(1, ±2)", target)
+                        let (sx, sy) = curve_point(BigUint::from(1u32));
+                        let sy = if self.index(2) == 0 { sy } else { (q() - sy) % q() };
+                        // W' is not absorbed: on BN254 a short point of the curve is a point like
+                        // another; on BLS12-381 it is not in G1.
+                        let target = if slot != shape.wp() {
+                            Check::ShortCoordinate
+                        } else if BLS {
+                            Check::G1Msm
+                        } else {
+                            Check::Pairing
+                        };
+                        ((sx, sy), "(x, ±y), x short", target)
                     }
                     _ => loop {
                         let (candidate, what) = match self.index(4) {
@@ -861,12 +985,11 @@ impl Generator<'_> {
                             _ => ((self.below(&q()), self.below(&q())), "(random, random)"),
                         };
                         if !on_curve(&candidate.0, &candidate.1) && candidate != (BigUint::ZERO, BigUint::ZERO) {
-                            break (candidate, what, Check::OffCurve);
+                            break (candidate, what, if BLS { deferred } else { Check::OffCurve });
                         }
                     },
                 };
-                proof[2 * slot] = be_word(&nx);
-                proof[2 * slot + 1] = be_word(&ny);
+                set_point(&mut proof, slot, &nx, &ny);
                 self.raw(family, format!("point {slot} := {what}"), base, proof, publics, vec![target])
             }
             Family::SwapEvaluations => {
@@ -880,9 +1003,10 @@ impl Generator<'_> {
             }
             Family::SwapPoints => {
                 let (base, mut proof, publics) = self.honest_base();
-                let (a, b) = self.distinct_pair(n_points, |i, j| proof[2 * i..2 * i + 2] != proof[2 * j..2 * j + 2]);
-                proof.swap(2 * a, 2 * b);
-                proof.swap(2 * a + 1, 2 * b + 1);
+                let (a, b) = self.distinct_pair(n_points, |i, j| point_bytes(&proof, i) != point_bytes(&proof, j));
+                let (pa, pb) = (point_bytes(&proof, a), point_bytes(&proof, b));
+                set_point_bytes(&mut proof, a, &pb);
+                set_point_bytes(&mut proof, b, &pa);
                 // A commitment changes xi; W without a commitment, y.
                 let target = if a.min(b) < shape.w() { Check::InvZh } else { Check::Inv };
                 self.raw(family, format!("points {a} and {b} swapped"), base, proof, publics, vec![target])
@@ -1096,13 +1220,15 @@ fn proof_json(shape: &Shape, names: &ProofNames, words: &[Word]) -> Value {
     let decimal = |w: &Word| int(w).to_str_radix(10);
     let mut polynomials = serde_json::Map::new();
     for (p, name) in names.commitments().iter().map(String::as_str).chain([W, WP]).enumerate() {
-        polynomials.insert(name.to_string(), json!([decimal(&words[2 * p]), decimal(&words[2 * p + 1]), "1"]));
+        let (x, y) = point_xy(words, p);
+        polynomials.insert(name.to_string(), json!([x.to_str_radix(10), y.to_str_radix(10), "1"]));
     }
     let mut evaluations = serde_json::Map::new();
     for (i, name) in names.evaluations().iter().map(String::as_str).chain([INV, INV_ZH]).enumerate() {
         evaluations.insert(name.to_string(), json!(decimal(&words[shape.first_scalar() + i])));
     }
-    json!({"protocol": "pilfflonk", "curve": "bn128", "polynomials": polynomials, "evaluations": evaluations})
+    let curve = proofman_pilfflonk::curve::FIELD_NAME;
+    json!({"protocol": "pilfflonk", "curve": curve, "polynomials": polynomials, "evaluations": evaluations})
 }
 
 fn publics_json(words: &[Word]) -> Value {
@@ -1458,7 +1584,9 @@ pub fn run_key(tools: &Tools, key: &FuzzKey, honest: &[Honest], n: usize, seed: 
                 Some(expected) if expected.outcome() != run.outcome => {
                     problems.push("DISAGREEMENT: the outcomes differ")
                 }
-                Some(expected) if expected != solidity => problems.push("the checks that refused it differ"),
+                Some(expected) if expected != solidity && same_place(expected) => {
+                    problems.push("the checks that refused it differ")
+                }
                 Some(_) => {}
             }
             if solidity.outcome() != run.outcome {

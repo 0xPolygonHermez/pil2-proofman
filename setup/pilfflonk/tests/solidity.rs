@@ -18,7 +18,7 @@
 //!    for the changed transcript, as an attacker would), so that they get to the pairing, or to
 //!    `checkQPieces` if `Q` is split; split, the pieces of `Q` changed with their sum kept (to the
 //!    pairing) and one changed (to `checkQPieces`); points off the curve or that the transcript
-//!    refuses; and values only the calldata can hold (a coordinate `≥ q`, a scalar `≥ r`, a wrong
+//!    refuses, and on BLS12-381 points of the curve not in G1; and values only the calldata can hold (a coordinate `≥ q`, a scalar `≥ r`, a wrong
 //!    auxiliary inverse, calldata a word short);
 //! 5. asks the JS verifier about each case (`js_verifier::verify`), and runs Foundry on all of them
 //!    (`pilfflonk/solidity`, copied to a directory of its own; `pilfflonk/tests/data/foundry.rs`):
@@ -57,6 +57,7 @@ mod fibonacci;
 #[allow(dead_code)]
 #[path = "../../../pilfflonk/tests/data/foundry.rs"]
 mod foundry;
+#[allow(dead_code)]
 #[path = "../../../pilfflonk/tests/data/mutations.rs"]
 mod mutations;
 #[allow(dead_code)]
@@ -87,6 +88,7 @@ use pilfflonk_setup::keys::{load_srs, write_srs, x_2};
 use pilfflonk_setup::{run_setup_pilfflonk, SetupPilfflonkOptions};
 use prost::Message;
 use proofman_pilfflonk::calldata::SELECTOR_BYTES;
+use proofman_pilfflonk::field::FQ_BYTES;
 use proofman_pilfflonk::{
     js_verifier, prove, verifier_challenges, Calldata, CalldataLayout, FqBytes, FrBytes, G1Affine, JsonFile,
     PilfflonkGlobalInfo, Proof, ProofNames, ProveOptions, ProvingKey, Publics, Vkey, Witness,
@@ -95,7 +97,7 @@ use proofman_starks_lib_c::PilFflonkSrs;
 use serde_json::json;
 
 use foundry::{check_on_foundry, compile_with_solc, Case, Outcome, Tools};
-use mutations::{be_word, big, fixup, fr, fr_inv, fr_sub, piece_position, plus_one, q, r, rebalance_pieces, xi_of};
+use mutations::{big, fixup, fr, fr_inv, fr_sub, piece_position, plus_one, q, r, rebalance_pieces, xi_of};
 
 /// The blinding seed of the proofs, fixed in tests (pilfflonk/docs/protocol.md#blinding).
 const SEED: [u8; 32] = [0x5a; 32];
@@ -168,7 +170,7 @@ impl Program {
         let out = Command::new(compiler)
             .current_dir(repo_root())
             .arg(pil)
-            .args(["-I", "pil2-components/lib/std/pil", "--field", "bn128", "-o"])
+            .args(["-I", "pil2-components/lib/std/pil", "--field", proofman_pilfflonk::curve::FIELD_NAME, "-o"])
             .arg(pilout)
             .output()
             .expect("PIL2C_EXEC runs");
@@ -345,10 +347,23 @@ fn verify_on_foundry(tools: &Tools, setup: &Setup) {
     let y = BigUint::from_bytes_le(&off_curve.commitments[0].y.to_le_bytes());
     off_curve.commitments[0].y = FqBytes::from_decimal(&((y + 1u32) % q()).to_string()).unwrap();
     add("commitment off the curve", &off_curve, publics, false, Some(&first));
-    // A point the transcript cannot absorb (transcript.js, addPolCommitment): G = (1, 2).
+    // A point the transcript cannot absorb (transcript.js, addPolCommitment): of the curve, x short.
     let mut short = proof.clone();
-    short.commitments[0] = G1Affine { x: FqBytes::from_u64(1), y: FqBytes::from_u64(2) };
-    add("commitment (1, 2)", &short, publics, false, Some(&first));
+    short.commitments[0] = curve_point(BigUint::from(1u32));
+    add("commitment with a short x", &short, publics, false, Some(&first));
+
+    // On BLS12-381 (cofactor > 1), a point of the curve not in G1, of long coordinates: as W', which
+    // only the pairing sees, and as a commitment, which the transcript refuses.
+    if !proofman_pilfflonk::curve::G1_COFACTOR_ONE {
+        let outside = curve_point(q() >> 1u32);
+        assert!(!outside.is_in_g1());
+        let mut wp = proof.clone();
+        wp.wp = outside;
+        add("W' not in G1", &wp, publics, false, None);
+        let mut commitment = proof.clone();
+        commitment.commitments[0] = outside;
+        add("commitment not in G1", &commitment, publics, false, Some(&first));
+    }
 
     // What only the calldata can hold, which is no proof (the proof's bytes are canonical): a
     // coordinate x + q, a scalar e + r and, when there are any, a wrong auxiliary inverse, which
@@ -356,21 +371,23 @@ fn verify_on_foundry(tools: &Tools, setup: &Setup) {
     let layout = CalldataLayout::of(vkey);
     let good = cases[0].calldata.clone();
     let word_at = |word: u64| SELECTOR_BYTES + 32 * word as usize;
-    let mut calldata_only = |label: &str, word: u64, add: &BigUint| {
+    // `add` to the `bytes` big-endian bytes from `word`.
+    let mut calldata_only = |label: &str, word: u64, bytes: usize, add: &BigUint| {
         let mut calldata = good.clone();
         let at = word_at(word);
-        let value = BigUint::from_bytes_be(&calldata[at..at + 32]) + add;
-        calldata[at..at + 32].copy_from_slice(&be_word(&value));
+        let value = (BigUint::from_bytes_be(&calldata[at..at + bytes]) + add).to_bytes_be();
+        calldata[at..at + bytes].fill(0);
+        calldata[at + bytes - value.len()..at + bytes].copy_from_slice(&value);
         cases.push(Case { label: label.into(), js: None, expected: Outcome::Reject, calldata });
     };
-    calldata_only("coordinate x + q", 0, &q());
-    calldata_only("evaluation + r", layout.first_scalar(), &r());
+    calldata_only("coordinate x + q", 0, FQ_BYTES, &q());
+    calldata_only("evaluation + r", layout.first_scalar(), 32, &r());
     if !layout.aux_rows.is_empty() {
         // 1/(ξ − ω^j) + 1 mod r: below r, and not the inverse.
         let at = word_at(layout.proof_words());
         let aux = BigUint::from_bytes_be(&good[at..at + 32]);
         let one = if aux == r() - 1u32 { r() - aux } else { BigUint::from(1u32) };
-        calldata_only("wrong auxiliary inverse", layout.proof_words(), &one);
+        calldata_only("wrong auxiliary inverse", layout.proof_words(), 32, &one);
     }
     let mut short_calldata = good.clone();
     short_calldata.truncate(good.len() - 32);
@@ -466,12 +483,29 @@ fn foundry_verifies_the_proofs_of_every_domain() {
     }
 }
 
+/// The point of the curve of the smallest x ≥ `from` with x³ + b a square, y its square root
+/// `(x³ + b)^((q+1)/4)` (q ≡ 3 mod 4).
+fn curve_point(from: BigUint) -> G1Affine {
+    let q = q();
+    let e = (&q + 1u32) >> 2;
+    let mut x = from;
+    loop {
+        let rhs = (x.pow(3) + proofman_pilfflonk::curve::G1_B) % &q;
+        let y = rhs.modpow(&e, &q);
+        if &y * &y % &q == rhs {
+            let fq = |v: &BigUint| FqBytes::from_decimal(&v.to_string()).unwrap();
+            return G1Affine { x: fq(&x), y: fq(&y) };
+        }
+        x += 1u32;
+    }
+}
+
 /// The commitment of the polynomial `p`, of fewer than 2^n_bits coefficients, on `srs`: the C API's
 /// commitment of its evaluations on the domain of 2^n_bits points (`PilFflonkSrs::commit_fixed`
 /// with one column, which interpolates them), `p` given by its values.
 fn commit(srs: &PilFflonkSrs, n_bits: u64, p: impl Fn(&BigUint) -> BigUint) -> G1Affine {
     let r = r();
-    let omega = BigUint::from(5u32).modpow(&((&r - 1u32) >> n_bits), &r);
+    let omega = mutations::root_of_unity(1 << n_bits);
     let mut x = BigUint::from(1u32);
     let mut evals = Vec::new();
     for _ in 0..1u64 << n_bits {
@@ -503,7 +537,7 @@ fn foundry_verifies_a_split_q_without_evaluations() {
     let n: u64 = 1 << 8;
     let tmp = |id: u64| json!({"type": "tmp", "id": id, "dim": 1});
     let vkey_json = json!({
-        "protocol": "pilfflonk", "curve": "bn128", "formatVersion": 1, "nPublic": 1, "power": 8, "powerW": 2,
+        "protocol": "pilfflonk", "curve": proofman_pilfflonk::curve::FIELD_NAME, "formatVersion": 1, "nPublic": 1, "power": 8, "powerW": 2,
         "X_2": x_2(&srs).unwrap(), "numChallenges": [0], "evMap": [],
         "layout": [{
             "stage": 2, "pols": [{"id": 0, "name": "Q1"}, {"id": 1, "name": "Q0"}], "k": 2, "offsets": [0],
@@ -567,7 +601,7 @@ fn foundry_verifies_a_split_q_without_evaluations() {
         let at = dir.file(label);
         fs::create_dir_all(&at).unwrap();
         let view = json!({
-            "protocol": "pilfflonk", "curve": "bn128",
+            "protocol": "pilfflonk", "curve": proofman_pilfflonk::curve::FIELD_NAME,
             "polynomials": {"f0": point(&proof.commitments[0]), "W": point(&proof.w), "Wp": point(&proof.wp)},
             "evaluations": {
                 "Q1": proof.evaluations[0].to_decimal(), "Q0": proof.evaluations[1].to_decimal(),
