@@ -25,7 +25,7 @@ use proofman_common::exec_format::{
 };
 use proofman_common::hash_family::{lookup_gate, GateRole, BLAKE3_WRAP_FAMILY};
 use proofman_fields::{Field, PrimeField, QuotientMap};
-use proofman_fields::Bn128 as Fr;
+use proofman_pilfflonk::curve::Fr;
 
 use super::{gen_pil_str, PilTemplateParams};
 use crate::plonk2pil::merge_copies::{apply_remap_to_s_map, r1cs2plonk_merged, verify_merge_soundness};

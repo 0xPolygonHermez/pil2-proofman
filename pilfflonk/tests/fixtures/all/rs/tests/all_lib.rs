@@ -1,12 +1,12 @@
 //! The witness library of `all` (pilfflonk/docs/README.md#fixtures), loaded as a dynamic library:
 //! its witness is the generator's (`pilfflonk/tests/data/all.rs`) byte for byte, with pil-fflonk's
 //! publics for pil-fflonk's inputs; its rows are the stage-1 columns of the keys of the fixture on
-//! either bus, in their order; and `src/pil_helpers` is what pil-helpers writes for the fixture's
-//! BN128 pilouts.
+//! either bus, in their order; and `src/<curve>/pil_helpers` is what pil-helpers writes for the fixture's
+//! pilouts over the curve's `Fr`.
 //!
 //! The library is this crate's, `libpilfflonk_all.so`, which Cargo builds for its tests. A test
 //! cannot link it (a Rust `dylib` would bring a second `std`), so it includes the rows of
-//! `src/pil_helpers`, which the library is built from, to look at their layout.
+//! `src/<curve>/pil_helpers`, which the library is built from, to look at their layout.
 //!
 //! Pilouts are not versioned: the `#[ignore]` tests compile the fixture with the compiler `PIL2C_EXEC`
 //! names, which must have `--field`:
@@ -29,7 +29,8 @@ mod fibonacci;
 #[path = "../../../../data/permutation.rs"]
 mod permutation;
 #[allow(unused_imports)]
-#[path = "../src/pil_helpers/mod.rs"]
+#[cfg_attr(feature = "bn254", path = "../src/bn254/pil_helpers/mod.rs")]
+#[cfg_attr(not(feature = "bn254"), path = "../src/bls12_381/pil_helpers/mod.rs")]
 mod pil_helpers;
 #[allow(dead_code)]
 #[path = "../../../../data/plookup.rs"]
@@ -47,10 +48,10 @@ use std::process::Command;
 use pilfflonk_setup::command::{DEFAULT_EXTRA_MULS, DEFAULT_MAX_CONSTRAINT_DEGREE, DEFAULT_MAX_Q_DEGREE, PROVING_KEY_DIR};
 use pilfflonk_setup::{run_setup_pilfflonk, SetupPilfflonkOptions};
 use proofman_cli::commands::pil_helpers::PilHelpersCmd;
-use proofman_fields::Bn128;
+use proofman_pilfflonk::curve::Fr;
 use proofman_pilfflonk::{
     check, compute_witness, load_witness_library, AirInstanceRef, AirShape, CheckOptions, FrBytes, PilfflonkError,
-    PilfflonkInfo, ProvingKey, WitnessShape, BN128_R,
+    PilfflonkInfo, ProvingKey, WitnessShape, R_DECIMAL,
 };
 use witness_libraries::built_library;
 
@@ -62,6 +63,18 @@ const N_BITS: u64 = 8;
 /// `pil-fflonk/runtime/public.json`, the publics pil-fflonk's prover gave for its inputs, `[1, 2]`.
 const PIL_FFLONK_PUBLICS: [&str; 3] =
     ["1", "2", "590308608561184158373097535019708483037277117989374906445627411437315467687"];
+
+/// pil-fflonk's publics are BN254's: over another curve `out` is another residue.
+fn assert_pil_fflonk_publics(publics: &[String]) {
+    if proofman_pilfflonk::curve::FIELD_NAME == "bn128" {
+        assert_eq!(publics, PIL_FFLONK_PUBLICS);
+    } else {
+        assert_eq!(publics[..2], PIL_FFLONK_PUBLICS[..2]);
+    }
+}
+
+/// The directory of `src` whose `pil_helpers` the library is built from.
+const CURVE_DIR: &str = if cfg!(feature = "bn254") { "bn254" } else { "bls12_381" };
 
 /// A fresh directory for the test under the target's temporary directory, removed when dropped.
 struct TestDir(PathBuf);
@@ -123,7 +136,7 @@ fn the_librarys_witness_is_the_generators() {
     let witness = compute_witness(&mut *library, &all_shape(), Some(&path)).unwrap();
     assert_eq!(witness, all::witness());
     let publics: Vec<String> = witness.publics.iter().map(FrBytes::to_decimal).collect();
-    assert_eq!(publics, PIL_FFLONK_PUBLICS);
+    assert_pil_fflonk_publics(&publics);
 
     // With no public inputs, both are 0, as a STARK library's `load_from_json` gives.
     let witness = compute_witness(&mut *library, &all_shape(), None).unwrap();
@@ -135,7 +148,7 @@ fn the_library_refuses_what_it_cannot_compute() {
     let dir = TestDir::new("refusals");
     let mut library = load_witness_library(&all_library(), 0).unwrap();
     // Public inputs that are not Fr values: a JSON number, a value not below r.
-    for text in [r#"{"in1": 1}"#, &format!(r#"{{"in2": "{BN128_R}"}}"#)] {
+    for text in [r#"{"in1": 1}"#, &format!(r#"{{"in2": "{R_DECIMAL}"}}"#)] {
         let path = dir.file("bad.json");
         fs::write(&path, text).unwrap();
         let err = compute_witness(&mut *library, &all_shape(), Some(&path)).unwrap_err();
@@ -151,7 +164,7 @@ fn the_library_refuses_what_it_cannot_compute() {
 // On the compiled fixture (needs PIL2C_EXEC)
 // ---------------------------------------------------------------------------------------------
 
-/// Compiles the fixture on `bus` (`sum` or `prod`) over BN128 with `PIL2C_EXEC` to `dir/all.pilout`,
+/// Compiles the fixture on `bus` (`sum` or `prod`) over the curve's `Fr` with `PIL2C_EXEC` to `dir/all.pilout`,
 /// as `src/lib.rs` says: the pilout's name, `all`, is the stem of its file, whatever the bus.
 fn compile(dir: &TestDir, bus: &str) -> PathBuf {
     let compiler = std::env::var("PIL2C_EXEC")
@@ -160,7 +173,7 @@ fn compile(dir: &TestDir, bus: &str) -> PathBuf {
     let out = Command::new(compiler)
         .current_dir(repo_root())
         .arg(format!("pilfflonk/tests/fixtures/all/all_{bus}.pil"))
-        .args(["-I", "pil2-components/lib/std/pil", "--field", "bn128", "-o"])
+        .args(["-I", "pil2-components/lib/std/pil", "--field", proofman_pilfflonk::curve::FIELD_NAME, "-o"])
         .arg(&pilout)
         .output()
         .expect("PIL2C_EXEC runs");
@@ -168,12 +181,12 @@ fn compile(dir: &TestDir, bus: &str) -> PathBuf {
     pilout
 }
 
-/// `src/pil_helpers` is what pil-helpers writes for the sum bus's pilout, and for the product bus's
+/// `src/<curve>/pil_helpers` is what pil-helpers writes for the sum bus's pilout, and for the product bus's
 /// but for `PILOUT_HASH`: the two have the same rows and publics.
 #[test]
 #[ignore = "needs PIL2C_EXEC"]
 fn the_pil_helpers_are_those_pil_helpers_writes() {
-    let versioned = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/pil_helpers");
+    let versioned = Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(CURVE_DIR).join("pil_helpers");
     for bus in ["sum", "prod"] {
         let dir = TestDir::new(&format!("pil_helpers_{bus}"));
         let pilout = compile(&dir, bus);
@@ -202,10 +215,10 @@ fn stage1_columns(info: &PilfflonkInfo) -> Vec<(String, usize)> {
         .collect()
 }
 
-/// The fields of the row, each with its column: its offset in the row, in `Bn128` values.
+/// The fields of the row, each with its column: its offset in the row, in `Fr` values.
 macro_rules! row_columns {
     ($row:ty: $($field:ident),*) => {
-        vec![$((stringify!($field).to_string(), offset_of!($row, $field) / size_of::<Bn128>())),*]
+        vec![$((stringify!($field).to_string(), offset_of!($row, $field) / size_of::<Fr>())),*]
     };
 }
 
@@ -216,7 +229,7 @@ macro_rules! row_columns {
 #[test]
 #[ignore = "needs PIL2C_EXEC"]
 fn the_rows_are_the_stage_1_columns_of_the_keys() {
-    type Row = AllTraceRow<Bn128>;
+    type Row = AllTraceRow<Fr>;
     for bus in ["sum", "prod"] {
         let dir = TestDir::new(&format!("keys_{bus}"));
         let opts = SetupPilfflonkOptions {
@@ -241,8 +254,8 @@ fn the_rows_are_the_stage_1_columns_of_the_keys() {
             plookup_sel, plookup_a, plookup_b, plookup_cc, plookup_mul
         );
         assert_eq!(fields, stage1_columns(info), "{bus}");
-        assert_eq!(AllTrace::<Bn128>::ROW_SIZE, stage1_columns(info).len(), "{bus}");
-        assert_eq!(size_of::<Row>(), AllTrace::<Bn128>::ROW_SIZE * size_of::<Bn128>(), "{bus}: no padding");
+        assert_eq!(AllTrace::<Fr>::ROW_SIZE, stage1_columns(info).len(), "{bus}");
+        assert_eq!(size_of::<Row>(), AllTrace::<Fr>::ROW_SIZE * size_of::<Fr>(), "{bus}: no padding");
         let shape = pk.witness_shape().unwrap();
         assert_eq!(shape, all_shape(), "{bus}");
 

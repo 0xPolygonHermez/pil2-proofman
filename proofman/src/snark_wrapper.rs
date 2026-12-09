@@ -179,7 +179,9 @@ fn check_snark_public_digest(
     let rootc: &[u64; 4] = verkey
         .try_into()
         .map_err(|_| ProofmanError::InvalidConfiguration(format!("verkey has {} limbs, expected 4", verkey.len())))?;
-    if publics_info.snark_public_digest(publics, rootc)?.as_slice() != snark_publics_bytes {
+    if publics_info.snark_public_digest(publics, rootc, proofman_pilfflonk::curve::R_DECIMAL)?.as_slice()
+        != snark_publics_bytes
+    {
         return Err(ProofmanError::InvalidProof(
             "the SNARK's public digest differs from PublicsInfo::snark_public_digest".to_string(),
         ));
@@ -595,7 +597,12 @@ mod tests {
 }"#;
 
     fn pilfflonk_global_info() -> String {
-        PILFFLONK_GLOBAL_INFO_BN254.to_string()
+        PILFFLONK_GLOBAL_INFO_BN254
+            .replace("\"bn128\"", &format!("\"{}\"", proofman_pilfflonk::curve::FIELD_NAME))
+            .replace(
+                "21888242871839275222246405745257275088548364400416034343698204186575808495617",
+                proofman_pilfflonk::curve::R_DECIMAL,
+            )
     }
 
     /// A `provingKeySnark/final/` in `dir` with a `final.zkey` (an old PLONK or FFLONK setup's) if
@@ -770,7 +777,7 @@ mod tests {
         };
         let info = PublicsInfo { n_publics: 3, definitions: vec![out], has_program_vk: false };
         let (publics, rootc) = ([1, 2, 3], [11, 12, 13, 14]);
-        let digest = info.snark_public_digest(&publics, &rootc).unwrap();
+        let digest = info.snark_public_digest(&publics, &rootc, proofman_pilfflonk::curve::R_DECIMAL).unwrap();
         assert!(check_snark_public_digest(&info, &publics, &rootc, &digest).is_ok());
 
         let check =

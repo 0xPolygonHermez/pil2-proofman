@@ -5,7 +5,7 @@
 
 use proofman_common::exec_format::ExecFile;
 use proofman_common::ProofmanError;
-use proofman_fields::Bn128 as Fr;
+use proofman_pilfflonk::curve::Fr;
 use proofman_pilfflonk::FrBytes;
 use rayon::prelude::*;
 

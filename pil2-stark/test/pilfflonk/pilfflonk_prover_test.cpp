@@ -60,11 +60,11 @@
 #include "pilfflonk_key_gpu.hpp"
 #include "pilfflonk_lde_gpu.hpp"
 
-// The PLONK GPU prover's helpers (rapidsnark/plonk_prover.cu), and the CUDA runtime's count of the
+// The CUDA runtime's helpers (pilfflonk_device.cu), and the CUDA runtime's count of the
 // devices (linked statically).
-extern "C" void gpu_plonk_memcpy_h2d(void *dst, const void *src, size_t bytes);
-extern "C" void gpu_plonk_memcpy_d2h(void *dst, const void *src, size_t bytes);
-extern "C" void gpu_plonk_set_device(int gpuId);
+extern "C" void pilfflonk_cuda_memcpy_h2d(void *dst, const void *src, size_t bytes);
+extern "C" void pilfflonk_cuda_memcpy_d2h(void *dst, const void *src, size_t bytes);
+extern "C" void pilfflonk_cuda_set_device(int gpuId);
 extern "C" int cudaGetDeviceCount(int *count);
 #endif
 
@@ -100,7 +100,7 @@ using PilFflonk::ProvingKey;
 using PilFflonk::Srs;
 using PilFflonk::Transcript;
 using PilFflonk::UnsatisfiedError;
-using Engine = AltBn128::Engine;
+using Engine = PilFflonk::Curve::Engine;
 
 Engine &E = Engine::engine;
 
@@ -188,7 +188,7 @@ std::string globalInfoJson(const std::string &backend = "pilfflonk", uint64_t nu
     return "{\"name\": \"" + std::string(NAME) + "\", \"airs\": [[{\"name\": \"" + air +
            "\", \"num_rows\": " + std::to_string(numRows) + "}]], \"air_groups\": [\"" + air +
            "\"], \"aggTypes\": [[]], \"backend\": \"" + backend +
-           "\", \"formatVersion\": 1, \"field\": \"bn128\", \"nPublics\": " + std::to_string(nPublics) +
+           "\", \"formatVersion\": 1, \"field\": \"" + std::string(PilFflonk::Curve::FIELD_NAME) + "\", \"nPublics\": " + std::to_string(nPublics) +
            ", \"numChallenges\": [0], \"numProofValues\": [], \"proofValuesMap\": [], \"publicsMap\": []}";
 }
 
@@ -2261,7 +2261,7 @@ void testAThreadOfAnotherDevice() {
     std::vector<int> devices;
     bool same = false;
     std::thread other([&] {
-        gpu_plonk_set_device(device);
+        pilfflonk_cuda_set_device(device);
         (void)ProvingKey::requiredDeviceBytes(cpu.dir.path());
         devices.push_back(pilfflonk_gpu_current_device());
         Fibonacci gpu(files, Device::Gpu);
@@ -2358,7 +2358,7 @@ void testAnArenaGivenToTheKey() {
     const std::vector<uint8_t> left(arenaBytes, 0xa5);
     const std::vector<uint8_t> expected = proofBytes(prove(cpu, std::make_unique<BlindingRng>(seed)), cpu.air());
     for (int run = 0; run < 3; ++run) {
-        gpu_plonk_memcpy_h2d(arena.data(), left.data(), arenaBytes);
+        pilfflonk_cuda_memcpy_h2d(arena.data(), left.data(), arenaBytes);
         Fibonacci onGpu(files);
         const PilFflonk::GpuKeyOptions given{0, arena.data(), arenaBytes};
         onGpu.pk = run == 0 ? ProvingKey::load(onGpu.dir.path(), Device::Gpu, given)
@@ -2366,7 +2366,7 @@ void testAnArenaGivenToTheKey() {
                                              std::make_shared<PilFflonk::GpuKey>(Srs::load(srsPath(onGpu)), given));
         assert(onGpu.pk->device() == Device::Gpu && onGpu.pk->gpuKey()->arena() == arena.data());
         std::vector<uint8_t> there(arenaBytes);
-        gpu_plonk_memcpy_d2h(there.data(), arena.data(), arenaBytes);
+        pilfflonk_cuda_memcpy_d2h(there.data(), arena.data(), arenaBytes);
         assert(there == left);
         assert(proofBytes(prove(onGpu, std::make_unique<BlindingRng>(seed)), onGpu.air()) == expected);
     }
@@ -2934,14 +2934,14 @@ void expectTheKeysDataOnTheGpu(const KeyFiles &files) {
            PilFflonk::ExpressionsGpu::deviceBytesOf(air.bin(), air.info(), device.gpuKey().multiprocessors()));
     const uint64_t m = air.nQPieces(), slot = device.arena().qPieceElements;
     std::vector<uint64_t> pieces(m);
-    gpu_plonk_memcpy_d2h(pieces.data(), device.qPieceOffsets(), m * sizeof(uint64_t));
+    pilfflonk_cuda_memcpy_d2h(pieces.data(), device.qPieceOffsets(), m * sizeof(uint64_t));
     for (uint64_t i = 0; i < m; ++i) {
         assert(pieces[i] == i * slot);
     }
     for (uint64_t f = 0; f < air.info().layout.size(); ++f) {
         const LayoutEntry &entry = air.info().layout[f];
         std::vector<uint64_t> offsets(entry.k);
-        gpu_plonk_memcpy_d2h(offsets.data(), device.offsets(f), entry.k * sizeof(uint64_t));
+        pilfflonk_cuda_memcpy_d2h(offsets.data(), device.offsets(f), entry.k * sizeof(uint64_t));
         for (uint64_t j = 0; j < entry.k; ++j) {
             assert(offsets[j] == PilFflonk::componentOffset(air, device.arena(), f, j));
         }
@@ -2950,14 +2950,14 @@ void expectTheKeysDataOnTheGpu(const KeyFiles &files) {
     std::vector<uint32_t> args(code.args.size());
     std::vector<FrElement> numbers(code.numbers.size());
     std::vector<uint64_t> positions(air.witnessColumns().size());
-    gpu_plonk_memcpy_d2h(args.data(), device.args(), args.size() * sizeof(uint32_t));
-    gpu_plonk_memcpy_d2h(numbers.data(), device.numbers(), numbers.size() * sizeof(FrElement));
-    gpu_plonk_memcpy_d2h(positions.data(), device.witnessPositions(), positions.size() * sizeof(uint64_t));
+    pilfflonk_cuda_memcpy_d2h(args.data(), device.args(), args.size() * sizeof(uint32_t));
+    pilfflonk_cuda_memcpy_d2h(numbers.data(), device.numbers(), numbers.size() * sizeof(FrElement));
+    pilfflonk_cuda_memcpy_d2h(positions.data(), device.witnessPositions(), positions.size() * sizeof(uint64_t));
     assert(args == code.args && positions == air.witnessColumns());
     assert(std::memcmp(numbers.data(), code.numbers.data(), numbers.size() * sizeof(FrElement)) == 0);
     const uint64_t N = air.n();
     std::vector<FrElement> fixed(air.info().nConstants * N);
-    gpu_plonk_memcpy_d2h(fixed.data(), device.fixedCoefficients(), fixed.size() * sizeof(FrElement));
+    pilfflonk_cuda_memcpy_d2h(fixed.data(), device.fixedCoefficients(), fixed.size() * sizeof(FrElement));
     for (uint64_t c = 0; c < air.info().nConstants; ++c) {
         const Poly *p = air.fixedPolynomial(c);
         assert(p->getLength() == N && std::memcmp(fixed.data() + c * N, p->coef, N * sizeof(FrElement)) == 0);
@@ -2979,6 +2979,10 @@ void testTheGpuKeyHoldsTheKeysData() {
 
 void runProverTests() {
     testBlindingRng();
+    // The keys are setup-pilfflonk's fixtures, BN254's.
+#if !defined(PILFFLONK_CURVE_BN254)
+    return;
+#endif
     testLoadsTheFibonaccisKey();
     testRefusesBrokenKeys();
     testUnblindedIsTheOracle();

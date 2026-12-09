@@ -1,6 +1,6 @@
 // The LDE on the device (pilfflonk_lde_gpu.hpp): compiled into the GPU library only (the Makefile's
-// %_gpu.cpp rule), with g++. It calls the kernels of pilfflonk_lde.cu and the PLONK GPU prover's
-// helper (rapidsnark/plonk_prover.cu) through their C linkage.
+// %_gpu.cpp rule), with g++. It calls the kernels of pilfflonk_lde.cu and the tables of powers
+// (pilfflonk_field_kernels.cu) through their C linkage.
 #include "pilfflonk_lde_gpu.hpp"
 
 #include <algorithm>
@@ -29,8 +29,8 @@ struct PowerTables {
 PowerTables powersOf(const Lde &lde, const FrElement &base, uint64_t n, FrElement *tables) {
     FrElement *blocks = tables, *powers = tables + lde.extendedSize() / TABLE_BLOCK + 1;
     const uint64_t nBlocks = (n + TABLE_BLOCK - 1) / TABLE_BLOCK;
-    gpu_plonk_precompute_omega_tables_async(blocks, powers, &base, static_cast<uint32_t>(TABLE_BLOCK),
-                                            static_cast<uint32_t>(nBlocks), nullptr);
+    pilfflonk_gpu_power_tables_async(blocks, powers, &base, static_cast<uint32_t>(TABLE_BLOCK),
+                                     static_cast<uint32_t>(nBlocks), nullptr);
     return PowerTables{blocks, powers};
 }
 

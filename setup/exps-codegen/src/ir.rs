@@ -35,7 +35,7 @@ pub enum Operand {
         stride: i64,
     },
     Zi,
-    /// Zi of boundary `boundary` >= 1 (BN128 target only; boundary 0 is `Zi`).
+    /// Zi of boundary `boundary` >= 1 (pilfflonk target only; boundary 0 is `Zi`).
     Zb {
         boundary: u64,
     },

@@ -104,7 +104,9 @@ pub struct GroupingParams {
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum GroupingError {
     #[error(
-        "an AIR of 2^{n_bits} rows: BN128's roots of unity allow at most 2^28 (pilfflonk/docs/protocol.md#notation)"
+        "an AIR of 2^{n_bits} rows: {}'s roots of unity allow at most 2^{} (pilfflonk/docs/protocol.md#notation)",
+        proofman_pilfflonk::curve::NAME,
+        proofman_pilfflonk::curve::TWO_ADICITY
     )]
     NBits { n_bits: u64 },
 

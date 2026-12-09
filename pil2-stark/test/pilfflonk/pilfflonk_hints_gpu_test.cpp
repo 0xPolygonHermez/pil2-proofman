@@ -74,7 +74,7 @@ using PilFflonk::ProvingKey;
 using PilFflonk::Srs;
 using PilFflonk::StdHint;
 using PilFflonk::UnsatisfiedError;
-using Engine = AltBn128::Engine;
+using Engine = PilFflonk::Curve::Engine;
 using Column = std::vector<FrElement>;
 
 Engine &E = Engine::engine;
@@ -139,7 +139,7 @@ private:
 
 uint64_t downloadRow(const DeviceBuffer &row) {
     uint64_t value = 0;
-    gpu_plonk_memcpy_d2h(&value, row.data(), sizeof(value));
+    pilfflonk_cuda_memcpy_d2h(&value, row.data(), sizeof(value));
     return value;
 }
 
@@ -244,7 +244,7 @@ void testHintQuotient(Random &random) {
             }
         }
         // In place: dest holds the numerator.
-        gpu_plonk_memcpy_h2d(dest.data(), num.data(), n * sizeof(FrElement));
+        pilfflonk_cuda_memcpy_h2d(dest.data(), num.data(), n * sizeof(FrElement));
         const FrElement number = random.nonZero();
         HintOperand inPlace{};
         inPlace.values = dest.data();
@@ -264,7 +264,7 @@ void testHintQuotient(Random &random) {
     }
 }
 
-// PLONK's running product (gpu_plonk_prefix_scan_multiply) and the running sum
+// PLONK's running product (pilfflonk_gpu_prefix_scan_multiply) and the running sum
 // (pilfflonk_gpu_prefix_scan_add) of every size of SIZES are the CPU's, row after row, and write no
 // more work than pilfflonk_gpu_prefix_scan_work_elements says.
 void testPrefixScans(Random &random) {
@@ -288,7 +288,7 @@ void testPrefixScans(Random &random) {
         for (bool product : {true, false}) {
             const DeviceBuffer d = upload(data), work = upload(guard);
             if (product) {
-                gpu_plonk_prefix_scan_multiply(d.data(), n, work.data());
+                pilfflonk_gpu_prefix_scan_multiply(d.data(), n, work.data());
             } else {
                 pilfflonk_gpu_prefix_scan_add(d.data(), n, work.data());
             }
@@ -368,8 +368,10 @@ struct SumBus {
         Srs::fromPtau(officialPtau(512), 512).save(files.srs);
         files.name = "SumBus";
         files.global = "{\"name\": \"sum\", \"airs\": [[{\"name\": \"SumBus\", \"num_rows\": 32}]], \"air_groups\": "
-                       "[\"SumBus\"], \"aggTypes\": [[]], \"backend\": \"pilfflonk\", \"formatVersion\": 1, \"field\": "
-                       "\"bn128\", \"nPublics\": 1, \"numChallenges\": [0], \"numProofValues\": [], "
+                       "[\"SumBus\"], \"aggTypes\": [[]], \"backend\": \"pilfflonk\", \"formatVersion\": 1, "
+                       "\"field\": \"" +
+                       std::string(PilFflonk::Curve::FIELD_NAME) +
+                       "\", \"nPublics\": 1, \"numChallenges\": [0], \"numProofValues\": [], "
                        "\"proofValuesMap\": [], \"publicsMap\": []}";
         files.info = readText(busFixture("SumBus.pilfflonkinfo.json"));
         files.bin = readBytes(busFixture("SumBus.bin"));
@@ -437,7 +439,7 @@ void denominatorIsColumn(ExpressionsBin &bin, const PilfflonkInfo &info, const S
 
 // The scratch of the sum bus's stage 2 in the arena: from the work buffer on, with the fixed columns
 // its im_col's denominator reads, and its stages' phase holding it.
-void testTheScratch() {
+[[maybe_unused]] void testTheScratch() {
     const SumBus bus;
     const std::unique_ptr<ProvingKey> pk = keyOf(bus.files, Device::Cpu);
     const AirKey &air = pk->air(0, 0);
@@ -472,7 +474,7 @@ void testTheScratch() {
 // the host the counts of its committed polynomials' coefficients and a row per hint; Instance::column
 // copies a column the first time it is asked for, and refuses one it has not once commitQ has begun;
 // and the proof's commitments are the CPU key's.
-void testTheSumBusOnTheGpu() {
+[[maybe_unused]] void testTheSumBusOnTheGpu() {
     const SumBus bus;
     const std::unique_ptr<ProvingKey> cpu = keyOf(bus.files, Device::Cpu), gpu = keyOf(bus.files, Device::Gpu);
     const std::vector<FrElement> publics = bus.values(bus.oracle["publics"]);
@@ -528,7 +530,7 @@ void testTheSumBusOnTheGpu() {
 // Once commitQ has begun, a column not copied before is refused, of stage 2 or of stage 1 (whose
 // columns are on the device too), and so are check's columns if check had not run before; those
 // copied before are still there.
-void testAColumnAfterQ() {
+[[maybe_unused]] void testAColumnAfterQ() {
     const SumBus bus;
     const std::unique_ptr<ProvingKey> gpu = keyOf(bus.files, Device::Gpu);
     const std::vector<FrElement> publics = bus.values(bus.oracle["publics"]);
@@ -565,7 +567,7 @@ void testAColumnAfterQ() {
 // row, by check and by commitStage(2), and the stage left uncommitted: gsum_col's, an expression of
 // a and b, made 0 at rows 20 and 5; and im_col's made the column a, 0 at row 2 (the generator's
 // witness), and with a 0 at rows 17 and 9 only.
-void testTheSumBusZeroDenominators() {
+[[maybe_unused]] void testTheSumBusZeroDenominators() {
     const SumBus bus;
     const std::vector<FrElement> publics = bus.values(bus.oracle["publics"]);
     const std::vector<FrElement> challenges = bus.values(bus.oracle["challenges"]);
@@ -839,7 +841,15 @@ void testTheKeysUnderTest(Random &random, bool gpu) {
 
 void runHintsGpuTests() {
 #ifdef __USE_CUDA__
-    testTheScratch();
+    // The sum bus's fixture is BN254's.
+#if defined(PILFFLONK_CURVE_BN254)
+    constexpr bool BUS = true;
+#else
+    constexpr bool BUS = false;
+#endif
+    if (BUS) {
+        testTheScratch();
+    }
     Random random(61);
     if (!gpuUnderTest("the stages' columns on the device")) {
         testTheKeysUnderTest(random, false);
@@ -847,9 +857,11 @@ void runHintsGpuTests() {
     }
     testHintQuotient(random);
     testPrefixScans(random);
-    testTheSumBusOnTheGpu();
-    testAColumnAfterQ();
-    testTheSumBusZeroDenominators();
+    if (BUS) {
+        testTheSumBusOnTheGpu();
+        testAColumnAfterQ();
+        testTheSumBusZeroDenominators();
+    }
     testTheKeysUnderTest(random, true);
 #endif
 }

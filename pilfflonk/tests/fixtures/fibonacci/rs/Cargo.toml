@@ -1,6 +1,6 @@
 [package]
 name = "pilfflonk-fibonacci"
-description = "The pilfflonk witness library of the Fibonacci fixture, over BN128's Fr: a test of the witness-library API"
+description = "The pilfflonk witness library of the Fibonacci fixture, over the pairing curve's Fr: a test of the witness-library API"
 version = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }
@@ -13,6 +13,10 @@ publish = false
 [lib]
 crate-type = ["dylib"]
 
+[features]
+# Over BN254's Fr, with the helpers of its pilout (`src/bn254`); BLS12-381's otherwise.
+bn254 = ["proofman-pilfflonk/bn254"]
+
 [dependencies]
 proofman-pilfflonk = { workspace = true }
 # The rows `pil_helpers` generates: `GenericTrace`, `trace_row!` and `values!`; and the logger.
@@ -23,7 +27,9 @@ serde = { workspace = true }
 serde_arrays = { workspace = true }
 
 [dev-dependencies]
-# Regenerates `src/pil_helpers` to check it is what pil-helpers writes.
+# Names the curve the ptau of the tests is for.
+proofman-starks-lib-c = { workspace = true }
+# Regenerates `src/<curve>/pil_helpers` to check it is what pil-helpers writes.
 proofman-cli = { workspace = true }
 # Sets up the fixture's key, with the official ptau of the tests (pilfflonk/docs/README.md#tests).
 pilfflonk-setup = { workspace = true }

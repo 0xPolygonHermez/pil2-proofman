@@ -23,9 +23,8 @@
 //
 // Neither inv nor invZh is absorbed: each is checked against what it must be the inverse of.
 
-import { buildBn128 } from "ffjavascript";
-
 import { challengeOf, computeChallenges } from "./challenges.js";
+import { CURVES, DEFAULT_CURVE, getCurve } from "./curves.js";
 import { PilFflonkInputError } from "./elements.js";
 import { fromObjectProof, fromObjectPublics } from "./proof.js";
 import { computeZi, executeCode, joinQPieces } from "./qverifier.js";
@@ -39,13 +38,7 @@ import {
 } from "./shplonk.js";
 import { fromObjectVk, qPieceIndex, vkeyDigest } from "./vkey.js";
 
-let curvePromise;
-
-// BN128, single-threaded: a verification is small, and no workers are left to terminate.
-export function getCurve() {
-    if (!curvePromise) curvePromise = buildBn128(true);
-    return curvePromise;
-}
+export { getCurve };
 
 // The evaluations of every f_i at its points, as verifyOpening takes them: evaluations[i][m][j] =
 // p_j(ξ·ω^s) for s = layout[i].offsets[m], from the proof's, and for Q's f its value at ξ: Q(ξ)
@@ -85,7 +78,9 @@ export function computeQ(curve, vk, publics, proof, challenges, xi) {
 
 export async function verify(vkObject, publicsObject, proofObject, logger) {
     if (logger) logger.info("PILFFLONK VERIFIER STARTED");
-    const curve = await getCurve();
+    // The vkey's curve; an unknown one is refused by fromObjectVk, on the default curve.
+    const name = vkObject && Object.hasOwn(CURVES, vkObject.curve) ? vkObject.curve : DEFAULT_CURVE;
+    const curve = await getCurve(name);
     try {
         const res = await run(curve, vkObject, publicsObject, proofObject, logger);
         if (logger) logger.info("PILFFLONK VERIFIER FINISHED");

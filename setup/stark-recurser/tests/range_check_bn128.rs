@@ -21,7 +21,7 @@ use std::sync::OnceLock;
 use num_bigint::BigUint;
 use pil2_stark_recurser::plonk2pil::r1cs::types::{read_r1cs_from_bytes, LinearCombination, R1csConstraint, R1csFile};
 use proofman_fields::{Field, PrimeField};
-use proofman_fields::Bn128 as Fr;
+use proofman_pilfflonk::curve::Fr;
 
 use common::{circom, circuits_bn128, manifest, missing_prerequisite, read_wtns, run, snarkjs};
 
@@ -88,7 +88,7 @@ impl Circuit {
         fs::create_dir_all(&dir).unwrap();
         run(
             Command::new(circom())
-                .args(["--O1", "--r1cs", "--wasm", "--prime", "bn128", "-l"])
+                .args(["--O1", "--r1cs", "--wasm", "--prime", proofman_pilfflonk::curve::FIELD_NAME, "-l"])
                 .arg(circuits_bn128())
                 .arg(manifest().join("tests/fixtures/bn128/range_check.circom"))
                 .arg("-o")

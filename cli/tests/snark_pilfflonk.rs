@@ -95,7 +95,7 @@ fn compile_fibonacci(pilout: &Path) {
     let out = Command::new(compiler)
         .current_dir(repo_root())
         .arg("pilfflonk/tests/fixtures/fibonacci/fibonacci.pil")
-        .args(["-I", "pil2-components/lib/std/pil", "--field", "bn128", "-o"])
+        .args(["-I", "pil2-components/lib/std/pil", "--field", proofman_pilfflonk::curve::FIELD_NAME, "-o"])
         .arg(pilout)
         .output()
         .expect("PIL2C_EXEC runs");

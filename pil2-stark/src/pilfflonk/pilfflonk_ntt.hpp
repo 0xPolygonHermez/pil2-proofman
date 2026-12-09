@@ -10,48 +10,44 @@
 namespace PilFflonk {
 
 // r, little-endian limbs.
-constexpr uint64_t FR_LIMBS[4] = {0x43e1f593f0000001ULL, 0x2833e84879b97091ULL, 0xb85045b68181585dULL,
-                                  0x30644e72e131a029ULL};
+constexpr int FR_N64 = Curve::RawFr::N64;
+inline constexpr const uint64_t (&FR_LIMBS)[FR_N64] = Curve::FR_RAW_MODULUS;
 
 // Inline a ± b mod r for a, b < r: the values of ffiasm's Fr_rawAdd and Fr_rawSub, branchless.
 
 inline void frAdd(FrElement &out, const FrElement &a, const FrElement &b) {
-    unsigned long long s[4], d[4];
+    unsigned long long s[FR_N64], d[FR_N64];
     unsigned char c = 0;
-    c = _addcarry_u64(c, a.v[0], b.v[0], &s[0]);
-    c = _addcarry_u64(c, a.v[1], b.v[1], &s[1]);
-    c = _addcarry_u64(c, a.v[2], b.v[2], &s[2]);
-    _addcarry_u64(c, a.v[3], b.v[3], &s[3]); // r < 2^254: no carry out
+    for (int i = 0; i < FR_N64; ++i) {
+        c = _addcarry_u64(c, a.v[i], b.v[i], &s[i]); // r < 2^(64·FR_N64 − 1): no carry out
+    }
     unsigned char br = 0;
-    br = _subborrow_u64(br, s[0], FR_LIMBS[0], &d[0]);
-    br = _subborrow_u64(br, s[1], FR_LIMBS[1], &d[1]);
-    br = _subborrow_u64(br, s[2], FR_LIMBS[2], &d[2]);
-    br = _subborrow_u64(br, s[3], FR_LIMBS[3], &d[3]);
+    for (int i = 0; i < FR_N64; ++i) {
+        br = _subborrow_u64(br, s[i], FR_LIMBS[i], &d[i]);
+    }
     const uint64_t keep = -uint64_t(br);
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < FR_N64; ++i) {
         out.v[i] = (s[i] & keep) | (d[i] & ~keep);
     }
 }
 
 inline void frSub(FrElement &out, const FrElement &a, const FrElement &b) {
-    unsigned long long d[4], e[4];
+    unsigned long long d[FR_N64], e[FR_N64];
     unsigned char br = 0;
-    br = _subborrow_u64(br, a.v[0], b.v[0], &d[0]);
-    br = _subborrow_u64(br, a.v[1], b.v[1], &d[1]);
-    br = _subborrow_u64(br, a.v[2], b.v[2], &d[2]);
-    br = _subborrow_u64(br, a.v[3], b.v[3], &d[3]);
+    for (int i = 0; i < FR_N64; ++i) {
+        br = _subborrow_u64(br, a.v[i], b.v[i], &d[i]);
+    }
     const uint64_t mask = -uint64_t(br);
     unsigned char c = 0;
-    c = _addcarry_u64(c, d[0], FR_LIMBS[0] & mask, &e[0]);
-    c = _addcarry_u64(c, d[1], FR_LIMBS[1] & mask, &e[1]);
-    c = _addcarry_u64(c, d[2], FR_LIMBS[2] & mask, &e[2]);
-    _addcarry_u64(c, d[3], FR_LIMBS[3] & mask, &e[3]);
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < FR_N64; ++i) {
+        c = _addcarry_u64(c, d[i], FR_LIMBS[i] & mask, &e[i]);
+    }
+    for (int i = 0; i < FR_N64; ++i) {
         out.v[i] = e[i];
     }
 }
 
-// A cache-blocked radix-2 NTT over BN128's Fr with ffiasm's roots (ω_n = 5^((r−1)/n), Montgomery
+// A cache-blocked radix-2 NTT over Fr with ffiasm's roots (ω_n = g^((r−1)/n), Montgomery
 // form), for sizes up to 2^maxBits: the transforms of ffiasm's FFT, bit for bit. Its functions
 // only read it, and may run concurrently.
 class Ntt {

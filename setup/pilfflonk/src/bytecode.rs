@@ -3,7 +3,7 @@
 //! (pilfflonk/docs/protocol.md#prover), the prover hints that compute the columns of stage 2 and
 //! above (pilfflonk/docs/protocol.md#hint-columns), and the code `pilfflonk check` runs to say
 //! which constraint fails on which row. [`write_air_bin`] writes it from what
-//! `pil_info::run(…, &PilInfoCfg::bn128(), …)` returns, and [`Bytecode::read`] reads it back.
+//! `pil_info::run(…, &passes::default_cfg(), …)` returns, and [`Bytecode::read`] reads it back.
 //!
 //! # Format, revision 3
 //!
@@ -227,8 +227,8 @@ use pil_info::io::temporaries::get_id_maps;
 use pil_info::pil::gen_code::{ConstraintCodeEntry, ExpressionCodeEntry, ProcessedHint, ProcessedHintField};
 use pil_info::types::code::{CodeOperation, CodeType, OpType};
 use pil_info::types::output::{CodeEntry, CodeRef};
-use pil_info::{FieldCfg, PilInfoResult};
-use proofman_pilfflonk::field::{FrBytes, FIELD_BYTES};
+use pil_info::PilInfoResult;
+use proofman_pilfflonk::field::{FrBytes, FR_BYTES};
 
 use crate::validate::{SUPPORTED_PROVER_HINTS, WITNESS_AND_DEBUG_HINTS};
 
@@ -570,7 +570,7 @@ impl Types {
 // From pil-info's code
 // ---------------------------------------------------------------------------------------------
 
-/// Write `<air>.bin` at `path` for the result of `pil_info::run` with `PilInfoCfg::bn128()`.
+/// Write `<air>.bin` at `path` for the result of `pil_info::run` with `passes::default_cfg()`.
 pub fn write_air_bin(result: &PilInfoResult, path: &Path) -> BytecodeResult<()> {
     Bytecode::from_pil_info(result)?.write(path)
 }
@@ -604,7 +604,7 @@ impl CodeContext {
 }
 
 impl Bytecode {
-    /// The bytecode of the result of `pil_info::run` with `PilInfoCfg::bn128()`.
+    /// The bytecode of the result of `pil_info::run` with `passes::default_cfg()`.
     ///
     /// Of the hints the passes collected, section 3 has the prover hints the setup supports; the
     /// witness and debug hints are not the prover's, and the setup ignores them
@@ -612,7 +612,9 @@ impl Bytecode {
     /// prover computes.
     pub fn from_pil_info(result: &PilInfoResult) -> BytecodeResult<Self> {
         if result.deep_exp_id.is_some() {
-            return encode_error("a result with a DEEP polynomial: pilfflonk opens with SHPLONK (PilInfoCfg::bn128())");
+            return encode_error(
+                "a result with a DEEP polynomial: pilfflonk opens with SHPLONK (passes::default_cfg())",
+            );
         }
         let context = CodeContext::from_pil_info(result)?;
         let info = &result.pil_code.expressions_info;
@@ -676,8 +678,10 @@ fn hint_operand(
 ) -> BytecodeResult<HintOperand> {
     if matches!(v.op.as_str(), "cm" | "const" | "tmp") && v.dim != Some(1) {
         return encode_error(format!(
-            "{what}: a {} of dimension {:?}; over BN128 every value has dimension 1",
-            v.op, v.dim
+            "{what}: a {} of dimension {:?}; over {} every value has dimension 1",
+            v.op,
+            v.dim,
+            proofman_pilfflonk::curve::NAME
         ));
     }
     let id = || match v.id {
@@ -934,8 +938,10 @@ fn check_dim(r: &CodeRef, what: &str) -> BytecodeResult<()> {
         Ok(())
     } else {
         encode_error(format!(
-            "{what}: a {} of dimension {}; over BN128 every value has dimension 1 (PilInfoCfg::bn128())",
-            r.ref_type, r.dim
+            "{what}: a {} of dimension {}; over {} every value has dimension 1 (passes::default_cfg())",
+            r.ref_type,
+            r.dim,
+            proofman_pilfflonk::curve::NAME
         ))
     }
 }
@@ -1156,10 +1162,10 @@ fn repeated_exp_id(expressions: &[ExpressionBin]) -> Option<u32> {
     expressions.iter().map(|e| e.exp_id).find(|&id| !seen.insert(id))
 }
 
-/// `r`, little-endian: the modulus of the field `PilInfoCfg::bn128()` runs the passes over.
-fn r_le() -> [u8; FIELD_BYTES] {
-    let mut bytes = [0u8; FIELD_BYTES];
-    let digits = FieldCfg::bn128().modulus().to_bytes_le();
+/// `r`, little-endian: the modulus of the field `passes::default_cfg()` runs the passes over.
+fn r_le() -> [u8; FR_BYTES] {
+    let mut bytes = [0u8; FR_BYTES];
+    let digits = crate::passes::field().modulus().to_bytes_le();
     bytes[..digits.len()].copy_from_slice(&digits);
     bytes
 }
@@ -1217,7 +1223,7 @@ impl Bytecode {
         )?;
 
         let mut section1 = Vec::new();
-        for w in [BIN_VERSION, FIELD_BYTES as u32] {
+        for w in [BIN_VERSION, FR_BYTES as u32] {
             put_u32(&mut section1, w);
         }
         section1.extend_from_slice(&r_le());
@@ -1353,9 +1359,9 @@ impl<'a> Reader<'a> {
         Ok(words)
     }
 
-    fn fr(&mut self) -> BytecodeResult<[u8; FIELD_BYTES]> {
-        let mut bytes = [0u8; FIELD_BYTES];
-        bytes.copy_from_slice(self.take(FIELD_BYTES)?);
+    fn fr(&mut self) -> BytecodeResult<[u8; FR_BYTES]> {
+        let mut bytes = [0u8; FR_BYTES];
+        bytes.copy_from_slice(self.take(FR_BYTES)?);
         Ok(bytes)
     }
 
@@ -1523,10 +1529,11 @@ impl Bytecode {
         let mut r1 = Reader::new(expressions, "the expressions");
         let [prefix_version, n8] = r1.words()?;
         let modulus = r1.fr()?;
-        if prefix_version != BIN_VERSION || n8 != FIELD_BYTES as u32 || modulus != r_le() {
+        if prefix_version != BIN_VERSION || n8 != FR_BYTES as u32 || modulus != r_le() {
             return format_error(format!(
                 "section 1 starts with version {prefix_version:#x} and n8 {n8}, not those of a revision-3 \
-                 bytecode over BN128"
+                 bytecode over {}",
+                proofman_pilfflonk::curve::NAME
             ));
         }
         let [n_stages] = r1.words()?;
@@ -1722,6 +1729,6 @@ mod tests {
     #[test]
     fn the_prefix_modulus_is_r() {
         let r = num_bigint::BigUint::from_bytes_le(&r_le());
-        assert_eq!(r.to_string(), proofman_pilfflonk::field::BN128_R);
+        assert_eq!(r.to_string(), proofman_pilfflonk::field::R_DECIMAL);
     }
 }

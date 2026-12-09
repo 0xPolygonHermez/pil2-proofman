@@ -1,5 +1,5 @@
-//! The symbolic passes over BN128 (pilfflonk/docs/README.md#setup-pilfflonk): `pil_info::run` with
-//! `PilInfoCfg::bn128()` and the degree search (pilfflonk/docs/protocol.md#degree-search),
+//! The symbolic passes over the curve's `Fr` (pilfflonk/docs/README.md#setup-pilfflonk): `pil_info::run`
+//! with [`default_cfg`] and the degree search (pilfflonk/docs/protocol.md#degree-search),
 //! `Search { max: D }` for `--max-constraint-degree D`.
 //!
 //! The passes recurse over the expression trees, which in large AIRs are thousands of levels
@@ -14,7 +14,7 @@ use std::thread;
 
 use pil2_pilout::pilout as pb;
 use pil_info::pil::prepare::PrepareOptions;
-use pil_info::{DegreePolicy, PilInfoCfg, PilInfoResult};
+use pil_info::{DegreePolicy, FieldCfg, PilInfoCfg, PilInfoResult};
 
 use crate::error::SetupError;
 use crate::validate::ValidAir;
@@ -23,11 +23,21 @@ use crate::validate::ValidAir;
 /// and its `stats` thread).
 pub const PASSES_STACK_SIZE: usize = 64 * 1024 * 1024;
 
+/// The field the passes run over: the scalar field `Fr` of the curve pilfflonk is built for.
+pub fn field() -> FieldCfg {
+    FieldCfg::prime(proofman_pilfflonk::field::r().clone())
+}
+
+/// pilfflonk's configuration of the passes, with the default degree search.
+pub fn default_cfg() -> PilInfoCfg {
+    PilInfoCfg::shplonk(field())
+}
+
 /// The configuration of the passes for `--max-constraint-degree max_constraint_degree`.
 pub fn cfg(max_constraint_degree: u64) -> Result<PilInfoCfg, SetupError> {
     let max =
         usize::try_from(max_constraint_degree).map_err(|_| SetupError::MaxConstraintDegree(max_constraint_degree))?;
-    Ok(PilInfoCfg { degree_policy: DegreePolicy::Search { max }, ..PilInfoCfg::bn128() })
+    Ok(PilInfoCfg { degree_policy: DegreePolicy::Search { max }, ..default_cfg() })
 }
 
 /// Runs the passes on the AIR of `pilout` that [`crate::validate::validate`] returned.

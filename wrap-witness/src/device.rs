@@ -11,7 +11,7 @@ use proofman_common::exec_format::{
     BLAKE3_WRAP_RANGE_CHECK_CELLS, BLAKE3_WRAP_RANGE_CHECK_SLOTS, RANGE_CHECK_CHUNK_BITS,
 };
 use proofman_fields::{Field, Goldilocks, PrimeField64, QuotientMap};
-use proofman_fields::Bn128 as Fr;
+use proofman_pilfflonk::curve::Fr;
 use proofman_pilfflonk::{ExecStatic, ExecWitness, FrBytes, WrapBlock};
 use rayon::prelude::*;
 

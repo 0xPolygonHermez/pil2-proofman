@@ -74,7 +74,7 @@ use pilfflonk_setup::{run_setup_pilfflonk, SetupPilfflonkOptions};
 use proofman_pilfflonk::oracle::{AirOracle, Fr};
 use proofman_pilfflonk::{
     check, check_columns, CheckOptions, CheckReport, FileWitnessSource, FrBytes, PilfflonkError, ProvingKey, Witness,
-    BN128_R,
+    R_DECIMAL,
 };
 use proofman_starks_lib_c::PilFflonkTranscript;
 use prost::Message;
@@ -162,7 +162,7 @@ fn compile(program: Program, pilout: &Path) {
     let out = Command::new(compiler)
         .current_dir(repo_root())
         .arg(pil)
-        .args(["-I", "pil2-components/lib/std/pil", "--field", "bn128", "-o"])
+        .args(["-I", "pil2-components/lib/std/pil", "--field", proofman_pilfflonk::curve::FIELD_NAME, "-o"])
         .arg(pilout)
         .output()
         .expect("PIL2C_EXEC runs");
@@ -329,7 +329,10 @@ fn check_from(key: &Path, source: &[&str], extra: &[&str]) -> Output {
 }
 
 /// `r − 1`, the value of a numerator that is −1.
-const MINUS_ONE: &str = "21888242871839275222246405745257275088548364400416034343698204186575808495616";
+/// `r − 1`, as the CLI prints it.
+fn minus_one() -> String {
+    (num_bigint::BigUint::parse_bytes(R_DECIMAL.as_bytes(), 10).unwrap() - 1u32).to_string()
+}
 
 #[test]
 #[ignore = "needs PIL2C_EXEC"]
@@ -357,7 +360,7 @@ fn the_cli_says_which_constraint_and_row_fail() {
     assert_eq!(out.status.code(), Some(1), "{text}");
     for expected in [
         "Constraint #0 (stage 1) has 1 invalid rows -> fibonacci.pil:24 (l2'-l1)*(1-Fibonacci.LLAST) == 0",
-        &format!("✗ Failed at row 100 with value: {MINUS_ONE}"),
+        &format!("✗ Failed at row 100 with value: {}", minus_one()),
         "Constraint #1 (stage 1) has 2 invalid rows -> fibonacci.pil:27 (l1'-((l1*l1)+(l2*l2)))*(1-Fibonacci.LLAST) == 0",
         "✗ Failed at row 99 with value: 1\n",
         "✗ Not all constraints for Instance #0 of Fibonacci were verified",
@@ -383,7 +386,7 @@ fn the_cli_says_which_constraint_and_row_fail() {
         text.contains("Constraint #4 (stage 1) has 1 invalid rows -> fibonacci.pil:31 Fibonacci.LLAST*(l1-out) == 0"),
         "{text}"
     );
-    assert!(text.contains(&format!("Failed at row 255 with value: {MINUS_ONE}")), "{text}");
+    assert!(text.contains(&format!("Failed at row 255 with value: {}", minus_one())), "{text}");
 
     // Every l1 + 1, two rows printed of each constraint: all are counted. The transitions fail on
     // the 255 rows 1 − LLAST keeps (l2' − l1 = −1, and l1' − next = −2·l1, l1 never 0), and the
@@ -399,8 +402,8 @@ fn the_cli_says_which_constraint_and_row_fail() {
         "Constraint #1 (stage 1) has 255 invalid rows",
         "Constraint #3 (stage 1) has 1 invalid rows",
         "Constraint #4 (stage 1) has 1 invalid rows",
-        &format!("✗ Failed at row 0 with value: {MINUS_ONE}"),
-        &format!("✗ Failed at row 1 with value: {MINUS_ONE}"),
+        &format!("✗ Failed at row 0 with value: {}", minus_one()),
+        &format!("✗ Failed at row 1 with value: {}", minus_one()),
     ] {
         assert!(text.contains(expected), "{expected:?} not in:\n{text}");
     }
@@ -691,7 +694,7 @@ fn the_cli_names_the_edge_row_of_a_domain() {
 /// `_verify_proof_constraints`): a transcript that absorbs the STARK's `dummy_element`
 /// `[0, 1, 2, r − 1]` and squeezes two.
 fn fixed_element_challenges() -> Vec<FrBytes> {
-    let r = num_bigint::BigUint::parse_bytes(BN128_R.as_bytes(), 10).unwrap();
+    let r = num_bigint::BigUint::parse_bytes(R_DECIMAL.as_bytes(), 10).unwrap();
     let minus_one = FrBytes::from_decimal(&(r - 1u32).to_string()).unwrap();
     let mut t = PilFflonkTranscript::new().unwrap();
     let dummy = [FrBytes::ZERO, FrBytes::from_u64(1), FrBytes::from_u64(2), minus_one];
@@ -916,6 +919,7 @@ fn the_cli_names_the_constraint_of_a_broken_bus() {
 }
 
 /// The lines of the constraints in the output of `check -v`, without the log's timestamps.
+#[cfg(feature = "bn254")]
 fn constraint_lines(text: &str) -> Vec<String> {
     text.lines().filter_map(|l| l.find("Constraint #").map(|at| l[at..].to_string())).collect()
 }
@@ -924,6 +928,8 @@ fn constraint_lines(text: &str) -> Vec<String> {
 /// on that of the libraries of the Fibonacci (with pil-fflonk's inputs), the Connection and `all`
 /// (on the sum bus), constraint by constraint as `check --witness` on their generators' witness
 /// directories.
+// The fixtures' witness libraries are BN254's.
+#[cfg(feature = "bn254")]
 #[test]
 #[ignore = "needs PIL2C_EXEC"]
 fn the_cli_checks_the_witness_a_library_computes() {

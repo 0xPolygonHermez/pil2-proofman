@@ -27,7 +27,7 @@ use pil2_pilout::pilout as pb;
 use pil2_pilout::pilout_proxy::PilOutProxy;
 use proofman_pilfflonk::oracle::{self, AirOracle, Domain, Fr, Values};
 use proofman_pilfflonk::{
-    AirInstanceRef, AirShape, FileWitnessSource, FrBytes, Witness, WitnessShape, WitnessSource, BN128_R,
+    AirInstanceRef, AirShape, FileWitnessSource, FrBytes, Witness, WitnessShape, WitnessSource, R_DECIMAL,
 };
 
 use data::fibonacci;
@@ -38,6 +38,7 @@ const N_BITS: u32 = 8;
 const INPUTS: [u64; 2] = [1, 2];
 
 /// `pil-fflonk/runtime/public.json`, the publics pil-fflonk's prover gave for this fixture.
+#[cfg(feature = "bn254")]
 const PIL_FFLONK_PUBLICS: [&str; 3] =
     ["1", "2", "590308608561184158373097535019708483037277117989374906445627411437315467687"];
 
@@ -60,6 +61,8 @@ fn fibonacci_shape() -> WitnessShape {
     WitnessShape::new(vec![air], 3, 0).unwrap()
 }
 
+// pil-fflonk's publics are over BN254.
+#[cfg(feature = "bn254")]
 #[test]
 fn the_generator_gives_pil_fflonks_publics() {
     let witness = fibonacci::witness(N_BITS, INPUTS);
@@ -86,13 +89,14 @@ fn the_generator_follows_sm_fibonacci_js() {
     assert_eq!(small(&l1), ["2", "5", "29", "866"]);
 
     // Every row, recomputed here: l2[i] = l1[i-1] and l1[i] = l2[i-1]² + l1[i-1]² mod r.
-    let r = BigUint::parse_bytes(BN128_R.as_bytes(), 10).unwrap();
+    let r = BigUint::parse_bytes(R_DECIMAL.as_bytes(), 10).unwrap();
     for i in 1..256 {
         assert_eq!(l2[i], l1[i - 1], "row {i}");
         assert_eq!(l1[i], (l2[i - 1].pow(2) + l1[i - 1].pow(2)) % &r, "row {i}");
     }
     assert!(l1[255] > BigUint::from(u64::MAX), "the values wrap around r: they are not small");
-    assert_eq!(l1[255].to_string(), PIL_FFLONK_PUBLICS[2], "out = l1(N-1)");
+    let out = BigUint::from_bytes_le(&witness.publics[2].to_le_bytes());
+    assert_eq!(l1[255], out, "out = l1(N-1)");
     assert_eq!((l2[0].to_string(), l1[0].to_string()), ("1".into(), "2".into()), "in1 = l2(0), in2 = l1(0)");
 }
 
@@ -104,8 +108,7 @@ fn the_fibonacci_witness_round_trips_through_its_directory() {
     assert_eq!(fs::metadata(dir.join("instance_0_0_0.bin")).unwrap().len(), 256 * 2 * 32);
     let source = FileWitnessSource::open(&dir, &fibonacci_shape()).unwrap();
     assert_eq!(Witness::from_source(&source).unwrap(), witness);
-    let publics: Vec<String> = source.publics().unwrap().iter().map(FrBytes::to_decimal).collect();
-    assert_eq!(publics, PIL_FFLONK_PUBLICS);
+    assert_eq!(source.publics().unwrap(), witness.publics);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -137,7 +140,7 @@ fn compile_fibonacci() -> pb::PilOut {
         .arg("-I")
         .arg("pil2-components/lib/std/pil")
         .arg("--field")
-        .arg("bn128")
+        .arg(proofman_pilfflonk::curve::FIELD_NAME)
         .arg("-o")
         .arg(&out)
         .status()

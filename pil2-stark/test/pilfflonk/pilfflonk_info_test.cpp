@@ -190,7 +190,11 @@ void testRefusesWhatIsNotAPilfflonkinfo() {
     expectFormatError(mutated(text, "\"nBits\": 4", "\"nBits\": 4, \"starkStruct\": {}"),
                       "unknown field \"starkStruct\"");
     expectFormatError(mutated(text, "\"nBits\": 4", "\"nBits\": -4"), "nBits: must be an unsigned integer");
-    expectFormatError(mutated(text, "\"nBits\": 4", "\"nBits\": 29"), "nBits: must be at most 28");
+    {
+        const std::string s = std::to_string(PilFflonk::Curve::TWO_ADICITY);
+        expectFormatError(mutated(text, "\"nBits\": 4", "\"nBits\": " + std::to_string(PilFflonk::Curve::TWO_ADICITY + 1)),
+                          ("nBits: must be at most " + s).c_str());
+    }
     expectFormatError(mutated(text, "\"nBits\": 4", "\"nBits\": \"4\""), "nBits: must be an unsigned integer");
     expectFormatError(mutated(text, "\"qDim\": 1", "\"qDim\": 3"), "qDim: must be 1");
     expectFormatError(mutated(text, "\"dim\": 1", "\"dim\": 3"), "cmPolsMap[0].dim: must be 1");

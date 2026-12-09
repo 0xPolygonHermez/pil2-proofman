@@ -14,7 +14,7 @@
 #include <utility>
 #include <vector>
 
-#include "alt_bn128.hpp"
+#include "pilfflonk_curve.hpp"
 #include "pilfflonk_api.hpp"
 #include "pilfflonk_error.hpp"
 #include "pilfflonk_fr.hpp"
@@ -24,7 +24,7 @@ namespace PilFflonkTest {
 
 namespace {
 
-using Engine = AltBn128::Engine;
+using Engine = PilFflonk::Curve::Engine;
 using FrElement = Engine::FrElement;
 using G1PointAffine = Engine::G1PointAffine;
 using G2PointAffine = Engine::G2PointAffine;
@@ -218,7 +218,7 @@ void testReadsTheHeader() {
     const auto [header, headerBytes] = sectionOf(file, 1);
     assert(header == 24 && headerBytes == 44 && sectionOf(file, 2).first == PTAU_G1);
     assert(readLittleEndian(file, header, 4) == 32);
-    assert(std::memcmp(file.data() + PTAU_Q, Bytes32(Q_HEX).bytes, 32) == 0);
+    assert(std::memcmp(file.data() + PTAU_Q, BytesFq(Q_HEX).bytes, 32) == 0);
 
     const PilFflonk::PtauHeader read = PilFflonk::readPtauHeader(officialPath());
     assert(read.power == readLittleEndian(file, PTAU_Q + 32, 4));
@@ -358,7 +358,7 @@ void testPtauErrors() {
     // Beyond the points read, nothing is checked: they were never read.
     const Srs five = Srs::fromPtau(bad, 5);
     assert(five.nG1() == 5);
-    const Bytes32 q(Q_HEX);
+    const BytesFq q(Q_HEX);
     patchedCopy(good, bad, PTAU_G1 + 3 * 64, Bytes(q.bytes, q.bytes + 32)); // x = q: not reduced
     expectThrows<FormatError>(fromPtau, "[τ^3]₁ is not a point of G1");
     sections = officialSections(9);
@@ -419,7 +419,7 @@ void testSrsFileRoundTrip() {
     assert(std::memcmp(file.data(), "pfsr", 4) == 0);
     assert(readLittleEndian(file, 4, 4) == 1 && readLittleEndian(file, 8, 4) == 3);
     assert(readLittleEndian(file, 12, 4) == 1 && readLittleEndian(file, 16, 8) == 88);
-    assert(readLittleEndian(file, SRS_N8Q, 4) == 32 && std::memcmp(file.data() + SRS_Q, Bytes32(Q_HEX).bytes, 32) == 0);
+    assert(readLittleEndian(file, SRS_N8Q, 4) == 32 && std::memcmp(file.data() + SRS_Q, BytesFq(Q_HEX).bytes, 32) == 0);
     assert(readLittleEndian(file, SRS_N8R, 4) == 32 && std::memcmp(file.data() + SRS_R, Bytes32(R_HEX).bytes, 32) == 0);
     assert(readLittleEndian(file, SRS_NG1, 8) == 33 && readLittleEndian(file, SRS_NG2, 8) == 2);
     assert(readLittleEndian(file, SRS_G1 - 12, 4) == 2 && readLittleEndian(file, SRS_G1 - 8, 8) == 33 * 64);
@@ -487,7 +487,7 @@ void testSrsFileErrors() {
 
     // The points.
     expectPatched(SRS_G1 + 5 * 64 + 32, flipped(SRS_G1 + 5 * 64 + 32), "[τ^5]₁ is not a point of G1");
-    const Bytes32 q(Q_HEX);
+    const BytesFq q(Q_HEX);
     expectPatched(SRS_G1 + 7 * 64 + 32, Bytes(q.bytes, q.bytes + 32), "[τ^7]₁ is not a point of G1");
     expectPatched(SRS_G1, slice(SRS_G1 + 64, 64), "[1]₁ is not the generator (1, 2) of G1");
     expectPatched(srsG2(8) + 128 + 100, flipped(srsG2(8) + 128 + 100), "[τ^1]₂ is not a point of the G2 twist");
@@ -617,6 +617,10 @@ void testApi() {
 } // namespace
 
 void runSrsTests() {
+#if !defined(PILFFLONK_CURVE_BN254)
+    std::printf("pilfflonk_test: runSrsTests skipped: BN254 vectors\n");
+    return;
+#endif
     testReadsTheHeader();
     testFromPtauReadsThePowers();
     testFromPtauReadsOnlyWhatItNeeds();

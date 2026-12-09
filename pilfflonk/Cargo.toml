@@ -13,6 +13,8 @@ categories = { workspace = true }
 # The Rust test oracle, `proofman_pilfflonk::oracle` (pilfflonk/docs/README.md#tests). For tests only:
 # nothing but this crate's tests turns it on, through the dev-dependency on itself below.
 oracle = ["dep:pil2-pilout"]
+# Over BN254 instead of BLS12-381 (src/curve/mod.rs), for tests only: the C++ library is built for it too.
+bn254 = ["proofman-starks-lib-c/bn254"]
 
 [dependencies]
 thiserror = { workspace = true }

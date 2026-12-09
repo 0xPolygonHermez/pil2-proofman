@@ -82,8 +82,7 @@ private:
 };
 
 // Copies between pageable host memory and the device through two pinned halves, on a non-blocking
-// copy stream of its own, as the PLONK GPU prover's double-buffered copies
-// (gpu_plonk_start_cpu_to_gpu_transfer): the host copies one half (on every OpenMP thread, or on one
+// copy stream of its own, double-buffered: the host copies one half (on every OpenMP thread, or on one
 // below a MiB) while the other half's copy to or from the device runs. Each copy waits for the work
 // the default stream has before it, and the default stream's work after an upload waits for the
 // upload. Every copy is counted in `volume`. Not safe from several threads at once: the holder of a
@@ -252,7 +251,7 @@ void logCopies(const CopyVolume &volume, const std::string &phase, const CopyVol
 // has the same digit goes to one bucket, which few threads sum: on an RTX 5090, 2^23 points take
 // 0.05 s with random scalars and 26 s with equal ones); s + ρ looks random whatever s is, and the
 // difference is the same point. A kernel adds ρ while it packs the scalars, from the tables
-// h^(256·b) and h^t (t < 256) that gpu_plonk_precompute_omega_tables_async computes with base h.
+// h^(256·b) and h^t (t < 256) that pilfflonk_gpu_power_tables_async computes with base h.
 // Every MSM of the device path is of a static length, the degree bound of its f in the layout (zero
 // scalars add nothing, so the commitment is the same), and the sum Σ_{i<n} ρ_i·[τ^i]₁ of each length
 // is the setup's (shiftSums, ProvingKey::precompute), which the key reads (addShiftSums).

@@ -14,7 +14,7 @@
 
 import { PilFflonkInputError, decimalFromObject, frFromObject, g1FromObject, isPlainObject, show } from "./elements.js";
 import { INV, INV_ZH, W, WP } from "./names.js";
-import { CURVE, PROTOCOL } from "./vkey.js";
+import { PROTOCOL } from "./vkey.js";
 
 function fail(message) {
     throw new PilFflonkInputError(`proof: ${message}`);
@@ -51,7 +51,7 @@ export function fromObjectProof(curve, proofObject, vk) {
     if (!isPlainObject(proofObject)) fail("not an object");
     checkNames(proofObject, ["protocol", "curve", "polynomials", "evaluations"], "the proof");
     if (proofObject.protocol !== PROTOCOL) fail(`protocol ${show(proofObject.protocol)} is not ${PROTOCOL}`);
-    if (proofObject.curve !== CURVE) fail(`curve ${show(proofObject.curve)} is not ${CURVE}`);
+    if (proofObject.curve !== curve.name) fail(`curve ${show(proofObject.curve)} is not ${curve.name}`);
 
     const { polynomials, evaluations } = proofObject;
     checkNames(polynomials, [...vk.commitmentNames, W, WP], "polynomials");

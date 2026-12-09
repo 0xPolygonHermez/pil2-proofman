@@ -73,7 +73,7 @@ using PilFflonk::ParserArgs;
 using PilFflonk::ParserParams;
 using PilFflonk::PilfflonkInfo;
 using PilFflonk::ProverValues;
-using Engine = AltBn128::Engine;
+using Engine = PilFflonk::Curve::Engine;
 using Column = std::vector<FrElement>;
 
 Engine &E = Engine::engine;
@@ -146,7 +146,7 @@ Air loadAir(const std::string &binPath, const std::string &infoPath) {
 
 // Sample.bin, sample() of setup/pilfflonk/tests/bytecode.rs, with the AIR of Sample.expected.json:
 // two stages and a boundary of every kind.
-Air sampleAir() {
+[[maybe_unused]] Air sampleAir() {
     const std::string path = fixture("Sample.bin");
     std::ifstream file(fixture("Sample.expected.json"));
     assert(file);
@@ -458,7 +458,7 @@ void testAnAir(const Air &air, Random &random, bool gpu) {
                 }
                 // No element: a value it does not write is not the CPU's.
                 const std::vector<uint8_t> poison(size * nParts * sizeof(FrElement), 0xff);
-                gpu_plonk_memcpy_h2d(dest.data(), poison.data(), poison.size());
+                pilfflonk_cuda_memcpy_h2d(dest.data(), poison.data(), poison.size());
                 for (uint64_t part = 0; part < domains[s].size(); ++part) {
                     FrElement *at = reinterpret_cast<FrElement *>(dest.data()) + part;
                     const std::string got = outcome([&] {
@@ -494,7 +494,7 @@ void testAnAir(const Air &air, Random &random, bool gpu) {
 // for what its code reads in both sections, fixed column 0, columns 0 … 2 of stage 1 and 0 of
 // stage 2, publics 0 and 1, air value 0, proof values 0 and 1, airgroup value 0 and challenge 0;
 // and the tables encodeOperands writes, read back through operandAddress.
-void testTheTablesOfTheSample() {
+[[maybe_unused]] void testTheTablesOfTheSample() {
     const Air air = sampleAir();
     const OperandTypes types = air.bin.types();
     const OperandLayout layout = PilFflonk::operandLayout(air.bin, 5, 4);
@@ -598,12 +598,13 @@ void testTheZerofiersOnTheDevice() {
     }
     assert(outcome([&] { ExpressionsDomainGpu::cosetPart(3, 4, 3, 0, {}, nullptr); }) ==
            "invalid_argument: ExpressionsDomainGpu::cosetPart: workspace is null");
-    assert(outcome([] { ExpressionsDomainGpu::trace(29); }) == outcome([] { ExpressionsDomain::trace(29); }));
+    assert(outcome([] { ExpressionsDomainGpu::trace(PilFflonk::Curve::TWO_ADICITY + 1); }) ==
+           outcome([] { ExpressionsDomain::trace(PilFflonk::Curve::TWO_ADICITY + 1); }));
 }
 
 // What the device refuses besides the CPU's: a stride of 0, and more shared memory than a block may
 // take.
-void testWhatTheDeviceRefuses() {
+[[maybe_unused]] void testWhatTheDeviceRefuses() {
     const Air air = sampleAir();
     const ParserArgs &code = air.bin.expressionsBinArgsExpressions;
     const DeviceBuffer args = upload(code.args.data(), code.args.size() * sizeof(uint32_t));
@@ -675,11 +676,11 @@ void timeQ(const std::string &dir) {
         for (uint64_t p = 0; p < nParts; ++p) {
             const ExpressionsDomainGpu domain = ExpressionsDomainGpu::cosetPart(nBits, air.nBitsExt, partBits, p,
                                                                                 air.info.boundaries, workspace.data());
-            gpu_plonk_cuda_device_sync();
+            pilfflonk_cuda_device_sync();
             const Clock::time_point start = Clock::now();
             gpu.calculateExpression(air.info.cExpId, domain, device, reinterpret_cast<FrElement *>(dest.data()) + p,
                                     nParts);
-            gpu_plonk_cuda_device_sync();
+            pilfflonk_cuda_device_sync();
             onGpu += Clock::now() - start;
 
             const Clock::time_point cpuStart = Clock::now();
@@ -707,16 +708,21 @@ void timeQ(const std::string &dir) {
 void runExpressionsGpuTests() {
 #ifdef __USE_CUDA__
     const bool gpu = gpuUnderTest("the interpreter on the device");
-    testTheTablesOfTheSample();
     if (gpu) {
         testTheZerofiersOnTheDevice();
-        testWhatTheDeviceRefuses();
     }
     Random random(60);
+    // setup-pilfflonk's fixtures are BN254's.
+#if defined(PILFFLONK_CURVE_BN254)
+    testTheTablesOfTheSample();
+    if (gpu) {
+        testWhatTheDeviceRefuses();
+    }
     testAnAir(sampleAir(), random, gpu);
     testAnAir(loadAir(fixture("fibonacci/Fibonacci.bin"), fixture("fibonacci/Fibonacci.pilfflonkinfo.json")), random,
               gpu);
     testAnAir(loadAir(fixture("sum_bus/SumBus.bin"), fixture("sum_bus/SumBus.pilfflonkinfo.json")), random, gpu);
+#endif
     for (const auto &[bin, info] : keysUnderTest()) {
         testAnAir(loadAir(bin, info), random, gpu);
     }

@@ -9,7 +9,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use num_bigint::BigUint;
 use pil2_pilout::pilout::{self as pb, constraint, expression, operand, SymbolType};
 use pilfflonk_setup::ExternalFixedColumn;
-use proofman_pilfflonk::{FqBytes, FrBytes, G1Affine, Layout, BN128_R};
+use proofman_pilfflonk::field::FQ_BYTES;
+use proofman_pilfflonk::{FqBytes, FrBytes, G1Affine, Layout, R_DECIMAL};
 
 pub const R_MINUS_ONE: &str = "21888242871839275222246405745257275088548364400416034343698204186575808495616";
 /// 2^200 + 7: a value of more than 64 bits.
@@ -20,7 +21,7 @@ pub fn big(decimal: &str) -> BigUint {
 }
 
 pub fn r() -> BigUint {
-    big(BN128_R)
+    big(R_DECIMAL)
 }
 
 /// A value as a pilout has it: big-endian, without leading zeros (none for 0).
@@ -244,46 +245,73 @@ impl Drop for TestDir {
     }
 }
 
+/// The bytes of an SRS of `n_g1` powers `[τ^i]₁` (pilfflonk/docs/formats.md#srs): the binfile's
+/// header and three section headers, the header section, the `[τ^i]₁` and `[1]₂`, `[τ]₂`.
+pub fn srs_len(n_g1: usize) -> usize {
+    use proofman_pilfflonk::field::{FR_BYTES, G1_BYTES, G2_BYTES};
+    12 + 3 * 12 + (4 + FQ_BYTES + 4 + FR_BYTES + 8 + 8) + n_g1 * G1_BYTES + 2 * G2_BYTES
+}
+
 /// An affine point from big-endian hex coordinates.
 fn point(x: &str, y: &str) -> G1Affine {
     let coordinate = |hex: &str| {
         let bytes = BigUint::parse_bytes(hex.as_bytes(), 16).unwrap().to_bytes_be();
-        let mut be = [0u8; 32];
-        be[32 - bytes.len()..].copy_from_slice(&bytes);
+        let mut be = [0u8; FQ_BYTES];
+        be[FQ_BYTES - bytes.len()..].copy_from_slice(&bytes);
         FqBytes::from_be_bytes(be).unwrap()
     };
     G1Affine { x: coordinate(x), y: coordinate(y) }
 }
 
-/// `m·G` for the generator `G = (1, 2)` of G1, for the `m` the tests need: BN128's well-known
-/// multiples, written out independently of the C++ core (as `provers/starks-lib-c/tests/
-/// pilfflonk_srs.rs` has them), points of the vkeys built in code; `0·G` is the point at infinity,
-/// `(0, 0)`.
+/// `m·G` for the generator `G` of G1, for the `m` the tests need: the curve's well-known multiples,
+/// written out independently of the C++ core (as `provers/starks-lib-c/tests/pilfflonk_srs.rs` has
+/// BN128's), points of the vkeys built in code; `0·G` is the point at infinity, `(0, 0)`.
 pub fn multiple_of_g(m: u64) -> G1Affine {
-    match m {
-        0 => G1Affine::INFINITY,
-        1 => point("1", "2"),
-        2 => point(
+    #[cfg(feature = "bn254")]
+    const MULTIPLES: [(&str, &str); 4] = [
+        ("1", "2"),
+        (
             "030644e72e131a029b85045b68181585d97816a916871ca8d3c208c16d87cfd3",
             "15ed738c0e0a7c92e7845f96b2ae9c0a68a6a449e3538fc7ff3ebf7a5a18a2c4",
         ),
-        3 => point(
+        (
             "0769bf9ac56bea3ff40232bcb1b6bd159315d84715b8e679f2d355961915abf0",
             "2ab799bee0489429554fdb7c8d086475319e63b40b9c5b57cdf1ff3dd9fe2261",
         ),
-        5 => point(
+        (
             "17c139df0efee0f766bc0204762b774362e4ded88953a39ce849a8a7fa163fa9",
             "01e0559bacb160664764a357af8a9fe70baa9258e0b959273ffc5718c6d4cc7c",
         ),
+    ];
+    #[cfg(not(feature = "bn254"))]
+    const MULTIPLES: [(&str, &str); 4] = [
+        (
+            "17f1d3a73197d7942695638c4fa9ac0fc3688c4f9774b905a14e3a3f171bac586c55e83ff97a1aeffb3af00adb22c6bb",
+            "08b3f481e3aaa0f1a09e30ed741d8ae4fcf5e095d5d00af600db18cb2c04b3edd03cc744a2888ae40caa232946c5e7e1",
+        ),
+        (
+            "0572cbea904d67468808c8eb50a9450c9721db309128012543902d0ac358a62ae28f75bb8f1c7c42c39a8c5529bf0f4e",
+            "166a9d8cabc673a322fda673779d8e3822ba3ecb8670e461f73bb9021d5fd76a4c56d9d4cd16bd1bba86881979749d28",
+        ),
+        (
+            "09ece308f9d1f0131765212deca99697b112d61f9be9a5f1f3780a51335b3ff981747a0b2ca2179b96d2c0c9024e5224",
+            "032b80d3a6f5b09f8a84623389c5f80ca69a0cddabc3097f9d9c27310fd43be6e745256c634af45ca3473b0590ae30d1",
+        ),
+        (
+            "10e7791fb972fe014159aa33a98622da3cdc98ff707965e536d8636b5fcc5ac7a91a8c46e59a00dca575af0f18fb13dc",
+            "16ba437edcc6551e30c10512367494bfb6b01cc6681e8a4c3cd2501832ab5c4abc40b4578b85cbaffbf0bcd70d67c6e2",
+        ),
+    ];
+    let index = match m {
+        0 => return G1Affine::INFINITY,
+        1 => 0,
+        2 => 1,
+        3 => 2,
+        5 => 3,
         _ => panic!("{m}·G is not written out here"),
-    }
+    };
+    point(MULTIPLES[index].0, MULTIPLES[index].1)
 }
 
-/// The generator of G2, canonical, `x.c0, x.c1, y.c0, y.c1` in decimal: the `[1]₂` of every
-/// BN128 library.
-pub const G2_GENERATOR: [&str; 4] = [
-    "10857046999023057135944570762232829481370756359578518086990519993285655852781",
-    "11559732032986387107991004021392285783925812861821192530917403151452391805634",
-    "8495653923123431417604973247489272438418190587263600148770280649306958101930",
-    "4082367875863433681332203403145435568316851327593401208105741076214120093531",
-];
+/// The generator of G2, canonical, `x.c0, x.c1, y.c0, y.c1` in decimal: the curve's `[1]₂`.
+pub use proofman_pilfflonk::curve::G2_GENERATOR;

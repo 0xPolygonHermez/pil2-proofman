@@ -35,15 +35,15 @@ function gcd(a, b) {
     return a;
 }
 
-// 5^((r-1)/n), a primitive n-th root of unity for n (a bigint) dividing r - 1: w_k for n = k, ω_N
-// for n = N and ω_{kN} for n = kN (pilfflonk/docs/protocol.md#roots). 5 is the smallest quadratic
-// non-residue, the generator ffiasm's FFT and ffjavascript raise, so ω_N generates the H they use.
+// g^((r-1)/n), a primitive n-th root of unity for n (a bigint) dividing r - 1: w_k for n = k, ω_N
+// for n = N and ω_{kN} for n = kN (pilfflonk/docs/protocol.md#roots). g is the curve's
+// rootGenerator (curves.js), a generator of Fr*, so ω_N generates the H the prover uses.
 export function rootOfUnity(curve, n) {
     const order = curve.r - 1n;
     if (order % n !== 0n) {
         throw new PilFflonkInputError(`there is no root of unity of order ${n}: it does not divide r - 1`);
     }
-    return curve.Fr.exp(curve.Fr.e(5), order / n);
+    return curve.Fr.exp(curve.Fr.e(curve.pilfflonk.rootGenerator), order / n);
 }
 
 // base^s, the inverse of base^|s| for s < 0.

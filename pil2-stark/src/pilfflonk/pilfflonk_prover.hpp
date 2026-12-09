@@ -6,7 +6,7 @@
 #include <memory>
 #include <vector>
 
-#include "alt_bn128.hpp"
+#include "pilfflonk_curve.hpp"
 #include "pilfflonk_commit.hpp"
 #include "pilfflonk_error.hpp"
 #include "pilfflonk_proving_key.hpp"

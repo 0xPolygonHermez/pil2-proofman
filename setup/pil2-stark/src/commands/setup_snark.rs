@@ -189,7 +189,7 @@ mod tests {
     use pilfflonk_setup::command::PROVING_KEY_DIR;
     use pilfflonk_setup::layout::max_degree;
     use pilfflonk_setup::solidity::VERIFIER_SOL_FILE;
-    use proofman_fields::Bn128 as Fr;
+    use proofman_pilfflonk::curve::Fr;
     use proofman_pilfflonk::global_info::{GLOBAL_CONSTRAINTS_FILE, GLOBAL_INFO_FILE};
     use proofman_pilfflonk::{AirFile, CalldataLayout, JsonFile, PilfflonkGlobalInfo, Vkey};
 

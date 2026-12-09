@@ -5,10 +5,10 @@
 
 // The kernels of the std's prover hints on the device (pilfflonk_hints.cu), the elementwise work and
 // the scan of a hint's column around the interpreter (pilfflonk_hints_gpu.hpp), with C linkage and
-// the conventions of pilfflonk_kernels.hpp: device pointers unless said otherwise, 32-byte BN128
+// the conventions of pilfflonk_kernels.hpp: device pointers unless said otherwise, FR_BYTES-byte
 // scalars in Montgomery form, the legacy default stream, nothing launched for an empty range, and a
-// CUDA failure aborts the process. The running product of a gprod_col is the PLONK GPU prover's
-// gpu_plonk_prefix_scan_multiply (rapidsnark/plonk_prover.cu), as it is.
+// CUDA failure aborts the process. The running product of a gprod_col is
+// pilfflonk_gpu_prefix_scan_multiply (pilfflonk_field_kernels.cu).
 
 extern "C" {
 
@@ -30,11 +30,11 @@ void pilfflonk_gpu_hint_quotient(void *dest, uint64_t n, const HintOperand *nume
                                  uint64_t *firstZero);
 
 // The running sum of a gsum_col, in place: data[i] = data[0] + … + data[i] for i < n, as
-// gpu_plonk_prefix_scan_multiply computes the running product, with `work` of the same size
+// pilfflonk_gpu_prefix_scan_multiply computes the running product, with `work` of the same size
 // (pilfflonk_gpu_prefix_scan_work_elements).
 void pilfflonk_gpu_prefix_scan_add(void *data, uint64_t n, void *work);
 
-// The elements of `work` that a scan of n elements takes, gpu_plonk_prefix_scan_multiply's and
+// The elements of `work` that a scan of n elements takes, pilfflonk_gpu_prefix_scan_multiply's and
 // pilfflonk_gpu_prefix_scan_add's: the totals of the blocks of 1024 elements of each level of the
 // recursion but the last, which fits in one block.
 uint64_t pilfflonk_gpu_prefix_scan_work_elements(uint64_t n);

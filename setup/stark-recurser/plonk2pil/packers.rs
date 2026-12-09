@@ -4,7 +4,7 @@
 use anyhow::{bail, Result};
 use proofman_common::hash_family::{is_known_family, lookup_gate, GateRole, BLAKE3_WRAP_FAMILY};
 use proofman_fields::Goldilocks;
-use proofman_fields::Bn128 as Fr;
+use proofman_pilfflonk::curve::Fr;
 
 use super::r1cs::types::{PlonkOptions, R1csFile, SetupResult};
 use super::setups;
@@ -31,12 +31,12 @@ pub fn pack_wrap(r1cs: &R1csFile<Fr>, opts: &PlonkOptions) -> Result<SetupResult
         family if is_known_family(family) => bail!(
             "plonk2pil: the {family} family is over Goldilocks, and the r1cs is over {}: the \
              {BLAKE3_WRAP_FAMILY} family sets it up",
-            "BN128"
+            proofman_pilfflonk::curve::NAME
         ),
         family => {
             bail!(
                 "plonk2pil: unknown hash family {family:?}; an r1cs over {} is the {BLAKE3_WRAP_FAMILY} family's",
-                "BN128"
+                proofman_pilfflonk::curve::NAME
             )
         }
     }

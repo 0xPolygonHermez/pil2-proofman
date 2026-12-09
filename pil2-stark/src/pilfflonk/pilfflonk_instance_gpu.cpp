@@ -88,9 +88,9 @@ InstanceGpu::InstanceGpu(const GpuAirKey &_air, const pilfflonk_exec_witness &ex
 
     pilfflonk_gpu_memset_zero(internal + parts->nAdds * fr, fr);
     if (parts->nAdds > 0) {
-        gpu_plonk_calculate_additions(internal, wires, parts->id1, parts->id2, parts->f1, parts->f2, parts->levels,
-                                      static_cast<uint8_t>(parts->nLevels - 1), static_cast<uint32_t>(parts->nAdds),
-                                      static_cast<uint32_t>(parts->nWires));
+        pilfflonk_gpu_calculate_additions(internal, wires, parts->id1, parts->id2, parts->f1, parts->f2, parts->levels,
+                                          static_cast<uint8_t>(parts->nLevels - 1), static_cast<uint32_t>(parts->nAdds),
+                                          static_cast<uint32_t>(parts->nWires));
     }
     // The gathered columns zero-padded by the gather itself; the others zeroed here.
     const std::vector<uint64_t> &positions = key.witnessColumns();
@@ -98,8 +98,8 @@ InstanceGpu::InstanceGpu(const GpuAirKey &_air, const pilfflonk_exec_witness &ex
         pilfflonk_gpu_memset_zero(columns + positions[c] * N, N * fr);
     }
     for (uint64_t c = 0; parts->mapRows > 0 && c < parts->mapCols; ++c) {
-        gpu_plonk_gather_witness(columns + positions[c] * N, parts->map + c * parts->mapRows * sizeof(uint32_t), wires,
-                                 internal, static_cast<uint32_t>(parts->nWires), parts->mapRows, N);
+        pilfflonk_gpu_gather_witness(columns + positions[c] * N, parts->map + c * parts->mapRows * sizeof(uint32_t),
+                                     wires, internal, static_cast<uint32_t>(parts->nWires), parts->mapRows, N);
     }
     pilfflonk_gpu_memset_zero(counts, (TABLE_ROWS + RANGE_ROWS) * sizeof(uint32_t));
     uint32_t *tableCounts = reinterpret_cast<uint32_t *>(counts);
@@ -144,7 +144,7 @@ std::vector<G1Point> InstanceGpu::commitStage(uint64_t stage, const FrElement *f
         for (uint64_t j = 0; j < entry.k; ++j) {
             FrElement *slot = slots + layout.slot[f] + j * length;
             const uint64_t stagePos = info.cmPolsMap[entry.pols[j].id].stagePos;
-            gpu_plonk_memcpy_d2d(slot, evaluations + stagePos * N, N * sizeof(FrElement));
+            pilfflonk_cuda_memcpy_d2d(slot, evaluations + stagePos * N, N * sizeof(FrElement));
             pilfflonk_gpu_memset_zero(slot + N, b * sizeof(FrElement));
             transformOnDevice(slot, info.nBits, true);
         }
@@ -230,7 +230,7 @@ uint64_t InstanceGpu::computeQ(uint64_t partBits, const QValues &valuesOn) {
     const bool timed = timersLogged();
     auto phaseDone = [timed] {
         if (timed) {
-            gpu_plonk_cuda_device_sync();
+            pilfflonk_cuda_device_sync();
         }
     };
     for (uint64_t p = 0; p < nParts; ++p) {
@@ -279,7 +279,7 @@ std::vector<G1Point> InstanceGpu::commitQ(const FrElement *factors) {
         pilfflonk_gpu_memset_zero(pieces, m * slot * sizeof(FrElement));
         for (uint64_t i = 0; i < m; ++i) {
             const QPieceRange range = qPieceRange(d, i);
-            gpu_plonk_memcpy_d2d(pieces + i * slot, q + range.start, range.length * sizeof(FrElement));
+            pilfflonk_cuda_memcpy_d2d(pieces + i * slot, q + range.start, range.length * sizeof(FrElement));
         }
         FrElement *deviceFactors = elements(arena, layout.qFactors);
         staging.toDevice(deviceFactors, factors, 2 * (m - 1) * sizeof(FrElement));

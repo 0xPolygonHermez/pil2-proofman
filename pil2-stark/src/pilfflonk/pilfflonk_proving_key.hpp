@@ -10,7 +10,7 @@
 
 #include "pilfflonk_wrap_exec.hpp"
 
-#include "alt_bn128.hpp"
+#include "pilfflonk_curve.hpp"
 #include "pilfflonk_commit.hpp"
 #include "pilfflonk_expressions.hpp"
 #include "pilfflonk_expressions_bin.hpp"

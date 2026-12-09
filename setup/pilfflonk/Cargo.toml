@@ -1,6 +1,6 @@
 [package]
 name = "pilfflonk-setup"
-description = "Setup for the pilfflonk backend (PIL2 over BN128 with fflonk): validation, grouping, bytecode and keys"
+description = "Setup for the pilfflonk backend (PIL2 over a pairing curve with fflonk): validation, grouping, bytecode and keys"
 version = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }
@@ -8,6 +8,10 @@ keywords = { workspace = true }
 homepage = { workspace = true }
 repository = { workspace = true }
 categories = { workspace = true }
+
+[features]
+# Over BN254 instead of BLS12-381, for tests only (proofman-pilfflonk's feature).
+bn254 = ["proofman-pilfflonk/bn254"]
 
 [dependencies]
 thiserror = { workspace = true }

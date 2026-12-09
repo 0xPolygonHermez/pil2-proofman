@@ -16,7 +16,7 @@ namespace PilFflonk {
 
 namespace {
 
-using Engine = AltBn128::Engine;
+using Engine = Curve::Engine;
 
 constexpr InvalidArgument invalid("ShplonkProver");
 
@@ -576,8 +576,8 @@ ShplonkProof ShplonkProver::open(const Srs &srs, Transcript &transcript, Shplonk
         throw std::runtime_error("ShplonkProver::open: [W]₁ is the point at infinity, which the transcript does "
                                  "not absorb (pilfflonk/docs/protocol.md#transcript)");
     case AbsorbError::ShortCoordinate:
-        throw std::runtime_error("ShplonkProver::open: [W]₁ has a coordinate below 2^192, which the transcript "
-                                 "does not absorb (pilfflonk/docs/protocol.md#transcript)");
+        throw std::runtime_error("ShplonkProver::open: [W]₁ has a coordinate whose top 64-bit word is 0, which "
+                                 "the transcript does not absorb (pilfflonk/docs/protocol.md#transcript)");
     default:
         throw std::logic_error("ShplonkProver::open: [W]₁ is not a valid point");
     }

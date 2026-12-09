@@ -51,7 +51,9 @@ fn a_goldilocks_pilout_is_refused() {
     assert!(matches!(err, SetupError::GoldilocksPilout), "{err}");
     let message = err.to_string();
     assert!(
-        message.contains("Goldilocks") && message.contains("PIL2C_EXEC") && message.contains("--field bn128"),
+        message.contains("Goldilocks")
+            && message.contains("PIL2C_EXEC")
+            && message.contains(&format!("--field {}", proofman_pilfflonk::curve::FIELD_NAME)),
         "{message}"
     );
 }
@@ -63,7 +65,7 @@ fn a_pilout_over_any_other_field_is_refused() {
         let mut pilout = pilout();
         pilout.base_field = be(&value);
         match refusal(&pilout) {
-            SetupError::NotBn128 { base_field } => assert_eq!(base_field, value.to_str_radix(10)),
+            SetupError::NotCurveField { base_field } => assert_eq!(base_field, value.to_str_radix(10)),
             other => panic!("{other}"),
         }
     }
@@ -135,8 +137,10 @@ fn values_and_global_constraints_are_refused() {
 }
 
 #[test]
-fn an_air_whose_rows_are_not_a_power_of_two_up_to_2_28_is_refused() {
-    for rows in [0, 12, 1 << 29] {
+fn an_air_whose_rows_are_not_a_power_of_two_up_to_2_two_adicity_is_refused() {
+    // 2^(TWO_ADICITY + 1), if a pilout's u32 can hold it (not over BLS12-381's 2^33).
+    let too_many = u32::try_from(1u64 << (proofman_pilfflonk::curve::TWO_ADICITY + 1)).ok();
+    for rows in [0, 12].into_iter().chain(too_many) {
         let mut pilout = pilout();
         the_air(&mut pilout).num_rows = Some(rows);
         let err = refusal(&pilout);
@@ -348,11 +352,12 @@ fn a_fixed_value_not_below_r_is_refused() {
 
 #[test]
 fn an_extended_domain_beyond_the_2_adicity_is_refused() {
-    for n_bits_ext in [1, 25, 28] {
+    let s = proofman_pilfflonk::curve::TWO_ADICITY;
+    for n_bits_ext in [1, s - 3, s] {
         check_extended_domain(n_bits_ext).unwrap();
     }
-    let err = check_extended_domain(29).unwrap_err();
-    assert!(matches!(err, SetupError::ExtendedDomain { n_bits_ext: 29 }), "{err}");
+    let err = check_extended_domain(s + 1).unwrap_err();
+    assert!(matches!(err, SetupError::ExtendedDomain { n_bits_ext } if n_bits_ext == s + 1), "{err}");
 }
 
 // The ptau with fewer powers than the layout's largest degree: `keys.rs`,

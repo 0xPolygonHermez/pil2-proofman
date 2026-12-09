@@ -131,14 +131,14 @@ impl fmt::Debug for Fr {
     }
 }
 
-/// `ω_N = 5^((r - 1)/N)` for `N = 2^n_bits`: the generator of the `H` of ffiasm's FFT and of
-/// ffjavascript's `Fr.w[n_bits]`, 5 being the smallest quadratic non-residue mod `r`. Row `j` of a
-/// trace is the point `ω_N^j`.
+/// `ω_N = g^((r - 1)/N)` for `N = 2^n_bits` and `g` the curve's `ROOT_GENERATOR`: the generator of
+/// the prover's `H` (on BN128 ffjavascript's `Fr.w[n_bits]`). Row `j` of a trace is the point `ω_N^j`.
 pub fn omega(n_bits: u32) -> PilfflonkResult<Fr> {
     if u64::from(n_bits) > MAX_NBITS {
         return invalid!("there is no root of unity of order 2^{n_bits}: r - 1 = 2^{MAX_NBITS} · odd");
     }
-    Ok(Fr::from_u64(5).pow(&((r() - 1u32) >> n_bits)))
+    let g = BigUint::parse_bytes(crate::curve::ROOT_GENERATOR.as_bytes(), 10).expect("a decimal generator");
+    Ok(Fr::reduce(&g).pow(&((r() - 1u32) >> n_bits)))
 }
 
 /// The inverses of `values`, with one inversion (Montgomery's trick). Refuses a 0.
@@ -162,20 +162,18 @@ pub fn batch_inverse(values: &[Fr]) -> PilfflonkResult<Vec<Fr>> {
 mod tests {
     use super::*;
 
-    /// ffjavascript 0.3.1's `Fr.w[8]` and `Fr.w[28]` for BN128 (`buildBn128`), printed with
-    /// `Fr.toString`.
-    const W8: &str = "3478517300119284901893091970156912948790432420133812234316178878452092729974";
-    const W28: &str = "19103219067921713944291392827692070036145651957329286315305642004821462161904";
-
     fn dec(s: &str) -> Fr {
         Fr::reduce(&BigUint::parse_bytes(s.as_bytes(), 10).unwrap())
     }
 
     #[test]
-    fn omega_is_ffjavascripts_root_of_unity() {
-        assert_eq!(omega(8).unwrap(), dec(W8));
-        assert_eq!(omega(28).unwrap(), dec(W28));
-        assert!(omega(29).is_err());
+    fn omega_is_the_fields_root_of_unity() {
+        // proofman-fields' `W[i]` (on BN128 ffjavascript's `Fr.w[i]`, fields/src/bn128.rs).
+        let s = crate::curve::TWO_ADICITY as u32;
+        for n_bits in [8, s] {
+            assert_eq!(omega(n_bits).unwrap(), dec(&crate::curve::Fr::W[n_bits as usize].to_string()));
+        }
+        assert!(omega(s + 1).is_err());
         for n_bits in [1, 4, 8] {
             let w = omega(n_bits).unwrap();
             let n = 1u64 << n_bits;

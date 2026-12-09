@@ -15,8 +15,12 @@ use proofman_pilfflonk::{
     WitnessSource, FORMAT_VERSION,
 };
 
-const R: &str = "21888242871839275222246405745257275088548364400416034343698204186575808495617";
-const R_MINUS_1: &str = "21888242871839275222246405745257275088548364400416034343698204186575808495616";
+const R: &str = proofman_pilfflonk::R_DECIMAL;
+
+/// `r − 1`, in decimal.
+fn r_minus_1_decimal() -> String {
+    (num_bigint::BigUint::parse_bytes(R.as_bytes(), 10).unwrap() - 1u32).to_str_radix(10)
+}
 
 fn fixture(path: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(path)
@@ -68,7 +72,7 @@ fn fr(v: u64) -> FrBytes {
 }
 
 fn r_minus_1() -> FrBytes {
-    FrBytes::from_decimal(R_MINUS_1).unwrap()
+    FrBytes::from_decimal(&r_minus_1_decimal()).unwrap()
 }
 
 const SAMPLE: AirInstanceRef = AirInstanceRef { airgroup_id: 0, air_id: 0 };
@@ -156,12 +160,13 @@ fn the_shape_of_a_proving_key_matches_the_global_info() {
 }
 
 #[test]
-fn a_shape_has_each_air_once_and_at_most_2_28_rows() {
+fn a_shape_has_each_air_once_and_at_most_2_two_adicity_rows() {
     let air = AirShape { airgroup_id: 0, air_id: 0, n_bits: 4, n_cols: 1, n_air_values: 0 };
     assert!(WitnessShape::new(vec![air, air], 0, 0).unwrap_err().to_string().contains("twice"));
-    let big = AirShape { n_bits: 29, ..air };
-    assert!(WitnessShape::new(vec![big], 0, 0).unwrap_err().to_string().contains("above 2^28"));
-    assert!(WitnessShape::new(vec![AirShape { n_bits: 28, ..air }], 0, 0).is_ok());
+    let s = proofman_pilfflonk::curve::TWO_ADICITY;
+    let big = AirShape { n_bits: s + 1, ..air };
+    assert!(WitnessShape::new(vec![big], 0, 0).unwrap_err().to_string().contains(&format!("above 2^{s}")));
+    assert!(WitnessShape::new(vec![AirShape { n_bits: s, ..air }], 0, 0).is_ok());
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -185,7 +190,10 @@ fn a_witness_round_trips_through_its_directory() {
         fs::read_to_string(dir.join(INSTANCES_FILE)).unwrap(),
         "[\n {\n  \"airgroupId\": 0,\n  \"airId\": 0,\n  \"airValues\": [\n   \"42\"\n  ]\n }\n]"
     );
-    assert_eq!(fs::read_to_string(dir.join("publics.json")).unwrap(), format!("[\n \"1\",\n \"{R_MINUS_1}\"\n]"));
+    assert_eq!(
+        fs::read_to_string(dir.join("publics.json")).unwrap(),
+        format!("[\n \"1\",\n \"{}\"\n]", r_minus_1_decimal())
+    );
     assert_eq!(fs::read_to_string(dir.join(PROOF_VALUES_FILE)).unwrap(), "[\n \"7\"\n]");
 
     let source = FileWitnessSource::open(&dir, &shape).unwrap();

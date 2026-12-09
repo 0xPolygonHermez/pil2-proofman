@@ -3,7 +3,9 @@
 extern crate alloc;
 
 mod goldilocks;
+mod mont4;
 mod bn128;
+mod bls12_381;
 mod integers;
 mod goldilocks_quintic_extension;
 mod field;
@@ -26,6 +28,7 @@ mod utils;
 
 pub use goldilocks::*;
 pub use bn128::*;
+pub use bls12_381::*;
 pub use integers::*;
 pub use goldilocks_quintic_extension::*;
 pub use field::*;

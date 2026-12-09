@@ -125,7 +125,10 @@ fn the_reader_refuses_a_file_of_another_size_or_a_value_not_below_r() {
     );
 
     assert!(matches!(FixedColumns::read_const(&dir.file("missing"), N_BITS, 4), Err(SetupError::Io { .. })));
-    assert!(matches!(FixedColumns::read_const(&path, 29, 4), Err(SetupError::NBits { n_bits: 29 })));
+    let too_many = proofman_pilfflonk::curve::TWO_ADICITY + 1;
+    assert!(
+        matches!(FixedColumns::read_const(&path, too_many, 4), Err(SetupError::NBits { n_bits }) if n_bits == too_many)
+    );
 }
 
 #[test]
@@ -134,7 +137,8 @@ fn columns_must_have_a_value_per_row() {
     FixedColumns::new(N_BITS, vec![column.clone(), column.clone()]).unwrap();
     let err = FixedColumns::new(N_BITS, vec![column, vec![FrBytes::ZERO; N - 1]]).unwrap_err();
     assert!(matches!(err, SetupError::FixedValues { column: 1, n_values: 7, n_rows: 8 }), "{err}");
-    assert!(matches!(FixedColumns::new(29, vec![]), Err(SetupError::NBits { n_bits: 29 })));
+    let too_many = proofman_pilfflonk::curve::TWO_ADICITY + 1;
+    assert!(matches!(FixedColumns::new(too_many, vec![]), Err(SetupError::NBits { n_bits }) if n_bits == too_many));
 }
 
 fn with_external(pilout: &pb::PilOut, external: Vec<ExternalFixedColumn>) -> Result<FixedColumns, SetupError> {

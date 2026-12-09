@@ -33,7 +33,7 @@ use proofman_common::exec_format::blake3_wrap_cols::{A, D_INV};
 use proofman_common::exec_format::BLAKE3_WRAP_BLOCK_ROWS;
 use proofman_common::hash_family::BLAKE3_WRAP_FAMILY;
 use proofman_fields::{Field, QuotientMap};
-use proofman_fields::Bn128 as Fr;
+use proofman_pilfflonk::curve::Fr;
 use proofman_pilfflonk::{
     check, gpu_available, prove, prove_exec, stage_columns, stage_columns_exec, CheckOptions, Device, FrBytes,
     ProveOptions, ProvingKey, Witness, WitnessSource,

@@ -8,7 +8,7 @@
 #include <cstdio>
 #include <vector>
 
-#include "alt_bn128.hpp"
+#include "pilfflonk_curve.hpp"
 #include "keccak_256_transcript.hpp"
 #include "keccak_wrapper.hpp"
 #include "pilfflonk_api.hpp"
@@ -202,13 +202,13 @@ std::vector<Bytes32> someScalars(size_t n) {
 
 // k·G for each k, through ffiasm: only to have many inputs, which the C API then checks.
 std::vector<Point> somePoints(const std::vector<Bytes32> &multipliers) {
-    AltBn128::Engine &E = AltBn128::Engine::engine;
+    PilFflonk::Curve::Engine &E = PilFflonk::Curve::Engine::engine;
     std::vector<Point> points(multipliers.size());
     for (size_t i = 0; i < multipliers.size(); ++i) {
-        AltBn128::Engine::G1Point product;
+        PilFflonk::Curve::Engine::G1Point product;
         Bytes32 k = multipliers[i];
         E.g1.mulByScalar(product, E.g1.oneAffine(), k.bytes, sizeof(k.bytes));
-        AltBn128::Engine::G1PointAffine affine;
+        PilFflonk::Curve::Engine::G1PointAffine affine;
         E.g1.copy(affine, product);
         E.f1.toRprLE(affine.x, points[i].x.bytes, sizeof(points[i].x.bytes));
         E.f1.toRprLE(affine.y, points[i].y.bytes, sizeof(points[i].y.bytes));
@@ -386,7 +386,7 @@ void testRefusedPoints() {
     expectRefused(t, {infinity}, PILFFLONK_ERR_INVALID_POINT, "element 0 is (0, 0), the point at infinity");
 
     for (const Point &point : {G, MINUS_G, SHORT_Y}) {
-        expectRefused(t, {point}, PILFFLONK_ERR_INVALID_POINT, "element 0 has a coordinate below 2^192");
+        expectRefused(t, {point}, PILFFLONK_ERR_INVALID_POINT, "element 0 has a coordinate whose top 64-bit word is 0");
     }
 
     // All or nothing, as for scalars.
@@ -395,22 +395,22 @@ void testRefusedPoints() {
     t.squeeze();
 }
 
-Bytes32 toBytes(AltBn128::Engine::FrElement element) {
+Bytes32 toBytes(PilFflonk::Curve::Engine::FrElement element) {
     Bytes32 bytes;
-    AltBn128::Engine::engine.fr.toRprLE(element, bytes.bytes, sizeof(bytes.bytes));
+    PilFflonk::Curve::Engine::engine.fr.toRprLE(element, bytes.bytes, sizeof(bytes.bytes));
     return bytes;
 }
 
 // Why the C API refuses the two kinds of points above: what Keccak256Transcript itself hashes for
 // them. If this test starts failing, the class or ffiasm changed and the refusal may be revisited.
 void testKeccak256TranscriptQuirks() {
-    AltBn128::Engine &E = AltBn128::Engine::engine;
+    PilFflonk::Curve::Engine &E = PilFflonk::Curve::Engine::engine;
 
     // G = (1, 2): RawFq::toRprBE writes each coordinate as its one significant 64-bit word,
     // left-aligned, so the buffer holds 1·2^192 and 2·2^192 instead of 1 and 2.
     {
-        Keccak256Transcript<AltBn128::Engine> transcript(E);
-        AltBn128::Engine::G1Point g;
+        Keccak256Transcript<PilFflonk::Curve::Engine> transcript(E);
+        PilFflonk::Curve::Engine::G1Point g;
         E.g1.copy(g, E.g1.oneAffine());
         transcript.addPolCommitment(g);
         const Bytes32 challenge = toBytes(transcript.getChallenge());
@@ -428,8 +428,8 @@ void testKeccak256TranscriptQuirks() {
     // The point at infinity clears the first 64 bytes of the buffer and appends nothing: a scalar
     // followed by it hashes as one zero scalar.
     {
-        Keccak256Transcript<AltBn128::Engine> transcript(E);
-        AltBn128::Engine::FrElement five;
+        Keccak256Transcript<PilFflonk::Curve::Engine> transcript(E);
+        PilFflonk::Curve::Engine::FrElement five;
         E.fr.fromUI(five, 5);
         transcript.addScalar(five);
         transcript.addPolCommitment(E.g1.zero());
@@ -444,6 +444,10 @@ void testKeccak256TranscriptQuirks() {
 } // namespace
 
 void runTranscriptTests() {
+#if !defined(PILFFLONK_CURVE_BN254)
+    std::printf("pilfflonk_test: runTranscriptTests skipped: BN254 vectors\n");
+    return;
+#endif
     testKeccakIsKeccak256();
     testMixedSequences();
     testPinnedChallenges();

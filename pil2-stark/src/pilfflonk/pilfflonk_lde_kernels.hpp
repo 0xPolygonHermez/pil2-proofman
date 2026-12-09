@@ -5,12 +5,12 @@
 
 // The kernels of the LDE on the device (pilfflonk_lde.cu), the elementwise work of Lde's coset
 // transforms around sppark's NTTs (pilfflonk_lde_gpu.hpp), with C linkage and the conventions of
-// pilfflonk_kernels.hpp: device pointers unless said otherwise, 32-byte BN128 scalars in Montgomery
+// pilfflonk_kernels.hpp: device pointers unless said otherwise, FR_BYTES-byte scalars in Montgomery
 // form, the legacy default stream, nothing launched for an empty range, and a CUDA failure aborts
 // the process.
 //
-// The powers of a base b come in two tables, as gpu_plonk_precompute_omega_tables_async computes
-// them with base b and block size 256 (rapidsnark/plonk_prover.cu): blocks[k] = b^(256·k) and
+// The powers of a base b come in two tables, as pilfflonk_gpu_power_tables_async computes
+// them with base b and block size 256 (pilfflonk_field_kernels.cu): blocks[k] = b^(256·k) and
 // powers[t] = b^t for t < 256, so that b^i = blocks[i >> 8]·powers[i & 255].
 extern "C" {
 

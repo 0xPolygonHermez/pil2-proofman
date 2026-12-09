@@ -32,13 +32,12 @@ static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "the SRS and its files 
 
 namespace {
 
-using Engine = AltBn128::Engine;
+using Engine = Curve::Engine;
 using BinFileUtils::BinFile;
 
-// Bytes of an element of Fq or Fr.
-constexpr uint32_t N8 = 32;
-static_assert(N8 == RawFq::N64 * sizeof(uint64_t) && N8 == RawFr::N64 * sizeof(uint64_t),
-              "both BN128 fields have 32-byte elements");
+// Bytes of an element of Fq and of Fr.
+constexpr uint32_t N8Q = Curve::FQ_BYTES;
+constexpr uint32_t N8R = Curve::FR_BYTES;
 
 // A snarkjs ptau (powersoftau_new.js): the header, [τ^i]₁ and [τ^i]₂.
 constexpr const char *PTAU_TYPE = "ptau";
@@ -47,7 +46,7 @@ constexpr uint32_t PTAU_HEADER_SECTION = 1;
 constexpr uint32_t PTAU_G1_SECTION = 2;
 constexpr uint32_t PTAU_G2_SECTION = 3;
 // n8q, q, power, ceremonyPower.
-constexpr uint64_t PTAU_HEADER_BYTES = 4 + N8 + 4 + 4;
+constexpr uint64_t PTAU_HEADER_BYTES = 4 + N8Q + 4 + 4;
 
 // pilfflonk.srs.bin: the format in pilfflonk_srs.hpp.
 constexpr const char *SRS_TYPE = "pfsr";
@@ -57,7 +56,7 @@ constexpr uint32_t SRS_HEADER_SECTION = 1;
 constexpr uint32_t SRS_G1_SECTION = 2;
 constexpr uint32_t SRS_G2_SECTION = 3;
 // n8q, q, n8r, r, nG1, nG2.
-constexpr uint64_t SRS_HEADER_BYTES = 4 + N8 + 4 + N8 + 8 + 8;
+constexpr uint64_t SRS_HEADER_BYTES = 4 + N8Q + 4 + N8R + 8 + 8;
 // A binfile starts with its type, version and number of sections; each section with its id and size.
 constexpr uint64_t BINFILE_HEADER_BYTES = 4 + 4 + 4;
 constexpr uint64_t BINFILE_SECTION_HEADER_BYTES = 4 + 8;
@@ -139,17 +138,17 @@ uint64_t readLittleEndian(const uint8_t *bytes, size_t n) {
     return value;
 }
 
-// ffiasm's raw modulus (64-bit limbs, least significant first) as N8 little-endian bytes.
-void modulusBytes(const uint64_t *modulus, uint8_t out[N8]) {
-    for (size_t i = 0; i < N8; ++i) {
+// ffiasm's raw modulus (64-bit limbs, least significant first) as n8 little-endian bytes.
+void modulusBytes(const uint64_t *modulus, uint8_t *out, uint32_t n8) {
+    for (size_t i = 0; i < n8; ++i) {
         out[i] = static_cast<uint8_t>(modulus[i / 8] >> (8 * (i % 8)));
     }
 }
 
-bool isModulus(const uint8_t bytes[N8], const uint64_t *modulus) {
-    uint8_t expected[N8];
-    modulusBytes(modulus, expected);
-    return std::memcmp(bytes, expected, N8) == 0;
+bool isModulus(const uint8_t *bytes, const uint64_t *modulus, uint32_t n8) {
+    uint8_t expected[std::max(N8Q, N8R)];
+    modulusBytes(modulus, expected, n8);
+    return std::memcmp(bytes, expected, n8) == 0;
 }
 
 std::string pointsMessage(uint64_t bytes, uint64_t pointBytes, const char *group) {
@@ -160,16 +159,16 @@ std::string pointsMessage(uint64_t bytes, uint64_t pointBytes, const char *group
 // Whether the limbs of `e` are below q: the Montgomery form of an element of Fq as ffiasm keeps
 // it, and the only one its arithmetic is defined on.
 bool isReduced(const Engine::F1Element &e) {
-    for (int limb = RawFq::N64 - 1; limb >= 0; --limb) {
-        if (e.v[limb] != Fq_rawq[limb]) {
-            return e.v[limb] < Fq_rawq[limb];
+    for (int limb = Curve::RawFq::N64 - 1; limb >= 0; --limb) {
+        if (e.v[limb] != Curve::fqRawModulus()[limb]) {
+            return e.v[limb] < Curve::fqRawModulus()[limb];
         }
     }
     return false;
 }
 
-// Whether `p` is a point of G1: reduced coordinates with y^2 = x^3 + 3. BN128's G1 has cofactor 1.
-// (0, 0), ffiasm's affine point at infinity, is not: no power of τ != 0 is that point.
+// Whether `p` is a point of G1: reduced coordinates on the curve, in its order-r subgroup
+// (inG1Subgroup). (0, 0), ffiasm's affine point at infinity, is not: no power of τ != 0 is that point.
 bool isValidG1(const G1PointAffine &p) {
     if (!isReduced(p.x) || !isReduced(p.y)) {
         return false;
@@ -180,10 +179,15 @@ bool isValidG1(const G1PointAffine &p) {
     E.f1.square(x3, p.x);
     E.f1.mul(x3, x3, p.x);
     E.f1.add(rhs, x3, E.g1.b());
-    return E.f1.eq(y2, rhs);
+    if (!E.f1.eq(y2, rhs)) {
+        return false;
+    }
+    G1Point projective;
+    E.g1.copy(projective, const_cast<G1PointAffine &>(p));
+    return inG1Subgroup(projective);
 }
 
-// Whether `p` is on the twist y^2 = x^3 + 3/(9+u) with reduced coordinates. That is not enough to
+// Whether `p` is on the twist (Curve::G2_EQUATION) with reduced coordinates. That is not enough to
 // be a point of G2, the order-r subgroup of the twist (whose cofactor is not 1): inG2 checks that.
 bool isValidG2(const G2PointAffine &p) {
     if (!isReduced(p.x.a) || !isReduced(p.x.b) || !isReduced(p.y.a) || !isReduced(p.y.b)) {
@@ -205,12 +209,12 @@ bool isValidG2(const G2PointAffine &p) {
 // check against [τ]₁ tells a wrong τ from the right one, but this is a malformed file.
 bool inG2(const G2PointAffine &p) {
     Engine &E = Engine::engine;
-    uint8_t r[N8];
-    modulusBytes(Fr_rawq, r);
+    uint8_t r[N8R];
+    modulusBytes(Curve::frRawModulus(), r, N8R);
     // Curve::mulByScalar takes its base by non-const reference.
     G2PointAffine base = p;
     Engine::G2Point product;
-    E.g2.mulByScalar(product, base, r, N8);
+    E.g2.mulByScalar(product, base, r, N8R);
     return E.g2.isZero(product);
 }
 
@@ -236,22 +240,22 @@ PtauHeader readHeaderOf(BinFile &file, const std::string &path) {
     uint8_t header[PTAU_HEADER_BYTES];
     readSection(file, path, PTAU_HEADER_SECTION, header, 4);
     const uint64_t n8q = readLittleEndian(header, 4);
-    if (n8q != N8) {
-        throw FormatError(path + ": n8q = " + std::to_string(n8q) + ", not the " + std::to_string(N8) +
-                          " bytes of BN128's base field: not a BN128 ptau");
+    if (n8q != N8Q) {
+        throw FormatError(path + ": n8q = " + std::to_string(n8q) + ", not the " + std::to_string(N8Q) + " bytes of " +
+                          Curve::NAME + "'s base field: not a " + Curve::NAME + " ptau");
     }
     if (headerBytes != PTAU_HEADER_BYTES) {
         throw FormatError(path + ": the header (section 1) has " + std::to_string(headerBytes) + " bytes, not " +
                           std::to_string(PTAU_HEADER_BYTES));
     }
     readSection(file, path, PTAU_HEADER_SECTION, header, sizeof(header));
-    if (!isModulus(header + 4, Fq_rawq)) {
-        throw FormatError(path + ": q is not BN128's base field modulus: not a BN128 ptau");
+    if (!isModulus(header + 4, Curve::fqRawModulus(), N8Q)) {
+        throw FormatError(path + ": q is not " + Curve::NAME + "'s base field modulus: not a " + Curve::NAME + " ptau");
     }
 
     PtauHeader result;
-    result.power = static_cast<uint32_t>(readLittleEndian(header + 4 + N8, 4));
-    result.ceremonyPower = static_cast<uint32_t>(readLittleEndian(header + 8 + N8, 4));
+    result.power = static_cast<uint32_t>(readLittleEndian(header + 4 + N8Q, 4));
+    result.ceremonyPower = static_cast<uint32_t>(readLittleEndian(header + 8 + N8Q, 4));
 
     const uint64_t g1Bytes = sectionSize(file, path, PTAU_G1_SECTION, "[τ^i]₁");
     if (g1Bytes % SRS_G1_BYTES != 0) {
@@ -276,14 +280,14 @@ uint64_t checkedSrsHeader(BinFile &file, const std::string &path) {
     uint8_t header[SRS_HEADER_BYTES];
     readSection(file, path, SRS_HEADER_SECTION, header, sizeof(header));
     const uint8_t *field = header;
-    if (readLittleEndian(field, 4) != N8 || !isModulus(field + 4, Fq_rawq)) {
-        throw FormatError(path + ": n8q and q are not those of BN128's base field");
+    if (readLittleEndian(field, 4) != N8Q || !isModulus(field + 4, Curve::fqRawModulus(), N8Q)) {
+        throw FormatError(path + ": n8q and q are not those of " + Curve::NAME + "'s base field");
     }
-    field += 4 + N8;
-    if (readLittleEndian(field, 4) != N8 || !isModulus(field + 4, Fr_rawq)) {
-        throw FormatError(path + ": n8r and r are not those of BN128's scalar field");
+    field += 4 + N8Q;
+    if (readLittleEndian(field, 4) != N8R || !isModulus(field + 4, Curve::frRawModulus(), N8R)) {
+        throw FormatError(path + ": n8r and r are not those of " + Curve::NAME + "'s scalar field");
     }
-    field += 4 + N8;
+    field += 4 + N8R;
     const uint64_t nG1 = readLittleEndian(field, 8);
     const uint64_t nG2 = readLittleEndian(field + 8, 8);
     if (nG1 == 0 || nG1 > MAX_SRS_G1) {
@@ -435,19 +439,19 @@ void Srs::save(const std::string &path) const {
     }
     ::close(fd);
 
-    uint8_t q[N8], r[N8];
-    modulusBytes(Fq_rawq, q);
-    modulusBytes(Fr_rawq, r);
+    uint8_t q[N8Q], r[N8R];
+    modulusBytes(Curve::fqRawModulus(), q, N8Q);
+    modulusBytes(Curve::frRawModulus(), r, N8R);
     // BinFileWriter::write takes a non-const buffer.
     G2PointAffine g2[N_G2];
     std::copy(g2Powers, g2Powers + N_G2, g2);
     try {
         BinFileUtils::BinFileWriter writer(temporary, SRS_TYPE, SRS_VERSION, SRS_N_SECTIONS);
         writer.startWriteSection(SRS_HEADER_SECTION);
-        writer.writeU32LE(N8);
-        writer.write(q, N8);
-        writer.writeU32LE(N8);
-        writer.write(r, N8);
+        writer.writeU32LE(N8Q);
+        writer.write(q, N8Q);
+        writer.writeU32LE(N8R);
+        writer.write(r, N8R);
         writer.writeU64LE(nPowers);
         writer.writeU64LE(N_G2);
         writer.endWriteSection();

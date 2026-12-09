@@ -39,7 +39,7 @@ use num_bigint::BigUint;
 use pilfflonk_setup::grouping::{fuse, group, GroupingError, GroupingParams, MAX_SEARCH_STEPS, MIN_POLS};
 use pilfflonk_setup::layout::CommittedPol;
 use proofman_pilfflonk::layout::is_valid_k;
-use proofman_pilfflonk::{Layout, BN128_R};
+use proofman_pilfflonk::{Layout, R_DECIMAL};
 use serde_json::Value;
 
 // --- Helpers ----------------------------------------------------------------------------------
@@ -78,6 +78,7 @@ fn names_of(pols: &[CommittedPol]) -> Vec<(&str, Vec<i64>, u64)> {
 struct Golden {
     pols: Vec<CommittedPol>,
     params: GroupingParams,
+    #[cfg_attr(not(feature = "bn254"), allow(dead_code))]
     expected: Value,
 }
 
@@ -102,22 +103,24 @@ fn golden() -> Golden {
 }
 
 fn modulus() -> BigUint {
-    BigUint::parse_bytes(BN128_R.as_bytes(), 10).unwrap()
+    BigUint::parse_bytes(R_DECIMAL.as_bytes(), 10).unwrap()
 }
 
-/// `5^((r−1)/d)`: a primitive `d`-th root of unity, for `d | r − 1`
-/// (pilfflonk/docs/protocol.md#roots).
+/// `g^((r−1)/d)` for the curve's generator `g` of `Fr*`: a primitive `d`-th root of unity, for
+/// `d | r − 1` (pilfflonk/docs/protocol.md#roots).
 fn root_of_unity(d: &BigUint) -> BigUint {
     let r = modulus();
     let r_minus_1 = &r - 1u32;
     assert_eq!(&r_minus_1 % d, BigUint::ZERO);
-    BigUint::from(5u32).modpow(&(r_minus_1 / d), &r)
+    let g = BigUint::parse_bytes(proofman_pilfflonk::curve::ROOT_GENERATOR.as_bytes(), 10).unwrap();
+    g.modpow(&(r_minus_1 / d), &r)
 }
 
 /// The roots the old system's shkey holds for a layout (`shplonk.js:42-53`), derived from it:
 /// `w{k}` = `w_k = 5^((r−1)/k)` for each `k` of the layout, `w{k}_{s}d{k}` =
 /// `ω_{kN}^s` for each offset `s > 0` of an `f_i` of that `k`, and `w1_1d1` = `ω_N`, which
 /// shplonkjs adds whatever the layout (`shplonk.js:53`).
+#[cfg(feature = "bn254")]
 fn shkey_roots(layout: &Layout, n_bits: u64) -> BTreeMap<String, BigUint> {
     let r = modulus();
     let n = BigUint::from(1u64 << n_bits);
@@ -134,6 +137,8 @@ fn shkey_roots(layout: &Layout, n_bits: u64) -> BTreeMap<String, BigUint> {
     roots
 }
 
+// The old system's roots are BN128's.
+#[cfg(feature = "bn254")]
 #[test]
 fn example_all_is_grouped_as_the_old_system_did() {
     let Golden { pols, params, expected } = golden();
@@ -408,6 +413,8 @@ fn the_costs_are_compared_from_the_greatest() {
     assert_eq!(degrees, [(1, 4, 43), (2, 2, 51), (2, 2, 51), (3, 1, 5)]);
 }
 
+// Written for BN128's r − 1 = 2^28 · 3^2 · 13 · ….
+#[cfg(feature = "bn254")]
 #[test]
 fn a_chunk_has_k_with_k_times_n_dividing_r_minus_1() {
     let four = |n_bits: u64, extra_muls: u64| {
@@ -448,7 +455,8 @@ fn what_cannot_be_grouped_is_refused() {
     };
     let ok = params(3, 0, 2);
 
-    assert_eq!(refuse(vec![a(), q()], params(29, 0, 2)), GroupingError::NBits { n_bits: 29 });
+    let too_many = proofman_pilfflonk::curve::TWO_ADICITY + 1;
+    assert_eq!(refuse(vec![a(), q()], params(too_many, 0, 2)), GroupingError::NBits { n_bits: too_many });
     assert_eq!(refuse(vec![a(), q()], params(3, 0, 0)), GroupingError::QStage);
     assert!(matches!(refuse(vec![a(), column("b", 3, 1, &[0], 3), q()], ok), GroupingError::Stage { stage: 3, .. }));
     assert!(matches!(refuse(vec![pol("a", 1, 0, &[], 3), q()], ok), GroupingError::NotOpened { .. }));

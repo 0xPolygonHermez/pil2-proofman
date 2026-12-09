@@ -1,8 +1,8 @@
 //! Exact Goldilocks (p = 2^64 - 2^32 + 1) and cubic-extension arithmetic
 //! (Fp[x]/(x^3 - x - 1)), bit-identical to the device helpers in
 //! `gen_common.cuh`. Used for constant folding and for the host-side
-//! equivalence check of the optimized IR. [`Field`] selects it or BN128's
-//! scalar field (the pilfflonk target, `bn128.rs`).
+//! equivalence check of the optimized IR. [`Field`] selects it or the scalar
+//! field of a pairing curve (the pilfflonk target, `pilfflonk.rs`).
 
 use num_bigint::BigUint;
 use std::collections::HashMap;
@@ -10,13 +10,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 pub const P: u64 = 0xFFFF_FFFF_0000_0001;
 
-/// The field an IR computes in. For Goldilocks `Operand::Num(v)` is the value; for BN128 it is a
-/// handle into the IR's [`Bn128Numbers`], whose 0 and 1 are the values 0 and 1.
+/// The field an IR computes in. For Goldilocks `Operand::Num(v)` is the value; for a curve's scalar
+/// field it is a handle into the IR's [`FrNumbers`], whose 0 and 1 are the values 0 and 1.
 #[derive(Clone, Debug, Default)]
 pub enum Field {
     #[default]
     Goldilocks,
-    Bn128(Arc<Bn128Numbers>),
+    Fr(Arc<FrNumbers>),
 }
 
 impl Field {
@@ -24,7 +24,7 @@ impl Field {
     pub fn ext_dim(&self) -> u64 {
         match self {
             Field::Goldilocks => 3,
-            Field::Bn128(_) => 1,
+            Field::Fr(_) => 1,
         }
     }
 
@@ -36,49 +36,77 @@ impl Field {
                 "sub" => sub(x, y),
                 _ => mul(x, y),
             },
-            Field::Bn128(t) => {
+            Field::Fr(t) => {
                 let (a, b) = (t.value(x), t.value(y));
-                t.intern(bn128_apply(op, &a, &b))
+                t.intern(t.curve.apply(op, &a, &b))
             }
         }
     }
 }
 
-/// BN128's scalar modulus r.
-pub fn bn128_r() -> &'static BigUint {
-    static R: OnceLock<BigUint> = OnceLock::new();
-    R.get_or_init(|| {
-        BigUint::parse_bytes(b"21888242871839275222246405745257275088548364400416034343698204186575808495617", 10)
-            .unwrap()
-    })
+/// A pairing curve pilfflonk can be built for, known by its scalar modulus r: the prime of a
+/// pilfflonk `.bin`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Curve {
+    Bn254,
+    Bls12_381,
 }
 
-/// `a op b` mod r, for a, b < r.
-pub fn bn128_apply(op: &str, a: &BigUint, b: &BigUint) -> BigUint {
-    let r = bn128_r();
-    match op {
-        "add" => (a + b) % r,
-        "sub" => (a + r - b) % r,
-        "mul" => (a * b) % r,
-        other => panic!("unexpected op {other}"),
+impl Curve {
+    pub const ALL: [Curve; 2] = [Curve::Bn254, Curve::Bls12_381];
+
+    /// The scalar modulus r.
+    pub fn r(self) -> &'static BigUint {
+        static BN254: OnceLock<BigUint> = OnceLock::new();
+        static BLS12_381: OnceLock<BigUint> = OnceLock::new();
+        let (cell, hex): (_, &[u8]) = match self {
+            Curve::Bn254 => (&BN254, b"30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001"),
+            Curve::Bls12_381 => (&BLS12_381, b"73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001"),
+        };
+        cell.get_or_init(|| BigUint::parse_bytes(hex, 16).unwrap())
+    }
+
+    /// The curve whose scalar modulus is `r`.
+    pub fn from_r(r: &BigUint) -> Option<Curve> {
+        Curve::ALL.into_iter().find(|c| c.r() == r)
+    }
+
+    /// The nvcc defines that build pilfflonk's device headers for this curve (pil2-stark/Makefile).
+    pub fn nvcc_defines(self) -> &'static [&'static str] {
+        match self {
+            Curve::Bn254 => &["-DFEATURE_BN254", "-DPILFFLONK_CURVE_BN254"],
+            Curve::Bls12_381 => &["-DPILFFLONK_CURVE_BLS12_381"],
+        }
+    }
+
+    /// `a op b` mod r, for a, b < r.
+    pub fn apply(self, op: &str, a: &BigUint, b: &BigUint) -> BigUint {
+        let r = self.r();
+        match op {
+            "add" => (a + b) % r,
+            "sub" => (a + r - b) % r,
+            "mul" => (a * b) % r,
+            other => panic!("unexpected op {other}"),
+        }
     }
 }
 
-/// The interned numbers of a BN128 IR (canonical, < r).
+/// The interned numbers of an IR over `curve`'s scalar field (canonical, < r).
 #[derive(Debug)]
-pub struct Bn128Numbers {
+pub struct FrNumbers {
+    pub curve: Curve,
     inner: Mutex<(Vec<BigUint>, HashMap<BigUint, u64>)>,
 }
 
-impl Bn128Numbers {
-    pub fn new() -> Arc<Self> {
-        let t = Arc::new(Bn128Numbers { inner: Mutex::new((Vec::new(), HashMap::new())) });
+impl FrNumbers {
+    pub fn new(curve: Curve) -> Arc<Self> {
+        let t = Arc::new(FrNumbers { curve, inner: Mutex::new((Vec::new(), HashMap::new())) });
         t.intern(BigUint::from(0u32));
         t.intern(BigUint::from(1u32));
         t
     }
     pub fn intern(&self, v: BigUint) -> u64 {
-        let v = v % bn128_r();
+        let v = v % self.curve.r();
         let mut g = self.inner.lock().unwrap();
         if let Some(&h) = g.1.get(&v) {
             return h;

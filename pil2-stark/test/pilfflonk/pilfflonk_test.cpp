@@ -20,7 +20,7 @@ namespace PilFflonkTest {
 
 namespace {
 
-using Engine = AltBn128::Engine;
+using Engine = PilFflonk::Curve::Engine;
 
 Engine &E = Engine::engine;
 
@@ -47,6 +47,62 @@ Engine::FrElement fromUI(uint64_t value) {
     Engine::FrElement e;
     E.fr.fromUI(e, value);
     return e;
+}
+
+Engine::FrElement rootGenerator() {
+    Engine::FrElement e;
+    E.fr.fromString(e, ROOT_GENERATOR);
+    return e;
+}
+
+Engine::FrElement referenceRoot(uint64_t k) {
+    mpz_t e;
+    mpz_init(e);
+    const int parsed = mpz_set_str(e, R_HEX, 16);
+    assert(parsed == 0);
+    mpz_sub_ui(e, e, 1);
+    assert(mpz_scan1(e, 0) >= k);
+    mpz_fdiv_q_2exp(e, e, k);
+    const Engine::FrElement w = power(rootGenerator(), e);
+    mpz_clear(e);
+    return w;
+}
+
+void referenceTransform(Engine::FrElement *values, uint64_t k, bool inverse) {
+    const uint64_t n = uint64_t(1) << k;
+    for (uint64_t i = 1, j = 0; i < n; ++i) {
+        uint64_t bit = n >> 1;
+        for (; j & bit; bit >>= 1) {
+            j ^= bit;
+        }
+        j ^= bit;
+        if (i < j) {
+            std::swap(values[i], values[j]);
+        }
+    }
+    for (uint64_t len = 1, bits = 1; len < n; len <<= 1, ++bits) {
+        Engine::FrElement w = referenceRoot(bits);
+        if (inverse) {
+            E.fr.inv(w, w);
+        }
+        for (uint64_t start = 0; start < n; start += 2 * len) {
+            Engine::FrElement wi = E.fr.one();
+            for (uint64_t i = 0; i < len; ++i) {
+                Engine::FrElement t;
+                E.fr.mul(t, wi, values[start + i + len]);
+                E.fr.sub(values[start + i + len], values[start + i], t);
+                E.fr.add(values[start + i], values[start + i], t);
+                E.fr.mul(wi, wi, w);
+            }
+        }
+    }
+    if (inverse && n > 1) {
+        Engine::FrElement nInv;
+        E.fr.inv(nInv, fromUI(n));
+        for (uint64_t i = 0; i < n; ++i) {
+            E.fr.mul(values[i], values[i], nInv);
+        }
+    }
 }
 
 Engine::FrElement inverse(const Engine::FrElement &a) {
@@ -104,7 +160,8 @@ std::string officialPtau(uint64_t nG1) {
         assert(!cache.empty() || !home.empty());
         dir = (cache.empty() ? home + "/.cache" : cache) + "/pilfflonk/ptau";
     }
-    // The README's table: powers 8 to 28, the last one's file without a suffix.
+    // The README's table: powers 8 to 28, the last one's file without a suffix. BLS12-381's are
+    // pilfflonk/tests/make-dev-ptau-bls12381.sh's, of a known τ.
     uint32_t fewest = 0;
     for (uint32_t power = 8; power <= 28; ++power) {
         if ((uint64_t(2) << power) - 1 < nG1) {
@@ -114,11 +171,15 @@ std::string officialPtau(uint64_t nG1) {
             fewest = power;
         }
         char name[64];
+#if defined(PILFFLONK_CURVE_BLS12_381)
+        std::snprintf(name, sizeof(name), "bls12381_dev_%02u.ptau", power);
+#else
         if (power == 28) {
             std::snprintf(name, sizeof(name), "powersOfTau28_hez_final.ptau");
         } else {
             std::snprintf(name, sizeof(name), "powersOfTau28_hez_final_%02u.ptau", power);
         }
+#endif
         const std::string path = dir + "/" + name;
         if (access(path.c_str(), R_OK) == 0) {
             return path;
@@ -126,9 +187,15 @@ std::string officialPtau(uint64_t nG1) {
     }
     assert(fewest != 0 && "no official ptau holds that many powers");
     std::fprintf(stderr,
-                 "pilfflonk_test: no official ptau of at least %llu powers [τ^i]₁ in %s (PILFFLONK_PTAU_DIR): run "
-                 "pilfflonk/tests/download-ptau.sh %u\n",
-                 static_cast<unsigned long long>(nG1), dir.c_str(), fewest);
+                 "pilfflonk_test: no ptau of at least %llu powers [τ^i]₁ in %s (PILFFLONK_PTAU_DIR): run "
+                 "pilfflonk/tests/%s %u\n",
+                 static_cast<unsigned long long>(nG1), dir.c_str(),
+#if defined(PILFFLONK_CURVE_BLS12_381)
+                 "make-dev-ptau-bls12381.sh",
+#else
+                 "download-ptau.sh",
+#endif
+                 fewest);
     std::exit(1);
 }
 
@@ -176,7 +243,7 @@ void writeBinFile(const std::string &path, const std::string &type, uint32_t ver
 #ifdef __USE_CUDA__
 PilFflonk::DeviceBuffer upload(const void *data, uint64_t bytes) {
     PilFflonk::DeviceBuffer device(std::max<uint64_t>(bytes, 1));
-    gpu_plonk_memcpy_h2d(device.data(), data, bytes);
+    pilfflonk_cuda_memcpy_h2d(device.data(), data, bytes);
     return device;
 }
 #endif
@@ -202,15 +269,24 @@ void expectNonCanonical(const char *hex) {
 void testCheckCanonical() {
     expectCanonical("0000000000000000000000000000000000000000000000000000000000000000");
     expectCanonical("0000000000000000000000000000000000000000000000000000000000000001");
+#if defined(PILFFLONK_CURVE_BN254)
     expectCanonical("30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000000"); // r - 1
     // The top limbs match r and a lower one is smaller: the rest must not matter.
     expectCanonical("30644e72e131a029b85045b68181585d2833e84879b97090ffffffffffffffff");
 
-    expectNonCanonical(R_HEX);
     expectNonCanonical("30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000002"); // r + 1
     // The top limbs match r and a lower one is larger: the rest must not matter.
     expectNonCanonical("30644e72e131a029b85045b68181585d2833e84879b970920000000000000000");
     expectNonCanonical("3100000000000000000000000000000000000000000000000000000000000000");
+#elif defined(PILFFLONK_CURVE_BLS12_381)
+    expectCanonical("73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000000"); // r - 1
+    expectCanonical("73eda753299d7d483339d80809a1d80553bda402fffe5bfdffffffffffffffff");
+
+    expectNonCanonical("73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000002"); // r + 1
+    expectNonCanonical("73eda753299d7d483339d80809a1d80553bda402fffe5bff0000000000000000");
+    expectNonCanonical("7400000000000000000000000000000000000000000000000000000000000000");
+#endif
+    expectNonCanonical(R_HEX);
     expectNonCanonical("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
 }
 

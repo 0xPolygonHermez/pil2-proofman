@@ -119,7 +119,7 @@ void testCtxNewOn() {
 
 #ifdef __USE_CUDA__
 
-using Engine = AltBn128::Engine;
+using Engine = PilFflonk::Curve::Engine;
 using FrElement = Engine::FrElement;
 using G1Point = Engine::G1Point;
 using G1PointAffine = Engine::G1PointAffine;
@@ -181,8 +181,8 @@ std::vector<uint8_t> affineBytes(G1Point p) {
 // The h^(256·b) and h^t tables of pilfflonk_gpu_pack_shift, for n scalars.
 struct ShiftTables {
     explicit ShiftTables(uint64_t n) : blocks(((n >> 8) + 1) * sizeof(FrElement)), powers(256 * sizeof(FrElement)) {
-        gpu_plonk_precompute_omega_tables_async(blocks.data(), powers.data(), &PilFflonk::msmShiftRatio(), 256,
-                                                static_cast<uint32_t>((n >> 8) + 1), nullptr);
+        pilfflonk_gpu_power_tables_async(blocks.data(), powers.data(), &PilFflonk::msmShiftRatio(), 256,
+                                         static_cast<uint32_t>((n >> 8) + 1), nullptr);
     }
     DeviceBuffer blocks, powers;
 };
@@ -507,8 +507,8 @@ void testInterpolateCosetOnDevice(Random &random) {
     const FrElement base = random.element();
     const uint64_t nBlocks = (SIZES.back() + 255) / 256;
     const DeviceBuffer blocks(nBlocks * sizeof(FrElement)), powers(256 * sizeof(FrElement));
-    gpu_plonk_precompute_omega_tables_async(blocks.data(), powers.data(), &base, 256, static_cast<uint32_t>(nBlocks),
-                                            nullptr);
+    pilfflonk_gpu_power_tables_async(blocks.data(), powers.data(), &base, 256, static_cast<uint32_t>(nBlocks),
+                                     nullptr);
     for (uint64_t n : SIZES) {
         const Column data = random.column(n);
         Column expected(n);
@@ -726,10 +726,12 @@ void testShplonkOnTheDevice() {
 
 // What a key on the GPU budgets and refuses, which needs no GPU: sppark's MSM's own memory at 50 M
 // points on 170 SMs (pippenger.cuh, with msm_window_points: windows of 17 bits, 15 of them, buckets
-// of 128 bytes, and 8 batches of 6.25 M digits and temporaries), each allocation in 32 MiB steps of
-// the pool, and the refusal's message.
+// of 4 base-field coordinates, and 8 batches of 6.25 M digits and temporaries), each allocation in
+// 32 MiB steps of the pool, and the refusal's message.
 void testBudgets() {
-    assert(PilFflonk::spparkMsmBytes(50000000, 170) == 134217728 + 503316480);
+    // The buckets: 4 steps of the pool at 32-byte coordinates, 6 at 48.
+    constexpr uint64_t BUCKETS = PilFflonk::Curve::FQ_BYTES == 32 ? 134217728 : 201326592;
+    assert(PilFflonk::spparkMsmBytes(50000000, 170) == BUCKETS + 503316480);
     assert(PilFflonk::spparkMsmBytes(0, 170) == 0);
     PilFflonk::requireDeviceMemory("the test", 10, 10);
     bool refused = false;

@@ -173,7 +173,7 @@ test("every malformed proof, publics or vkey gives false, with the reason", asyn
         ],
         "a point the transcript never absorbs": [
             (p) => (p.polynomials.f2 = ["1", "2", "1"]),
-            /coordinate below 2\^192/,
+            /coordinate whose top 64-bit word is 0/,
         ],
         "a scalar not below r": [(p) => (p.evaluations.c = curve.r.toString()), /c: .* is not below r/],
         "a scalar with a leading zero": [

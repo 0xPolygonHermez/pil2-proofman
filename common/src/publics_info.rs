@@ -4,9 +4,6 @@ use std::fs;
 use std::path::Path;
 use crate::{ProofmanError, ProofmanResult};
 
-/// The BN254 scalar field order: the final circuit's `Bits2Num(256)` reduces the digest to it.
-const BN254_ORDER: &[u8] = b"21888242871839275222246405745257275088548364400416034343698204186575808495617";
-
 #[derive(Clone, Deserialize, Debug)]
 pub struct PublicDefinition {
     pub name: String,
@@ -43,16 +40,18 @@ impl PublicsInfo {
     }
 
     /// The public input the final SNARK commits to: `getSha256Inputs` over `publics` and
-    /// `rootc`, as a 32-byte big-endian BN254 element. Recompute it from the publics and a
-    /// trusted `rootc` to bind a SNARK proof to a statement.
+    /// `rootc`, reduced mod `r_decimal` (the final circuit's `Bits2Num(256)` reduces it to the
+    /// curve's scalar field), as 32 bytes big-endian. Recompute it from the publics and a trusted
+    /// `rootc` to bind a SNARK proof to a statement.
     ///
     /// `publics` is the vadcop_final public vector, with or without its leading
     /// `is_vadcop_final_proof` flag.
-    pub fn snark_public_digest(&self, publics: &[u64], rootc: &[u64; 4]) -> ProofmanResult<[u8; 32]> {
+    pub fn snark_public_digest(&self, publics: &[u64], rootc: &[u64; 4], r_decimal: &str) -> ProofmanResult<[u8; 32]> {
         let mut input = self.hashed_publics(publics, true)?;
         input.extend(rootc.iter().flat_map(|w| w.to_be_bytes()));
         let digest = num_bigint::BigUint::from_bytes_be(&Sha256::digest(&input));
-        let order = num_bigint::BigUint::parse_bytes(BN254_ORDER, 10).expect("valid BN254 order");
+        let order = num_bigint::BigUint::parse_bytes(r_decimal.as_bytes(), 10)
+            .ok_or_else(|| ProofmanError::InvalidParameters(format!("{r_decimal:?} is not a modulus")))?;
         let reduced = (digest % order).to_bytes_be();
         let mut out = [0u8; 32];
         out[32 - reduced.len()..].copy_from_slice(&reduced);
@@ -120,6 +119,9 @@ mod tests {
     }
 
     /// ZisK's layout: a 4-limb program VK, then the program's outputs.
+    /// BN254's r, the tests' modulus.
+    const R: &str = "21888242871839275222246405745257275088548364400416034343698204186575808495617";
+
     fn vk_then_inputs(n_inputs: usize) -> PublicsInfo {
         PublicsInfo {
             n_publics: 4 + n_inputs,
@@ -129,7 +131,7 @@ mod tests {
     }
 
     /// The circuit hashes a VK limb big-endian, any other public little-endian, then rootC
-    /// big-endian, and reduces the SHA-256 digest into the BN254 field.
+    /// big-endian, and reduces the SHA-256 digest into the curve's scalar field.
     #[test]
     fn the_digest_hashes_vk_be_inputs_le_then_rootc_be() {
         let info = vk_then_inputs(2);
@@ -140,17 +142,17 @@ mod tests {
         preimage.extend(publics[..4].iter().flat_map(|w| w.to_be_bytes()));
         preimage.extend(publics[4..].iter().flat_map(|w| w.to_le_bytes()));
         preimage.extend(rootc.iter().flat_map(|w| w.to_be_bytes()));
-        let order = num_bigint::BigUint::parse_bytes(BN254_ORDER, 10).unwrap();
+        let order = num_bigint::BigUint::parse_bytes(R.as_bytes(), 10).unwrap();
         let want = num_bigint::BigUint::from_bytes_be(&Sha256::digest(&preimage)) % &order;
 
-        let got = info.snark_public_digest(&publics, &rootc).unwrap();
+        let got = info.snark_public_digest(&publics, &rootc, R).unwrap();
         assert_eq!(num_bigint::BigUint::from_bytes_be(&got), want);
         assert!(num_bigint::BigUint::from_bytes_be(&got) < order);
 
         // A leading is_vadcop_final_proof flag is dropped, not hashed.
         let mut flagged = vec![1];
         flagged.extend_from_slice(&publics);
-        assert_eq!(info.snark_public_digest(&flagged, &rootc).unwrap(), got);
+        assert_eq!(info.snark_public_digest(&flagged, &rootc, R).unwrap(), got);
     }
 
     /// The Solidity bytes are the hashed publics without the VK sections.
@@ -178,6 +180,6 @@ mod tests {
     #[test]
     fn a_wrong_public_count_is_refused() {
         let info = vk_then_inputs(2);
-        assert!(info.snark_public_digest(&[0; 3], &[0; 4]).is_err());
+        assert!(info.snark_public_digest(&[0; 3], &[0; 4], R).is_err());
     }
 }

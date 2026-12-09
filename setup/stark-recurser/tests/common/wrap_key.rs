@@ -15,7 +15,7 @@ use pil2_stark_recurser::plonk2pil::setups::blake3_wrap::wrap::{EXTRA_MULS, MAX_
 use pil2_stark_recurser::plonk2pil::PlonkResult;
 use pilfflonk_setup::command::{DEFAULT_MAX_Q_DEGREE, PROVING_KEY_DIR};
 use pilfflonk_setup::{run_setup_pilfflonk_with_external_fixed, ExternalFixedColumn, SetupPilfflonkOptions};
-use proofman_fields::Bn128 as Fr;
+use proofman_pilfflonk::curve::Fr;
 use proofman_pilfflonk::FrBytes;
 
 #[path = "../../../../pilfflonk/tests/data/ptau.rs"]
@@ -74,7 +74,7 @@ pub fn compile_pil(repo_root: &Path, dir: &Path, pil: &str) -> PathBuf {
         .arg("-I")
         .arg(includes.join(","))
         .arg("--field")
-        .arg("bn128")
+        .arg(proofman_pilfflonk::curve::FIELD_NAME)
         .arg("-o")
         .arg(&pilout)
         .output()

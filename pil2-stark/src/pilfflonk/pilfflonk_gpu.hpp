@@ -5,13 +5,13 @@
 #include <cstdint>
 #include <functional>
 
-#include "alt_bn128.hpp"
+#include "pilfflonk_curve.hpp"
 
 namespace PilFflonk {
 
-using FrElement = AltBn128::Engine::FrElement;
-using G1Point = AltBn128::Engine::G1Point;
-using G1PointAffine = AltBn128::Engine::G1PointAffine;
+using FrElement = Curve::Engine::FrElement;
+using G1Point = Curve::Engine::G1Point;
+using G1PointAffine = Curve::Engine::G1PointAffine;
 
 // Where a ProvingKey runs its proofs (pilfflonk/docs/performance.md#gpu). The proof is the same, bit
 // for bit, on either.
@@ -74,16 +74,15 @@ struct DeviceBytes {
 // The GPU of a key on it (pilfflonk/docs/performance.md#what-runs-on-the-gpu): whether there is one,
 // and the copy on the device of the SRS's powers [τ^i]₁, which the MSMs of a key on the GPU read
 // (GpuKey, pilfflonk_key_gpu.hpp, which keeps every other datum of the key and its proofs on the
-// device too). The MSMs and NTTs below are the GPU entry points that pil2-stark already has, called
-// as the PLONK GPU prover calls them (rapidsnark/plonk_prover_gpu.c.cuh):
-// - msm_bn128_gpu_dev_ptr (bn128/src/msm/msm_bn128.cu, sppark's Pippenger), with montgomery = true:
+// device too). The MSMs and NTTs below are the curve's sppark entry points (curves/<curve>_gpu.hpp):
+// - curve_msm_gpu_dev_ptr (sppark's Pippenger), with montgomery = true:
 //   the scalars go as ffiasm keeps them, in Montgomery form, and the result is sppark's Jacobian
 //   point, whose X/Z² and Y/Z³ are ffiasm's x/zz and y/zzz (multiExponentiationGPU_devptr);
-// - ntt_bn128_gpu_dev_ptr and intt_bn128_gpu_dev_ptr (bn128/src/ntt/ntt_bn128.cu, sppark's NTT), in
-//   natural order in and out. sppark's roots are ffiasm's, ω_{2^k} = 5^((r-1)/2^k), in the same
-//   Montgomery form (ntt/parameters/alt_bn128.h), and its inverse scales by 1/2^k, as ffiasm's ifft;
-// - gpu_plonk_cuda_malloc and _free, gpu_plonk_memcpy_h2d, gpu_plonk_cuda_device_sync and
-//   gpu_plonk_set_device (rapidsnark/plonk_prover.cu), for the device's memory.
+// - curve_ntt_gpu_dev_ptr and curve_intt_gpu_dev_ptr (sppark's NTT), in natural order in and out. sppark's roots are ffiasm's, ω_{2^k} = g^((r-1)/2^k) for
+//   g = Curve::ROOT_GENERATOR, in the same Montgomery form (on BN128 ntt/parameters/alt_bn128.h), and
+//   its inverse scales by 1/2^k, as ffiasm's ifft;
+// - pilfflonk_cuda_malloc and _free, pilfflonk_cuda_memcpy_h2d, pilfflonk_cuda_device_sync and
+//   pilfflonk_cuda_set_device (pilfflonk_device.cu), for the device's memory.
 // Both sides compute in exact field arithmetic and keep every element in its canonical Montgomery
 // form (limbs below r), and a commitment leaves the prover in affine coordinates: the results are
 // those of ffiasm's MSM and FFT bit for bit.
@@ -94,7 +93,7 @@ struct DeviceBytes {
 // (provers/starks-lib-c/build.rs found nvcc: libstarksgpu.a, its sources compiled with __USE_CUDA__)
 // defines it, in pilfflonk_gpu.cpp; the code that uses it is under __USE_CUDA__, and elsewhere
 // gpuAvailable() is false. A CUDA failure inside the helpers above (out of device memory, a lost
-// device) aborts the process, as it does in the PLONK GPU prover.
+// device) aborts the process.
 class Gpu {
 public:
     // Whether this library has the GPU path and sees a GPU it can use: sppark's cuda_available()
@@ -142,14 +141,14 @@ private:
 };
 
 // Σ_{i<n} scalars[i]·points[i] for n >= 1 scalars in Montgomery form and n points [τ^i]₁, all on the
-// device: msm_bn128_gpu_dev_ptr, after the device is synchronised (the scalars may come from the
+// device: curve_msm_gpu_dev_ptr, after the device is synchronised (the scalars may come from the
 // default stream, and sppark's MSM runs on its own), as ffiasm's point. The point at infinity is
 // also sppark's report of a failure.
 G1Point msmOnDevice(const void *points, const void *scalars, uint64_t n);
 
 // The NTT (ffiasm's fft) or the INTT (its ifft) of the 2^bits values at `data`, on the device, in
-// place and in natural order: ntt_bn128_gpu_dev_ptr or intt_bn128_gpu_dev_ptr after the device is
-// synchronised. Nothing for bits = 0, a value being its own transform. bits <= 28.
+// place and in natural order: curve_ntt_gpu_dev_ptr or curve_intt_gpu_dev_ptr after the device is
+// synchronised. Nothing for bits = 0, a value being its own transform. bits <= MAX_NBITS_EXT.
 void transformOnDevice(void *data, uint64_t bits, bool inverse);
 
 // The CUDA device of the GPU path from now on, device 0 until set: before any key loads on the GPU, as

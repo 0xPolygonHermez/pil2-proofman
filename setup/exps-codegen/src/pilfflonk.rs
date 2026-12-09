@@ -1,6 +1,6 @@
-//! The pilfflonk target: pilfflonk's `<air>.bin` (bytecode over BN128's scalar field, see
+//! The pilfflonk target: pilfflonk's `<air>.bin` (bytecode over a curve's scalar field, see
 //! setup/pilfflonk/src/bytecode.rs) -> the shared IR -> the same optimizer (`opt.rs`, with
-//! `Field::Bn128` number folding) -> CUDA over sppark's `BN128GPUScalarField` (Montgomery form,
+//! `Field::Fr` number folding) -> CUDA over the curve's device scalars (pilfflonk_cuda.cuh, Montgomery form,
 //! fully reduced, so any exact rewrite gives the interpreter's bytes).
 //!
 //! The generated `<air>.exps.so` takes the interpreter's own `ExpressionLaunch`
@@ -11,7 +11,7 @@
 //! * `pfexps_scratch_bytes()` -> device bytes `pfexps_launch` needs at `scratch`;
 //! * `pfexps_launch(expId, launch, scratch)` -> 0 once queued on the legacy default stream.
 
-use crate::field::{bn128_r, Bn128Numbers, Field};
+use crate::field::{Curve, Field, FrNumbers};
 use crate::ir::{Instr, Ir, Operand};
 use anyhow::{bail, Context, Result};
 use num_bigint::BigUint;
@@ -42,6 +42,8 @@ pub struct BinExpr {
 
 /// Section 1 of `<air>.bin` (format revision 3).
 pub struct Bin {
+    /// The curve whose scalar field the bytecode is over: its prime's.
+    pub curve: Curve,
     pub n_stages: u32,
     pub exprs: Vec<BinExpr>,
     pub numbers: Vec<BigUint>,
@@ -94,9 +96,13 @@ pub fn read_bin(path: &Path) -> Result<Bin> {
     }
     c.p = s1.context("no section 1")?;
     let (_version, n8) = (c.u32()?, c.u32()?);
-    if n8 != 32 || BigUint::from_bytes_le(c.take(32)?) != *bn128_r() {
-        bail!("{}: not over BN128's scalar field", path.display());
+    if n8 != 32 {
+        bail!("{}: elements of {n8} bytes, not 32", path.display());
     }
+    let prime = BigUint::from_bytes_le(c.take(32)?);
+    let Some(curve) = Curve::from_r(&prime) else {
+        bail!("{}: over no known curve's scalar field (prime {prime:#x})", path.display());
+    };
     let n_stages = c.u32()?;
     let _maxima = (c.u32()?, c.u32()?, c.u32()?);
     let (n_ops, n_args, n_numbers, n_exprs) = (c.u32()?, c.u32()?, c.u32()?, c.u32()?);
@@ -117,13 +123,13 @@ pub fn read_bin(path: &Path) -> Result<Bin> {
         let ops = a.chunks(8).map(|o| (o[0], o[1], [o[2], o[3], o[4]], [o[5], o[6], o[7]])).collect();
         exprs.push(BinExpr { exp_id: h[0], ops });
     }
-    Ok(Bin { n_stages, exprs, numbers })
+    Ok(Bin { curve, n_stages, exprs, numbers })
 }
 
-/// Expression `exp_id` of `bin` as SSA IR over BN128 (the bytecode reuses temporaries; this
+/// Expression `exp_id` of `bin` as SSA IR over its curve's scalar field (the bytecode reuses temporaries; this
 /// renames them). Column operands keep the opening-point *index* in `stride`: shifts depend on
 /// the domain and are read at run time. The last op is the output.
-pub fn build_ir(bin: &Bin, exp_id: u32, n_bits: u64, nums: &std::sync::Arc<Bn128Numbers>) -> Result<Ir> {
+pub fn build_ir(bin: &Bin, exp_id: u32, n_bits: u64, nums: &std::sync::Arc<FrNumbers>) -> Result<Ir> {
     let e = bin.exprs.iter().find(|e| e.exp_id == exp_id).with_context(|| format!("no expression {exp_id}"))?;
     let ns = bin.n_stages;
     let (zi, tmp) = (ns + 2, ns + 4);
@@ -145,7 +151,9 @@ pub fn build_ir(bin: &Bin, exp_id: u32, n_bits: u64, nums: &std::sync::Arc<Bn128
                 t if t == tmp + 6 => Operand::Agv { pos: a1 as u64, dim: 1 },
                 t if t == tmp + 7 => Operand::Ch { base: a1 as u64, dim: 1 },
                 other => {
-                    return Err(anyhow::Error::new(crate::ir::UnhandledOperand(format!("bn128 operand type {other}"))))
+                    return Err(anyhow::Error::new(crate::ir::UnhandledOperand(format!(
+                        "pilfflonk operand type {other}"
+                    ))))
                 }
             })
         };
@@ -180,13 +188,13 @@ pub fn build_ir(bin: &Bin, exp_id: u32, n_bits: u64, nums: &std::sync::Arc<Bn128
         tab_out: Vec::new(),
         tab_words: 0,
         pow_in_regs: false,
-        field: Field::Bn128(nums.clone()),
+        field: Field::Fr(nums.clone()),
     })
 }
 
-/// `v` (canonical) in Montgomery form, eight little-endian 32-bit limbs.
-fn mont_limbs(v: &BigUint) -> [u32; 8] {
-    let m = (v << 256u32) % bn128_r();
+/// `v` (canonical) in Montgomery form (R = 2^256), eight little-endian 32-bit limbs.
+fn mont_limbs(v: &BigUint, curve: Curve) -> [u32; 8] {
+    let m = (v << 256u32) % curve.r();
     let mut out = [0u32; 8];
     for (i, d) in m.to_u32_digits().into_iter().enumerate() {
         out[i] = d;
@@ -274,13 +282,13 @@ impl Prologue {
 }
 
 /// An element from its Montgomery limbs.
-fn num_expr(nums: &Bn128Numbers, h: u64) -> String {
-    let l = mont_limbs(&nums.value(h));
+fn num_expr(nums: &FrNumbers, h: u64) -> String {
+    let l = mont_limbs(&nums.value(h), nums.curve);
     format!("pf_el({}u,{}u,{}u,{}u,{}u,{}u,{}u,{}u)", l[0], l[1], l[2], l[3], l[4], l[5], l[6], l[7])
 }
 
 /// The expression reading a non-tmp operand.
-fn load(o: &Operand, ir: &Ir, nums: &Bn128Numbers) -> String {
+fn load(o: &Operand, ir: &Ir, nums: &FrNumbers) -> String {
     let col = |ty: u64, pos: u64, k: i64| format!("((const Element*)t.columns[cs{ty} + {pos}])[(row + sh{k}) & mask]");
     match o {
         Operand::Const { id, stride } => col(0, *id, *stride),
@@ -294,7 +302,7 @@ fn load(o: &Operand, ir: &Ir, nums: &Bn128Numbers) -> String {
         Operand::Num(h) => num_expr(nums, *h),
         Operand::Pow { base, j, .. } => format!("pw[{}]", ir.pow_offset(*base) + j),
         Operand::Tab { idx, .. } => format!("pw[{}]", ir.pow_words() + idx),
-        Operand::Tmp { .. } | Operand::Custom { .. } => unreachable!("not a bn128 load"),
+        Operand::Tmp { .. } | Operand::Custom { .. } => unreachable!("not a pilfflonk load"),
     }
 }
 
@@ -308,7 +316,7 @@ fn fr_op(op: &str) -> &'static str {
 }
 
 /// Straight-line body: tmps are `t<id>`, the output `qq`.
-fn body(instrs: &[Instr], ir: &Ir, nums: &Bn128Numbers, indent: &str) -> String {
+fn body(instrs: &[Instr], ir: &Ir, nums: &FrNumbers, indent: &str) -> String {
     let mut l = Vec::with_capacity(instrs.len());
     let opnd = |o: &Operand| match o.as_tmp() {
         Some((id, _)) => format!("t{id}"),
@@ -338,7 +346,7 @@ __device__ __noinline__ Element pf_mul(const Element a, const Element b) { retur
 
 /// The TU of one expression: its table kernel (challenge powers + hoisted invariants, one
 /// thread), its row kernel and a host launcher `pf_launch_e<expId>`.
-fn emit_expr(ir: &Ir, exp_id: u32, nums: &Bn128Numbers) -> (String, u64) {
+fn emit_expr(ir: &Ir, exp_id: u32, nums: &FrNumbers) -> (String, u64) {
     let mut rows = Prologue::default();
     for i in &ir.instrs {
         rows.note(&i.a);
@@ -404,7 +412,7 @@ static int pf_launch_e{exp_id}(const ExpressionLaunch* l, void* scratch) {{
 }
 
 /// The whole `.cu` of an AIR: every expression's TU and the C ABI.
-pub fn emit_tu(items: &[(u32, Ir)], nums: &Bn128Numbers) -> String {
+pub fn emit_tu(items: &[(u32, Ir)], nums: &FrNumbers) -> String {
     let mut s = String::from(HEADER);
     let mut scratch = 0u64;
     for (e, ir) in items {
@@ -441,15 +449,25 @@ mod tests {
     #[test]
     fn montgomery_one_is_ffiasm_one() {
         // R mod r: ffiasm's Fr one in Montgomery form
-        let l = mont_limbs(&BigUint::from(1u32));
+        let l = mont_limbs(&BigUint::from(1u32), Curve::Bn254);
         assert_eq!(&l[..2], &[0x4fff_fffb, 0xac96_341c]);
         assert_eq!(l[7], 0x0e0a_77c1);
+        // BLS12-381: R mod r = 0x1824b159acc5056f998c4fefecbc4ff55884b7fa0003480200000001fffffffe
+        let l = mont_limbs(&BigUint::from(1u32), Curve::Bls12_381);
+        assert_eq!(&l[..2], &[0xffff_fffe, 0x0000_0001]);
+        assert_eq!(l[7], 0x1824_b159);
     }
 
     /// A Horner chain over a challenge with a repeated subterm: SSA renaming of reused
-    /// temporaries, sub_swap, number folding and the rewrites stay exact over BN128.
+    /// temporaries, sub_swap, number folding and the rewrites stay exact over each curve.
     #[test]
-    fn optimizer_is_exact_over_bn128() {
+    fn optimizer_is_exact_over_every_curve() {
+        for curve in Curve::ALL {
+            optimizer_is_exact_over(curve);
+        }
+    }
+
+    fn optimizer_is_exact_over(curve: Curve) {
         // nStages 2: tmp = 6, numbers = 9, challenges = 13
         let (tmp, num, ch) = (6u32, 9u32, 13u32);
         let c = |p: u32| [1u32, p, 1];
@@ -462,11 +480,12 @@ mod tests {
             ops.push((0, 1, t(1), t(2)));
         }
         let bin = Bin {
+            curve,
             n_stages: 2,
             exprs: vec![BinExpr { exp_id: 5, ops }],
-            numbers: vec![BigUint::from(7u32), bn128_r() - 1u32],
+            numbers: vec![BigUint::from(7u32), curve.r() - 1u32],
         };
-        let nums = Bn128Numbers::new();
+        let nums = FrNumbers::new(curve);
         let ir = build_ir(&bin, 5, 4, &nums).unwrap();
         let (o, _) = crate::opt::optimize(&ir);
         crate::check::equivalent(&ir, &o, 3).unwrap();

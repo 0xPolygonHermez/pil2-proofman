@@ -393,7 +393,7 @@ impl AirOracle {
     /// file), and constraints without an expression.
     pub fn new(pilout: &pb::PilOut, airgroup_id: usize, air_id: usize) -> PilfflonkResult<Self> {
         if !is_r_be(&pilout.base_field) {
-            return invalid!("the pilout is not over BN128: its base field is not r");
+            return invalid!("the pilout is not over {}: its base field is not r", crate::curve::NAME);
         }
         let Some(airgroup) = pilout.air_groups.get(airgroup_id) else {
             return invalid!("the pilout has no airgroup {airgroup_id}");

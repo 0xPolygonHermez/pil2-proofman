@@ -232,6 +232,8 @@ fn generate_witness_library(
                 fs::canonicalize(files_dir).unwrap_or_else(|_| PathBuf::from(files_dir)).display()
             ),
             &format!("WITNESS_FILE={}.{}", template, file_extension),
+            // final_snark_circom's fr.asm/fr.hpp; the Goldilocks helpers ignore it.
+            &format!("CURVE={}", proofman_pilfflonk::curve::ID),
         ])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

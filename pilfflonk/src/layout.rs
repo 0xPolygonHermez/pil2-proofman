@@ -280,15 +280,16 @@ mod tests {
 
     #[test]
     fn k_times_n_must_divide_r_minus_1() {
-        // r - 1 = 2^28 · 3^2 · 13 · 29 · 983 · 11003 · 237073 · 405928799 · ...
-        for k in [1, 2, 3, 4, 6, 8, 9, 12, 13, 16, 18, 26, 29] {
-            assert!(is_valid_k(k, 8), "k = {k}");
+        // Against the factors of r − 1, by trial division.
+        let r_minus_1 = crate::field::r() - 1u32;
+        let s = crate::curve::TWO_ADICITY;
+        for n_bits in [0, 8, s - 1, s] {
+            for k in 0..64u64 {
+                let divides = k > 0 && (&r_minus_1 % (BigUint::from(k) << n_bits)) == BigUint::ZERO;
+                assert_eq!(is_valid_k(k, n_bits), divides, "k = {k}, n_bits = {n_bits}");
+            }
         }
-        for k in [0, 5, 7, 10, 11, 14, 15, 17, 27] {
-            assert!(!is_valid_k(k, 8), "k = {k}");
-        }
-        assert!(is_valid_k(1, 28) && !is_valid_k(2, 27 + 1) && is_valid_k(2, 27) && is_valid_k(3, 28));
-        assert!(!is_valid_k(1, 29));
+        assert!(is_valid_k(2, s - 1) && !is_valid_k(2, s) && !is_valid_k(1, s + 1));
     }
 
     #[test]

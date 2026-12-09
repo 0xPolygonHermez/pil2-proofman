@@ -1,7 +1,7 @@
-// The device side of the blake3 BN128 wrap's stage-1 witness (pilfflonk_wrap_exec.hpp), in the GPU
+// The device side of the blake3 wrap's stage-1 witness (pilfflonk_wrap_exec.hpp), in the GPU
 // library only: the blocks' expansion, as wrap-witness/src/blake3.rs does on the host, with the
-// recursion's blake3 permutation (gate_bands_blake3.hpp). The additions and the map's gather are the
-// PLONK GPU prover's (rapidsnark/plonk_prover.cu).
+// recursion's blake3 permutation (gate_bands_blake3.hpp). The additions and the map's gather are
+// pilfflonk_field_kernels.cu's.
 #include "pilfflonk_cuda.cuh"
 #include "pilfflonk_wrap_exec.hpp"
 

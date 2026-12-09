@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use pil_info::PilInfoError;
-use proofman_pilfflonk::{PilfflonkError, BN128_R};
+use proofman_pilfflonk::{curve, PilfflonkError};
 use proofman_starks_lib_c::PilFflonkError;
 
 use crate::grouping::GroupingError;
@@ -16,13 +16,15 @@ pub enum SetupError {
     /// The pilout is over Goldilocks: what pil2com writes when it ignores `--field`, as
     /// develop-0.14.0's compiler does (pilfflonk/docs/README.md#compile-pil).
     #[error(
-        "the pilout is over Goldilocks, not BN128: compile it with `--field bn128`, and with a pil2com that has \
-         `--field` (PIL2C_EXEC); one without it compiles over Goldilocks"
+        "the pilout is over Goldilocks, not {}: compile it with `--field {}`, and with a pil2com that has \
+         `--field` (PIL2C_EXEC); one without it compiles over Goldilocks",
+        curve::NAME,
+        curve::FIELD_NAME
     )]
     GoldilocksPilout,
 
-    #[error("the pilout's base field is {base_field}, not BN128's r = {BN128_R}")]
-    NotBn128 { base_field: String },
+    #[error("the pilout's base field is {base_field}, not {}'s r = {}", curve::NAME, curve::R_DECIMAL)]
+    NotCurveField { base_field: String },
 
     /// A pilfflonk proof has one instance of one AIR (pilfflonk/docs/README.md#scope).
     #[error("the pilout has {n_airs} AIRs, and a pilfflonk proof holds exactly one instance of one AIR")]
@@ -51,11 +53,16 @@ pub enum SetupError {
     )]
     GlobalConstraints { n: usize },
 
-    #[error("air {air} has {num_rows} rows, not a power of two of at most 2^28 (pilfflonk/docs/protocol.md#notation)")]
+    #[error(
+        "air {air} has {num_rows} rows, not a power of two of at most 2^{} (pilfflonk/docs/protocol.md#notation)",
+        curve::TWO_ADICITY
+    )]
     NumRows { air: String, num_rows: u32 },
 
     #[error(
-        "an AIR of 2^{n_bits} rows: BN128's roots of unity allow at most 2^28 (pilfflonk/docs/protocol.md#notation)"
+        "an AIR of 2^{n_bits} rows: {}'s roots of unity allow at most 2^{} (pilfflonk/docs/protocol.md#notation)",
+        curve::NAME,
+        curve::TWO_ADICITY
     )]
     NBits { n_bits: u64 },
 
@@ -107,9 +114,13 @@ pub enum SetupError {
     )]
     ColumnName { air: String, name: String, first: String, second: String },
 
-    /// The extended domain does not fit in the 2-adicity of BN128
+    /// The extended domain does not fit in the 2-adicity of the curve's `Fr`
     /// (pilfflonk/docs/protocol.md#degrees).
-    #[error("the extended domain has 2^{n_bits_ext} points, and BN128's roots of unity allow at most 2^28")]
+    #[error(
+        "the extended domain has 2^{n_bits_ext} points, and {}'s roots of unity allow at most 2^{}",
+        curve::NAME,
+        curve::TWO_ADICITY
+    )]
     ExtendedDomain { n_bits_ext: u64 },
 
     /// A fixed column without a value per row, which `<air>.const` needs.

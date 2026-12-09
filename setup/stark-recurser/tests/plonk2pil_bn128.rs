@@ -17,7 +17,7 @@ use pil2_stark_recurser::plonk2pil::r1cs::types::{
 };
 use pil2_stark_recurser::plonk2pil::plonk2pil;
 use proofman_fields::{Field, PrimeField};
-use proofman_fields::Bn128 as Fr;
+use proofman_pilfflonk::curve::Fr;
 
 use common::{compile_and_witness, manifest, missing_prerequisite, read_wtns, Scratch};
 
@@ -109,5 +109,8 @@ fn a_bn128_circuit_converts_to_plonk_gates_that_hold_on_its_witness() {
 
     // The STARK recursion's families still refuse it: they are over Goldilocks.
     let err = plonk2pil::<u64>(&r1cs_bytes, "aggregation", &PlonkOptions::default()).unwrap_err().to_string();
-    assert!(err.contains(&format!("an r1cs over {} is set up by the blake3Wrap family", "BN128")), "{err}");
+    assert!(
+        err.contains(&format!("an r1cs over {} is set up by the blake3Wrap family", proofman_pilfflonk::curve::NAME)),
+        "{err}"
+    );
 }

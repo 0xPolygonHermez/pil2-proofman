@@ -28,6 +28,8 @@ rayon = { workspace = true }
 cc = "1"
 
 [dev-dependencies]
+# The curve of the test ptaus (pilfflonk/tests/data/ptau.rs).
+proofman-starks-lib-c = { workspace = true }
 # The witness library's cdylib, which arith.rs loads.
 # Internal dev-deps are path only: cargo drops them on publish (wrap-witness-lib is a cycle).
 pilfflonk-wrap-witness-lib = { path = "lib" }

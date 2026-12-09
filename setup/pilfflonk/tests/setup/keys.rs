@@ -44,11 +44,11 @@ fn the_srs_holds_the_powers_the_layout_needs() {
     let dir = TestDir::new("srs");
     let path = dir.file("pilfflonk.srs.bin");
     write_srs(&ptau::official(N), N as u64, &path).unwrap();
-    // The binfile (pilfflonk/docs/formats.md#srs): "pfsr", version 1, 3 sections; a 88-byte
-    // header, N points of 64 bytes and two of 128 (the section headers are 12 bytes each).
+    // The binfile (pilfflonk/docs/formats.md#srs): "pfsr", version 1, 3 sections; the header,
+    // N points of G1 and two of G2.
     let bytes = fs::read(&path).unwrap();
     assert_eq!(&bytes[..4], b"pfsr");
-    assert_eq!(bytes.len(), 12 + 3 * 12 + 88 + N * 64 + 2 * 128);
+    assert_eq!(bytes.len(), srs_len(N));
     // Exactly N powers: a fixed f of k = 1 has N coefficients, and needs no more.
     let srs = load_srs(&path).unwrap();
     commit_fixed_f(&srs, &columns(), &[0]).unwrap();
@@ -87,12 +87,21 @@ fn a_ptau_with_too_few_powers_is_refused() {
 /// A ptau whose `[τ]₂` is on the twist but outside G2, its r-torsion group
 /// (pilfflonk/docs/README.md#what-the-setup-refuses): the JS verifier refuses such an `X_2`, so
 /// the setup writes no SRS, and so no vkey, from it. A copy of the official ptau with that point
-/// written over its `[τ]₂`: `(1, y)`, the twist's point of smallest `x = 1 + 0·u` (the one
-/// `pilfflonk/js/test/elements.test.js` and the C++ SRS tests use), in the Montgomery form a ptau
-/// stores (`c·2^256 mod q`, little-endian), computed apart with Python's integers.
+/// written over its `[τ]₂`: on BN128 `(1, y)`, the twist's point of smallest `x = 1 + 0·u` (the one
+/// `pilfflonk/js/test/elements.test.js` and the C++ SRS tests use), on BLS12-381 the one of
+/// `x = u`, in the Montgomery form a ptau stores (`c·2^(8·FQ_BYTES) mod q`, little-endian),
+/// computed apart with Python's integers.
 #[test]
 fn a_ptau_whose_tau_in_g2_is_outside_the_r_torsion_is_refused() {
     let _cpp = cpp_core();
+    #[cfg(not(feature = "bn254"))]
+    const OUTSIDE_G2_MONTGOMERY_LE: [&str; 4] = [
+        "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "fdff02000000097602000cc40b00f4ebba58c7535798485f455752705358ce776dec56a2971a075c93e480fac35ef615",
+        "da0fa35aa2a7cf7b7c7e922ac1de17dcf1be4e6bd88d082fa7d474da8720cad11dbcce966659a22dd287fdbbed7e2b0e",
+        "c82516f018098f008a84f0e2b96310a972af75abb8fb474189a7ab577235905355252bc23843500dbe35073f0ba77f09",
+    ];
+    #[cfg(feature = "bn254")]
     const OUTSIDE_G2_MONTGOMERY_LE: [&str; 4] = [
         "9d0d8fc58d435dd33d0bc7f528eb780a2c4679786fa36e662fdf079ac1770a0e",
         "0000000000000000000000000000000000000000000000000000000000000000",

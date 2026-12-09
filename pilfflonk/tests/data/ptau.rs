@@ -1,13 +1,18 @@
-//! The powers-of-tau files of the tests (pilfflonk/docs/README.md#tests): the official ones of the
-//! Hermez ceremony, of the table in snarkjs's README, which `pilfflonk/tests/download-ptau.sh`
-//! downloads into `PILFFLONK_PTAU_DIR` (by default `$XDG_CACHE_HOME/pilfflonk/ptau`, or
-//! `~/.cache/pilfflonk/ptau`) and checks against the README's blake2b. The tests never download
-//! one, and never make one: their `τ` is nobody's, so a test checks a commitment against another
+//! The powers-of-tau files of the tests (pilfflonk/docs/README.md#tests), for the curve the C++
+//! library is built for, in `PILFFLONK_PTAU_DIR` (by default `$XDG_CACHE_HOME/pilfflonk/ptau`, or
+//! `~/.cache/pilfflonk/ptau`):
+//! - BN254: the official ones of the Hermez ceremony, of the table in snarkjs's README, which
+//!   `pilfflonk/tests/download-ptau.sh` downloads and checks against the README's blake2b. Their
+//!   `τ` is nobody's.
+//! - BLS12-381: development ones, with one snarkjs contribution of a known entropy, which
+//!   `pilfflonk/tests/make-dev-ptau-bls12381.sh` makes. For tests only.
+//!
+//! The tests never download or make one: a test checks a commitment against another
 //! implementation, or a proof by verifying it, and a test of a malformed file, or of another SRS,
-//! changes a copy of an official one.
+//! changes a copy of one of these.
 //!
 //! The file of power `k` holds `2^(k+1) − 1` powers `[τ^i]₁` (section 2) and `2^k` powers `[τ^i]₂`
-//! (section 3), every coordinate in Montgomery form (`c·2^256 mod q`), 32 bytes little-endian; it
+//! (section 3), every coordinate in Montgomery form, little-endian, in the curve's `Fq` bytes; it
 //! is a binfile: `"ptau"`, its version and its number of sections, then each section as its id
 //! (`u32`), its size (`u64`) and its bytes.
 //!
@@ -20,14 +25,17 @@ use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-/// The script that downloads them.
-pub const DOWNLOAD: &str = "pilfflonk/tests/download-ptau.sh";
+const BLS12_381: bool = matches!(proofman_starks_lib_c::PILFFLONK_CURVE.as_bytes(), b"bls12_381");
+
+/// The script that downloads, or makes, them.
+pub const DOWNLOAD: &str =
+    if BLS12_381 { "pilfflonk/tests/make-dev-ptau-bls12381.sh" } else { "pilfflonk/tests/download-ptau.sh" };
 
 /// Bytes of a point `[τ^i]₁` and of a point `[τ^i]₂`.
-pub const G1_BYTES: usize = 64;
-pub const G2_BYTES: usize = 128;
+pub const G1_BYTES: usize = 2 * proofman_starks_lib_c::PILFFLONK_FQ_BYTES;
+pub const G2_BYTES: usize = 4 * proofman_starks_lib_c::PILFFLONK_FQ_BYTES;
 
-/// The powers of the files of the README's table.
+/// The powers of the files there may be.
 const POWERS: std::ops::RangeInclusive<u32> = 8..=28;
 
 /// Where they are: `PILFFLONK_PTAU_DIR`, or the default of [`DOWNLOAD`]. A variable set to nothing
@@ -45,7 +53,9 @@ pub fn dir() -> PathBuf {
 
 /// The name of the file of `power`.
 pub fn file_name(power: u32) -> String {
-    if power == 28 {
+    if BLS12_381 {
+        format!("bls12381_dev_{power:02}.ptau")
+    } else if power == 28 {
         "powersOfTau28_hez_final.ptau".to_string()
     } else {
         format!("powersOfTau28_hez_final_{power:02}.ptau")

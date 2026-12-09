@@ -1,9 +1,9 @@
 #ifndef PILFFLONK_CUDA_CUH
 #define PILFFLONK_CUDA_CUH
 
-// What the kernels of pilfflonk's GPU path (pilfflonk_*.cu) share: BN128 scalars in sppark's
-// Montgomery arithmetic (BN128GPUScalarField), which keeps every result fully reduced, as ffiasm
-// does; and the grid of an elementwise launch, blocks of THREADS threads, at most MAX_BLOCKS of them
+// What the kernels of pilfflonk's GPU path (pilfflonk_*.cu) share: the curve's scalars on the
+// device (its curves/<curve>.cuh, pilfflonk_curve_select.hpp), in sppark's Montgomery arithmetic,
+// which keeps every result fully reduced, as ffiasm does; and the grid of an elementwise launch, blocks of THREADS threads, at most MAX_BLOCKS of them
 // along x, over which a kernel strides. For the .cu files only: each has these definitions to
 // itself, in an unnamed namespace.
 #include <cuda.h>
@@ -12,16 +12,14 @@
 #include <algorithm>
 #include <cstdint>
 
-#ifndef FEATURE_BN254
-#define FEATURE_BN254
-#endif
+#include "pilfflonk_curve_select.hpp"
 
-#include "../bn128/src/ffigpu/fr.cuh"
+#include PILFFLONK_CURVE_DEVICE
 #include "cuda_utils.cuh"
 
 namespace {
 
-using Fr = BN128GPUScalarField;
+using Fr = PilFflonkCurveGpu::Fr;
 using Element = Fr::Element;
 
 constexpr uint32_t THREADS = 256;
@@ -36,7 +34,7 @@ __device__ __forceinline__ uint64_t stride() { return uint64_t(gridDim.x) * bloc
 
 __device__ __forceinline__ bool isZero(const Element &a) {
     uint32_t bits = 0;
-    for (int limb = 0; limb < 8; ++limb) {
+    for (int limb = 0; limb < int(sizeof(Element) / sizeof(uint32_t)); ++limb) {
         bits |= a[limb];
     }
     return bits == 0;

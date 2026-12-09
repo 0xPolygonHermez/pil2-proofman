@@ -18,7 +18,7 @@
 //! Include it with `#[path = ".../pilfflonk/tests/data/signed.rs"] mod signed;`.
 
 use num_bigint::BigUint;
-use proofman_pilfflonk::{AirInstanceRef, FrBytes, InstanceWitness, Stage1Witness, Witness, BN128_R};
+use proofman_pilfflonk::{AirInstanceRef, FrBytes, InstanceWitness, Stage1Witness, Witness, R_DECIMAL};
 
 /// The fixture's rows: `N = 2^5`.
 pub const N_BITS: u32 = 5;
@@ -38,7 +38,7 @@ pub fn witness_broken_across_the_wrap(inputs: [u64; 2]) -> Witness {
 
 /// The witness with `c[0] = a[N − 1] + c0_delta`.
 fn generate(inputs: [u64; 2], c0_delta: u64) -> Witness {
-    let r = BigUint::parse_bytes(BN128_R.as_bytes(), 10).expect("r in decimal");
+    let r = BigUint::parse_bytes(R_DECIMAL.as_bytes(), 10).expect("r in decimal");
     let n = 1usize << N_BITS;
     let k = |row: usize| BigUint::from(row + 1);
     let p = |row: usize| BigUint::from(row + 5);

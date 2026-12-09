@@ -56,7 +56,7 @@ pub use proofman_starks_lib_c::{
 };
 
 use crate::error::{invalid, PilfflonkError, PilfflonkResult};
-use crate::field::{FrBytes, G1Affine, G2Affine};
+use crate::field::{FrBytes, G1Affine, G2Affine, FR_BYTES, G1_BYTES};
 use crate::global_info::{AirFile, PilfflonkGlobalInfo};
 use crate::json::JsonFile;
 use crate::pilfflonk_info::PilfflonkInfo;
@@ -575,15 +575,15 @@ impl ProofOutput {
     }
 }
 
-pub(crate) fn fr(bytes: [u8; 32]) -> PilfflonkResult<FrBytes> {
+pub(crate) fn fr(bytes: [u8; FR_BYTES]) -> PilfflonkResult<FrBytes> {
     FrBytes::from_le_bytes(bytes)
 }
 
-pub(crate) fn le(values: &[FrBytes]) -> Vec<[u8; 32]> {
+pub(crate) fn le(values: &[FrBytes]) -> Vec<[u8; FR_BYTES]> {
     values.iter().map(FrBytes::to_le_bytes).collect()
 }
 
-fn g1(points: Vec<[u8; 64]>) -> PilfflonkResult<Vec<G1Affine>> {
+fn g1(points: Vec<[u8; G1_BYTES]>) -> PilfflonkResult<Vec<G1Affine>> {
     points.iter().map(G1Affine::from_le_bytes).collect()
 }
 
@@ -600,7 +600,7 @@ impl Transcript {
     }
 
     pub(crate) fn points(&mut self, points: &[G1Affine]) -> PilfflonkResult<()> {
-        let bytes: Vec<[u8; 64]> = points.iter().map(G1Affine::to_le_bytes).collect();
+        let bytes: Vec<[u8; G1_BYTES]> = points.iter().map(G1Affine::to_le_bytes).collect();
         self.0.absorb_g1(&bytes).map_err(native("absorbing commitments into the transcript"))
     }
 
@@ -729,7 +729,7 @@ fn stage_columns_of(
 /// N)`, row by row: what [`StageColumns::columns`] holds.
 pub(crate) fn read_stage_columns(
     info: &PilfflonkInfo,
-    mut column: impl FnMut(u32, u64, usize) -> PilfflonkResult<Vec<[u8; 32]>>,
+    mut column: impl FnMut(u32, u64, usize) -> PilfflonkResult<Vec<[u8; FR_BYTES]>>,
 ) -> PilfflonkResult<Vec<Vec<Vec<FrBytes>>>> {
     let n_rows = 1usize << info.n_bits;
     let mut columns = Vec::new();

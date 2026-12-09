@@ -6,13 +6,16 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use num_bigint::BigUint;
+use proofman_pilfflonk::curve;
+use proofman_pilfflonk::field::{FQ_BYTES, FR_BYTES, G1_BYTES};
 use proofman_pilfflonk::global_info::GLOBAL_INFO_FILE;
 use proofman_pilfflonk::tag::{Backend, Field, Modulus, Transcript};
 use proofman_pilfflonk::{
     canonical_json, AggType, AirVerkey, Boundary, ChallengeMapEntry, EvMapEntry, FqBytes, FrBytes, G1Affine, G2Affine,
     GlobalInfoAir, JsonFile, Layout, LayoutEntry, LayoutPol, NameStageEntry, PilfflonkGlobalInfo, PilfflonkInfo,
     PolMapEntry, PolType, Proof, ProofJson, ProofNames, Publics, SetupParams, Vkey, DIGEST_DOMAIN, FORMAT_VERSION,
-    G2_GENERATOR,
+    G2_GENERATOR, R_DECIMAL,
 };
 use serde_json::{json, Value};
 
@@ -157,7 +160,37 @@ fn point(seed: u64) -> G1Affine {
 
 /// The largest scalar, `r - 1`, so that big values are exercised too.
 fn r_minus_1() -> FrBytes {
-    FrBytes::from_decimal("21888242871839275222246405745257275088548364400416034343698204186575808495616").unwrap()
+    let r = BigUint::parse_bytes(R_DECIMAL.as_bytes(), 10).unwrap();
+    FrBytes::from_decimal(&(r - 1u32).to_str_radix(10)).unwrap()
+}
+
+/// `[1]₁`, a point of G1.
+fn g1_generator() -> G1Affine {
+    let [x, y] = curve::G1_GENERATOR;
+    G1Affine { x: FqBytes::from_decimal(x).unwrap(), y: FqBytes::from_decimal(y).unwrap() }
+}
+
+/// A point of the twist outside G2, its r-torsion group (found with ffjavascript for BN254, and
+/// with a square root in `Fq2` for BLS12-381).
+fn twist_not_g2() -> G2Affine {
+    #[cfg(feature = "bn254")]
+    let (x, y) = (
+        ["2", "1"],
+        [
+            "7292567877523311580221095596750716176434782432868683424513645834767876293070",
+            "19659275751359636165940301690575149581329631496732780143538578556285923319774",
+        ],
+    );
+    #[cfg(not(feature = "bn254"))]
+    let (x, y) = (
+        ["0", "1"],
+        [
+            "1028732146235106349975324479215795277384839936929757896155643118032610843298655225875571310552543014690878354869257",
+            "916213116516348343491816388088518324402363009149734196865128782026199120594872186815973697471386619965259207952016",
+        ],
+    );
+    let fq = |d: &str| FqBytes::from_decimal(d).unwrap();
+    G2Affine { x: x.map(fq), y: y.map(fq) }
 }
 
 fn q_verifier() -> Value {
@@ -187,7 +220,7 @@ fn fake_hash(preimage: &[u8]) -> [u8; 32] {
 fn sample_vkey() -> Vkey {
     // Points of G2 and G1, as X_2 and a fixed commitment must be (Vkey::validate): [1]₂ and [1]₁.
     let x_2 = G2Affine::generator().unwrap();
-    let verkey = AirVerkey(vec![point(1)]);
+    let verkey = AirVerkey(vec![g1_generator()]);
     Vkey::new(&sample_info(), 2, vec![0, 2], x_2, &verkey, q_verifier()).unwrap().seal(fake_hash).unwrap()
 }
 
@@ -343,10 +376,10 @@ fn the_vkey_has_the_fields_of_a6_in_a_fixed_order() {
     );
     let value: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(value["protocol"], "pilfflonk");
-    assert_eq!(value["curve"], "bn128");
+    assert_eq!(value["curve"], curve::FIELD_NAME);
     assert_eq!(value["power"], 4);
     assert_eq!(value["powerW"], 6, "the lcm of k = 3, 2, 2, 2, 1");
-    assert_eq!(value["f0"], json!(["1", "2"]));
+    assert_eq!(value["f0"], json!(curve::G1_GENERATOR));
     let [x_c0, x_c1, y_c0, y_c1] = G2_GENERATOR;
     assert_eq!(value["X_2"], json!([[x_c0, x_c1], [y_c0, y_c1]]));
     assert!(value["digest"].as_str().unwrap().starts_with("0x"));
@@ -379,7 +412,7 @@ fn the_pilfflonkinfo_refuses_what_a6_and_the_layout_rules_forbid() {
     assert_refused(with(&|i| i.q_dim = 3), "qDim is 1");
     assert_refused(with(&|i| i.cm_pols_map[0].dim = 3), "every dim is 1");
     assert_refused(with(&|i| i.challenges_map[0].dim = 3), "every challenge dim is 1");
-    assert_refused(with(&|i| i.n_bits = 29), "nBits is at most 28");
+    assert_refused(with(&|i| i.n_bits = curve::TWO_ADICITY + 1), "nBits is at most the 2-adicity of r − 1");
     assert_refused(with(&|i| i.n_stages = u64::MAX), "nStages is the sections of mapSectionsN, less one");
     assert_refused(with(&|i| i.n_stages = 3), "nStages is the sections of mapSectionsN, less one");
     assert_refused(with(&|i| i.n_constants = 2), "nConstants is the fixed columns");
@@ -422,7 +455,10 @@ fn the_pilfflonkinfo_refuses_what_a6_and_the_layout_rules_forbid() {
 
     // The layout.
     assert_refused(with(&|i| i.layout.0[1].k = 3), "k is the number of polynomials");
-    assert_refused(with(&|i| i.n_bits = 28), "k·N divides r - 1: k = 2 does not with N = 2^28");
+    assert_refused(
+        with(&|i| i.n_bits = curve::TWO_ADICITY),
+        "k·N divides r - 1: k = 2 does not with N = 2^TWO_ADICITY",
+    );
     assert_refused(with(&|i| i.layout.0[1].offsets = vec![1, 0]), "offsets are increasing");
     assert_refused(with(&|i| i.layout.0[1].offsets.clear()), "an f is opened somewhere");
     // As the JS's checkLayout (pilfflonk/docs/verifier.md#refused-vkeys): each offset a row,
@@ -509,7 +545,7 @@ fn the_vkey_refuses_what_does_not_match_its_layout() {
         (with(&|v| v.fixed_commitments.0.clear()), "one commitment per fixed f"),
         (with(&|v| v.fixed_commitments.0.push(point(7))), "one commitment per fixed f"),
         (with(&|v| v.format_version = 2), "format version 1"),
-        (with(&|v| v.power = 29), "power is at most 28"),
+        (with(&|v| v.power = curve::TWO_ADICITY + 1), "power is at most the 2-adicity of r − 1"),
         (
             with(&|v| {
                 v.ev_map.pop();
@@ -542,7 +578,7 @@ fn the_vkey_refuses_what_does_not_match_its_layout() {
         ("\"qDeg\": 2", "\"qDeg\": 2, \"f1\": [\"1\", \"2\"]"),
         ("\"qDeg\": 2", "\"qDeg\": 2, \"qdeg\": 2"),
         ("\"protocol\": \"pilfflonk\"", "\"protocol\": \"fflonk\""),
-        ("\"curve\": \"bn128\"", "\"curve\": \"bls12381\""),
+        (&format!("\"curve\": \"{}\"", curve::FIELD_NAME), "\"curve\": \"goldilocks\""),
     ] {
         assert!(text.contains(from), "{from}");
         assert!(Vkey::from_json_str(&text.replacen(from, to, 1)).is_err(), "{to}");
@@ -564,16 +600,7 @@ fn the_vkey_refuses_what_the_verifier_refuses() {
         let dest = json!({"type": "tmp", "id": 0, "dim": 1});
         json!({"tmpUsed": 1, "code": [{"op": "copy", "dest": dest, "src": [operand]}]})
     };
-    // A point of the twist outside G2, its r-torsion group: x = 2 + u (found with ffjavascript).
-    let twist_not_g2 = G2Affine {
-        x: [FqBytes::from_u64(2), FqBytes::from_u64(1)],
-        y: [
-            FqBytes::from_decimal("7292567877523311580221095596750716176434782432868683424513645834767876293070")
-                .unwrap(),
-            FqBytes::from_decimal("19659275751359636165940301690575149581329631496732780143538578556285923319774")
-                .unwrap(),
-        ],
-    };
+    let twist_not_g2 = twist_not_g2();
     for (vkey, reason) in [
         // X_2 as elements.js, g2FromObject, reads it (pilfflonk/docs/verifier.md#refused-vkeys):
         // the point at infinity, with which anyone could forge a proof on the Solidity verifier, a
@@ -789,30 +816,31 @@ fn the_proof_bytes_follow_a6() {
     let names = ProofNames::new(&sample_global_info(), &[&sample_info()]).unwrap();
     let proof = sample_proof(&names);
     let bytes = proof.to_bytes();
-    // f1: x = 1, y = 2, 32 bytes big-endian each.
-    assert_eq!(bytes[..64], point(1).to_be_bytes());
-    assert_eq!((bytes[31], bytes[63]), (1, 2));
+    // f1: x = 1, y = 2, big-endian each.
+    assert_eq!(bytes[..G1_BYTES], point(1).to_be_bytes());
+    assert_eq!((bytes[FQ_BYTES - 1], bytes[G1_BYTES - 1]), (1, 2));
     // Then f2 … f4, W and W'.
-    let scalars_at = 64 * (4 + 2);
-    assert_eq!(bytes[64 * 4..64 * 5], point(500).to_be_bytes());
-    assert_eq!(bytes[64 * 5..scalars_at], point(600).to_be_bytes());
+    let scalars_at = G1_BYTES * (4 + 2);
+    assert_eq!(bytes[G1_BYTES * 4..G1_BYTES * 5], point(500).to_be_bytes());
+    assert_eq!(bytes[G1_BYTES * 5..scalars_at], point(600).to_be_bytes());
     // The evaluations, then the air, airgroup and proof values, then inv and invZh.
-    assert_eq!(bytes[scalars_at..scalars_at + 32], r_minus_1().to_be_bytes());
-    assert_eq!(bytes[scalars_at..scalars_at + 2], [0x30, 0x64]);
-    let values_at = scalars_at + 32 * 13;
-    assert_eq!(bytes[values_at..values_at + 32], FrBytes::from_u64(2000).to_be_bytes());
-    assert_eq!(bytes[values_at + 32..values_at + 64], FrBytes::from_u64(3000).to_be_bytes());
-    assert_eq!(bytes[values_at + 64..values_at + 96], FrBytes::from_u64(4000).to_be_bytes());
-    assert_eq!(bytes[values_at + 96..values_at + 128], FrBytes::from_u64(7).to_be_bytes());
-    assert_eq!(bytes[values_at + 128..], FrBytes::from_u64(8).to_be_bytes());
+    assert_eq!(bytes[scalars_at..scalars_at + FR_BYTES], r_minus_1().to_be_bytes());
+    let r_be = BigUint::parse_bytes(R_DECIMAL.as_bytes(), 10).unwrap().to_bytes_be();
+    assert_eq!(bytes[scalars_at..scalars_at + 2], r_be[..2], "r − 1 big-endian: r's top bytes");
+    let values_at = scalars_at + FR_BYTES * 13;
+    assert_eq!(bytes[values_at..values_at + FR_BYTES], FrBytes::from_u64(2000).to_be_bytes());
+    assert_eq!(bytes[values_at + FR_BYTES..values_at + 2 * FR_BYTES], FrBytes::from_u64(3000).to_be_bytes());
+    assert_eq!(bytes[values_at + 2 * FR_BYTES..values_at + 3 * FR_BYTES], FrBytes::from_u64(4000).to_be_bytes());
+    assert_eq!(bytes[values_at + 3 * FR_BYTES..values_at + 4 * FR_BYTES], FrBytes::from_u64(7).to_be_bytes());
+    assert_eq!(bytes[values_at + 4 * FR_BYTES..], FrBytes::from_u64(8).to_be_bytes());
 
     // The wrong length, short or long, and a scalar that is not canonical, are refused.
     assert!(Proof::from_bytes(&bytes[1..], &names.shape()).is_err());
-    assert!(Proof::from_bytes(&bytes[..bytes.len() - 32], &names.shape()).is_err());
+    assert!(Proof::from_bytes(&bytes[..bytes.len() - FR_BYTES], &names.shape()).is_err());
     assert!(Proof::from_bytes(&[bytes.as_slice(), &[0]].concat(), &names.shape()).is_err());
-    assert!(Proof::from_bytes(&[bytes.as_slice(), &[0; 32]].concat(), &names.shape()).is_err());
+    assert!(Proof::from_bytes(&[bytes.as_slice(), &[0; FR_BYTES]].concat(), &names.shape()).is_err());
     let mut bad = bytes.clone();
-    bad[scalars_at..scalars_at + 32].copy_from_slice(&[0xff; 32]);
+    bad[scalars_at..scalars_at + FR_BYTES].copy_from_slice(&[0xff; FR_BYTES]);
     assert!(Proof::from_bytes(&bad, &names.shape()).is_err());
 }
 
@@ -822,7 +850,7 @@ fn the_json_view_is_snarkjs_style() {
     let value: Value =
         serde_json::from_str(&sample_proof(&names).to_json(&names).unwrap().to_json_string().unwrap()).unwrap();
     assert_eq!(value["protocol"], "pilfflonk");
-    assert_eq!(value["curve"], "bn128");
+    assert_eq!(value["curve"], curve::FIELD_NAME);
     assert_eq!(value["polynomials"]["f1"], json!(["1", "2", "1"]));
     assert_eq!(value["polynomials"]["W"], json!(["500", "501", "1"]));
     assert_eq!(value["polynomials"]["Wp"], json!(["600", "601", "1"]));

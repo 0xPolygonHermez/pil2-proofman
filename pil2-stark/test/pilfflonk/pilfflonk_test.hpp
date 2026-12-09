@@ -14,7 +14,7 @@
 
 #include <gmp.h>
 
-#include "alt_bn128.hpp"
+#include "pilfflonk_curve.hpp"
 #ifdef __USE_CUDA__
 #include "pilfflonk_kernels.hpp"
 #include "pilfflonk_key_gpu.hpp"
@@ -23,26 +23,63 @@
 namespace PilFflonkTest {
 
 // r and q written out independently of ffiasm, so that the tests also pin the moduli the library uses.
+#if defined(PILFFLONK_CURVE_BN254)
 constexpr const char *R_HEX = "30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001";
 constexpr const char *Q_HEX = "30644e72e131a029b85045b68181585d97816a916871ca8d3c208c16d87cfd47";
+#elif defined(PILFFLONK_CURVE_BLS12_381)
+constexpr const char *R_HEX = "73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001";
+constexpr const char *Q_HEX = "1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffaaab";
+#endif
 
-// A 256-bit integer as the C API passes it: 32 little-endian bytes.
-struct Bytes32 {
-    uint8_t bytes[32] = {};
+// An integer as the C API passes it: N little-endian bytes.
+template <size_t N>
+struct BytesN {
+    uint8_t bytes[N] = {};
 
-    Bytes32() = default;
+    BytesN() = default;
 
-    // From a 64-digit big-endian hex string.
-    explicit Bytes32(const char *hex) {
-        assert(std::strlen(hex) == 64);
-        for (int i = 0; i < 32; ++i) {
-            bytes[31 - i] = static_cast<uint8_t>(std::stoul(std::string(hex + 2 * i, 2), nullptr, 16));
+    // From a 2N-digit big-endian hex string.
+    explicit BytesN(const char *hex) {
+        assert(std::strlen(hex) == 2 * N);
+        for (size_t i = 0; i < N; ++i) {
+            bytes[N - 1 - i] = static_cast<uint8_t>(std::stoul(std::string(hex + 2 * i, 2), nullptr, 16));
         }
     }
 
-    bool operator==(const Bytes32 &other) const { return std::memcmp(bytes, other.bytes, sizeof(bytes)) == 0; }
-    bool operator!=(const Bytes32 &other) const { return !(*this == other); }
+    bool operator==(const BytesN &other) const { return std::memcmp(bytes, other.bytes, sizeof(bytes)) == 0; }
+    bool operator!=(const BytesN &other) const { return !(*this == other); }
 };
+
+// A scalar, and a base field coordinate.
+using Bytes32 = BytesN<32>;
+using BytesFq = BytesN<PilFflonk::Curve::FQ_BYTES>;
+static_assert(PilFflonk::Curve::FR_BYTES == 32, "the tests write scalars as Bytes32");
+
+// A G1 point as the C API passes it, x‖y, and the generator of G1.
+constexpr size_t G1_BYTES = 2 * PilFflonk::Curve::FQ_BYTES;
+#if defined(PILFFLONK_CURVE_BN254)
+constexpr const char *G1_X_HEX = "0000000000000000000000000000000000000000000000000000000000000001";
+constexpr const char *G1_Y_HEX = "0000000000000000000000000000000000000000000000000000000000000002";
+#elif defined(PILFFLONK_CURVE_BLS12_381)
+constexpr const char *G1_X_HEX =
+    "17f1d3a73197d7942695638c4fa9ac0fc3688c4f9774b905a14e3a3f171bac586c55e83ff97a1aeffb3af00adb22c6bb";
+constexpr const char *G1_Y_HEX =
+    "08b3f481e3aaa0f1a09e30ed741d8ae4fcf5e095d5d00af600db18cb2c04b3edd03cc744a2888ae40caa232946c5e7e1";
+#endif
+
+// The generator of Fr* whose powers (r-1)/n are the roots of unity ω_n, in decimal.
+#if defined(PILFFLONK_CURVE_BN254)
+constexpr const char *ROOT_GENERATOR = "5";
+#elif defined(PILFFLONK_CURVE_BLS12_381)
+constexpr const char *ROOT_GENERATOR = "7";
+#endif
+
+// " exceeds <2-adicity>", the end of a refused nBits.
+inline std::string exceedsTwoAdicity() { return " exceeds " + std::to_string(PilFflonk::Curve::TWO_ADICITY); }
+// "n_bits = <2-adicity + 1>", a refused nBits.
+inline std::string nBitsAboveTwoAdicity(const char *name = "n_bits") {
+    return std::string(name) + " = " + std::to_string(PilFflonk::Curve::TWO_ADICITY + 1);
+}
 
 void runTranscriptTests();
 void runLdeTests();
@@ -65,19 +102,29 @@ bool gpuUnderTest(const char *what);
 // The helpers of several tests, on ffiasm's arithmetic alone, not on the code under test.
 
 // base^exponent, by ffiasm's square-and-multiply.
-AltBn128::Engine::FrElement power(const AltBn128::Engine::FrElement &base, uint64_t exponent);
-AltBn128::Engine::FrElement power(const AltBn128::Engine::FrElement &base, const mpz_t exponent);
+PilFflonk::Curve::Engine::FrElement power(const PilFflonk::Curve::Engine::FrElement &base, uint64_t exponent);
+PilFflonk::Curve::Engine::FrElement power(const PilFflonk::Curve::Engine::FrElement &base, const mpz_t exponent);
 
-AltBn128::Engine::FrElement fromUI(uint64_t value);
+PilFflonk::Curve::Engine::FrElement fromUI(uint64_t value);
 
-AltBn128::Engine::FrElement inverse(const AltBn128::Engine::FrElement &a);
+// ROOT_GENERATOR as an element.
+PilFflonk::Curve::Engine::FrElement rootGenerator();
+
+// ω_{2^k} = ROOT_GENERATOR^((r-1)/2^k), from R_HEX: independent of the prover's roots.
+PilFflonk::Curve::Engine::FrElement referenceRoot(uint64_t k);
+
+// The evaluations on H of 2^k coefficients (or, inverse, the coefficients of 2^k evaluations), in
+// place and natural order: a radix-2 NTT on referenceRoot, the reference the transforms are tested on.
+void referenceTransform(PilFflonk::Curve::Engine::FrElement *values, uint64_t k, bool inverse = false);
+
+PilFflonk::Curve::Engine::FrElement inverse(const PilFflonk::Curve::Engine::FrElement &a);
 
 // x·G for the generator G of G1: ffiasm's scalar multiplication, not its MSM.
-AltBn128::Engine::G1Point g1Times(const AltBn128::Engine::FrElement &x);
+PilFflonk::Curve::Engine::G1Point g1Times(const PilFflonk::Curve::Engine::FrElement &x);
 
-bool samePoint(AltBn128::Engine::G1Point a, AltBn128::Engine::G1Point b);
+bool samePoint(PilFflonk::Curve::Engine::G1Point a, PilFflonk::Curve::Engine::G1Point b);
 // Through the projective comparison: ffiasm's mixed one does not compile warning-free.
-bool samePoint(AltBn128::Engine::G1Point a, AltBn128::Engine::G1PointAffine b);
+bool samePoint(PilFflonk::Curve::Engine::G1Point a, PilFflonk::Curve::Engine::G1PointAffine b);
 
 // The bytes of the file at `path`, which must open.
 std::vector<uint8_t> readBytes(const std::string &path);
@@ -130,10 +177,10 @@ PilFflonk::DeviceBuffer upload(const std::vector<T> &host) {
 }
 
 // The n values of type T at `device`, device memory, in host memory.
-template <typename T = AltBn128::Engine::FrElement>
+template <typename T = PilFflonk::Curve::Engine::FrElement>
 std::vector<T> download(const void *device, uint64_t n) {
     std::vector<T> host(n);
-    gpu_plonk_memcpy_d2h(host.data(), device, n * sizeof(T));
+    pilfflonk_cuda_memcpy_d2h(host.data(), device, n * sizeof(T));
     return host;
 }
 

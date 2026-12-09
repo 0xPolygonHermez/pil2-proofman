@@ -67,7 +67,7 @@ pub struct ValidAir<'a> {
 
 /// `r`, the modulus of `Fr`.
 fn r() -> BigUint {
-    FieldCfg::bn128().modulus().clone()
+    crate::passes::field().modulus().clone()
 }
 
 /// A name for an AIR in the errors: its name, or its position if it has none.
@@ -131,7 +131,7 @@ fn check_base_field(pilout: &pb::PilOut) -> Result<(), SetupError> {
     } else if base_field == *FieldCfg::goldilocks().modulus() {
         Err(SetupError::GoldilocksPilout)
     } else {
-        Err(SetupError::NotBn128 { base_field: base_field.to_str_radix(10) })
+        Err(SetupError::NotCurveField { base_field: base_field.to_str_radix(10) })
     }
 }
 

@@ -11,12 +11,12 @@ namespace PilFflonk {
 
 namespace {
 
-using Engine = AltBn128::Engine;
+using Engine = Curve::Engine;
 
 // (u, v) <- (u + t, u − t), t = w·v; inverse: (u − t, u + t), w = −ω^−j's twiddle (see twiddleOf).
 template <bool Inverse> inline void butterfly(FrElement &u, FrElement &v, const FrElement &w) {
     FrElement t;
-    Fr_rawMMul(t.v, w.v, v.v);
+    Curve::frRawMul(t.v, w.v, v.v);
     if (Inverse) {
         frAdd(v, u, t);
         frSub(u, u, t);
@@ -133,7 +133,7 @@ Ntt::Ntt(uint64_t maxBits) : bits(maxBits) {
             FrElement w = power(root, begin);
             for (uint64_t j = begin; j < end; ++j) {
                 top[j] = w;
-                Fr_rawMMul(w.v, w.v, root.v);
+                Curve::frRawMul(w.v, w.v, root.v);
             }
         }
     }
