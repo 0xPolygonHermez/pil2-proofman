@@ -18,7 +18,7 @@ the environment at prove time.
 | Parameter | Rule | Where |
 |---|---|---|
 | `log_blowup` | the AIR's configured blowup (`nBitsExt − nBits` of its stark struct, at least 1) | stark struct |
-| `whir_fold_schedule` | `k₁ = 4`, then 4 per block until ≤ 6 variables remain; the last block takes the remainder (`n = 22` → `[4,4,4,4]`, `n = 21` → `[4,4,4,3]`) | `ml_fold_schedule` |
+| `whir_fold_schedule` | `k₁ ∈ 1..=4`, the one whose proof the verifier hashes least (ties to the larger), then 4 per block until ≤ 6 variables remain; the last block takes the remainder (`n = 22, k₁ = 1` → `[1,4,4,4,3]`) | `ml_params`, `ml_fold_schedule` |
 | `log_final_poly_len` | `n − Σ kᵢ` (≤ 6) | |
 | `whir_query_schedule` | from the WHIR solver (JBR regime, 128 bits, batch = all committed columns) | `security::pcs::Whir` |
 | `grinding` | from the same solver: `batching`, `folding[block][round]`, `ood[block]`, `queries[block]` | |
@@ -29,7 +29,9 @@ the environment at prove time.
 
 The schedule comes from a cost study of the recursive verifier: blake3
 compressions, measured on 12 ZisK AIR shapes against a model validated on real
-proofs. Folding 4 bits per block comes within 2% of each AIR's own optimum.
+proofs. `k₁` sets the stage trees' fibre width, so wide AIRs want it small and narrow
+ones large; picking it per AIR and folding 4 bits per block after it matches each
+AIR's own optimum on ZisK (0.911M hashes; any fixed `k₁` is ≥ 5% worse).
 
 The setup refuses an AIR unless both of these reach 128 bits:
 

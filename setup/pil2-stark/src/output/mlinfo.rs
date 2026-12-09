@@ -334,17 +334,17 @@ pub fn write_ml_artifacts(ctx: &mut PipelineCtx, hash: MlHashFamily) -> Result<(
     ctx.const_root = Some(root);
     Ok(())
 }
-/// Variables every WHIR block folds (k₁ also sets the stage trees' fibre packing).
+/// Variables every WHIR block after the first folds, and the largest `k₁` the setup tries.
 pub const ML_FOLD_BITS: usize = 4;
 /// Folding stops once at most this many variables remain (final polynomial ≤ 2^6).
 pub const ML_FINAL_VARS: usize = 6;
 /// Univariate-skip bits of the zerocheck's first round.
 pub const ML_SKIP_BITS: usize = 3;
 
-/// The pinned WHIR fold schedule for an `n_bits`-variate opening: `ML_FOLD_BITS`
-/// per block until at most `ML_FINAL_VARS` remain (the first block always folds).
-pub fn ml_fold_schedule(n_bits: usize) -> Vec<usize> {
-    let mut ks = vec![ML_FOLD_BITS.min(n_bits)];
+/// The WHIR fold schedule for an `n_bits`-variate opening: `k1` (the stage trees' fibre
+/// packing), then `ML_FOLD_BITS` per block until at most `ML_FINAL_VARS` remain.
+pub fn ml_fold_schedule(n_bits: usize, k1: usize) -> Vec<usize> {
+    let mut ks = vec![k1.min(n_bits)];
     let mut rem = n_bits - ks[0];
     while rem > ML_FINAL_VARS {
         let k = ML_FOLD_BITS.min(rem - ML_FINAL_VARS);
@@ -378,7 +378,32 @@ pub fn ml_piop_security_bits(ir: &AirIr, skip_bits: usize) -> f64 {
     -(err / field).log2()
 }
 
+/// The AIR's multilinear parameters, with the `k₁` (1..=`ML_FOLD_BITS`) whose proof the
+/// recursive verifier hashes least; ties go to the larger `k₁`.
 pub(crate) fn ml_params(stark_struct: &StarkStruct, ir: &AirIr, hash: MlHashFamily) -> Result<MlParams> {
+    let mut best: Option<(u64, MlParams)> = None;
+    let mut last_err = None;
+    for k1 in (1..=ML_FOLD_BITS.min(ir.n_bits as usize).max(1)).rev() {
+        match ml_params_with(stark_struct, ir, hash, k1) {
+            Ok(params) => {
+                let probe = AirIr { params, ..ir.clone() };
+                let hashes = crate::verifier_hashes::ml_verifier_hashes(&probe).total();
+                if best.as_ref().is_none_or(|(h, _)| hashes < *h) {
+                    best = Some((hashes, probe.params));
+                }
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    match (best, last_err) {
+        (Some((_, params)), _) => Ok(params),
+        (None, Some(e)) => Err(e),
+        (None, None) => unreachable!("at least one k1 is tried"),
+    }
+}
+
+/// [`ml_params`] for a fixed first fold `k1`.
+fn ml_params_with(stark_struct: &StarkStruct, ir: &AirIr, hash: MlHashFamily, k1: usize) -> Result<MlParams> {
     const TARGET_SECURITY_BITS: usize = 128;
     const N_OOD_SAMPLES: usize = 1;
     let n_bits = ir.n_bits as usize;
@@ -387,7 +412,7 @@ pub(crate) fn ml_params(stark_struct: &StarkStruct, ir: &AirIr, hash: MlHashFami
     let log_blowup = stark_struct.n_bits_ext - stark_struct.n_bits;
     ensure!(log_blowup >= 1, "{}: the multilinear PCS needs a blowup of at least 2", ir.name);
 
-    let fold_bits = ml_fold_schedule(n_bits);
+    let fold_bits = ml_fold_schedule(n_bits, k1);
     let log_final_poly_len = n_bits - fold_bits.iter().sum::<usize>();
     let n_rounds = fold_bits.len();
     let max_grinding = match (stark_struct.low_degree_test.fri(), stark_struct.low_degree_test.stir()) {
@@ -616,8 +641,27 @@ mod tests {
                 assert!(ml_piop_security_bits(&ir, p.univariate_skip_bits) > 150.0);
             }
         }
-        assert_eq!(ml_fold_schedule(22), vec![4, 4, 4, 4]);
-        assert_eq!(ml_fold_schedule(21), vec![4, 4, 4, 3]);
-        assert_eq!(ml_fold_schedule(3), vec![3]);
+        assert_eq!(ml_fold_schedule(22, 4), vec![4, 4, 4, 4]);
+        assert_eq!(ml_fold_schedule(21, 4), vec![4, 4, 4, 3]);
+        assert_eq!(ml_fold_schedule(22, 1), vec![1, 4, 4, 4, 3]);
+        assert_eq!(ml_fold_schedule(3, 4), vec![3]);
+    }
+
+    #[test]
+    fn ml_params_picks_the_cheapest_first_fold() {
+        let settings = StarkSettings { initial_blowup_factor: Some(2), ..Default::default() };
+        let ir = compile_air("simple.pil", "SimpleLeft", true);
+        for n_bits in [8u32, 21] {
+            let ss = generate_stark_struct(&settings, n_bits as usize, HashFamily::Blake3);
+            let ir = AirIr { n_bits, ..ir.clone() };
+            let cost =
+                |p: MlParams| crate::verifier_hashes::ml_verifier_hashes(&AirIr { params: p, ..ir.clone() }).total();
+            let picked = ml_params(&ss, &ir, MlHashFamily::Blake3).unwrap();
+            let best = (1..=ML_FOLD_BITS)
+                .map(|k1| cost(ml_params_with(&ss, &ir, MlHashFamily::Blake3, k1).unwrap()))
+                .min()
+                .unwrap();
+            assert_eq!(cost(picked), best);
+        }
     }
 }
