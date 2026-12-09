@@ -1,0 +1,195 @@
+# Multilinear proof: format and transcript
+
+The contract between the CPU reference prover (this crate), a GPU prover and the
+circom verifier. It describes the proof of **one AIR instance** as the code
+produces it. Where the code and this document disagree, the code is right and
+this document has a bug.
+
+Notation: `F` is Goldilocks, `E = F³` is its cubic extension. `n` is the AIR's
+`nBits` (2^n rows). `D = n + log_blowup` is the bit size of the committed
+domain.
+
+## 1. Parameters
+
+The setup pins every parameter in `MlParams`, inside `<AIR>.mlinfo.bin`
+(`setup/pil2-stark/src/output/mlinfo.rs`, `ml_params`). Nothing is read from
+the environment at prove time.
+
+| Parameter | Rule | Where |
+|---|---|---|
+| `log_blowup` | `1` (rate 1/2) for every multilinear AIR | `ML_LOG_BLOWUP` |
+| `whir_fold_schedule` | `k₁ = 4`, then 4 per block until ≤ 6 variables remain; the last block takes the remainder (`n = 22` → `[4,4,4,4]`, `n = 21` → `[4,4,4,3]`) | `ml_fold_schedule` |
+| `log_final_poly_len` | `n − Σ kᵢ` (≤ 6) | |
+| `whir_query_schedule` | from the WHIR solver (JBR regime, 128 bits, batch = all committed columns) | `security::pcs::Whir` |
+| `grinding` | from the same solver: `batching`, `folding[block][round]`, `ood[block]`, `queries[block]` | |
+| `last_level_verification` | the AIR's univariate `lastLevelVerification` | stark struct |
+| `univariate_skip_bits` | `min(3, n)` | `ML_SKIP_BITS` |
+| `hash` | the proving key's family: `Poseidon1`, `Poseidon2` or `blake3` | |
+| `n_ood_samples` | `1` (the runtime implements exactly one) | |
+
+The schedule comes from a cost study of the recursive verifier: blake3
+compressions, measured on 12 ZisK AIR shapes against a model validated on real
+proofs. Folding 4 bits per block comes within 2% of each AIR's own optimum.
+
+The setup refuses an AIR unless both of these reach 128 bits:
+
+- the WHIR soundness (`Pcs::total_security_bits`);
+- the PIOP soundness (`ml_piop_security_bits`, Schwartz–Zippel over `E`). This
+  covers the zerocheck (α batching, the `eq(r,·)` zero test, the skip round and
+  the Gruen rounds), the LogUp-GKR walk and its input reduction, and the opening
+  reduction (γ batching and its rounds). It comes to about 180 bits.
+
+## 2. Hash family
+
+| | Poseidon1 / Poseidon2 | blake3 |
+|---|---|---|
+| Transcript | `fields::Transcript` (arity-4 sponge) | `Blake3Transcript` |
+| Merkle arity | 4 (node = permutation of width 16) | 2 (node = one compression of 8 words) |
+| Leaf hash | `linear_hash` of the leaf's elements, in order | `hash_le64` of the leaf's elements |
+| Grinding hash | `Poseidon{1,2}_8` | `Blake3_8` |
+
+The trees have the same layout as the univariate trees: per-level zero padding
+up to the arity, and `merkletree` for building and `verify_mt` for checking.
+
+**`lastLevelVerification` (llv).** For each tree, the proof stores the level
+`llv` below the root, and each path stops there. The verifier checks once per
+tree that this level reduces to the root (`merkletreeReduce`). If the tree is
+shorter than `llv`, the effective llv is its height. If the effective llv is 0,
+the stored level is empty and the paths go up to the root.
+
+**Grinding.** It follows the same convention as the univariate verifier:
+
+1. Squeeze `c ∈ E`.
+2. The prover finds a `nonce` such that `H8([c₀, c₁, c₂, nonce, 0, 0, 0, 0])[0] < 2^(64−bits)`.
+3. Absorb `nonce`.
+
+At 0 bits nothing is squeezed or absorbed, and the nonce must be 0.
+**Query positions** always go through `grind_queries`, even at 0 bits:
+
+1. Squeeze `c`.
+2. Grind.
+3. Draw the positions from a **fresh** transcript, `put(c); put(nonce); get_permutations(t, bits)`.
+4. Absorb `nonce` into the main transcript.
+
+## 3. Encoding
+
+A base column `w` with 2^n values is encoded as the polynomial
+`g(x) = Σᵢ w[i]·xⁱ`. Its RS codeword is `g` evaluated on the coset
+`SHIFT·⟨ω_D⟩` of size 2^D, in natural order: position `j` is `SHIFT·ω_D^j`.
+This is the **value-to-coefficient identification**. There is no iNTT and no
+Möbius transform: the trace values are the coefficients. An extension column is
+encoded limb by limb.
+
+With this identification, the WHIR fold
+`f'(x²) = (1−r)·(f(x)+f(−x))/2 + r·(f(x)−f(−x))/(2x)`
+is exactly binding the multilinear MLE of the values to `X₁ = r`. Variable
+`X₁` is the LSB of the row index.
+
+## 4. Commitments
+
+- **Stage matrices**, in this order: stage 1, stage 2, …, constants (built at
+  setup, `<AIR>.mlconst.bin`), then the custom commits. Each is
+  **fibre-packed** with `k₁`: leaf `j`, for `j < 2^(D−k₁)`, holds the rows
+  `j + t·2^(D−k₁)` for `t in 0..2^k₁`, back to back, all columns in order.
+- **Φ**, the batched column `Φ = Σ_j δ^j·w_j` over the global column order
+  (stage columns, then constants, then customs), is **not committed**. Encoding
+  is linear, so the verifier rebuilds Φ's fibre from the stage fibres.
+- **Fold oracles `fᵢ`** (WHIR blocks `i < R`): the bound MLE, re-encoded in `E`
+  over 2^(D−i) points, with packing `k_{i+1}`.
+
+## 5. Transcript schedule
+
+A single transcript, of the AIR's family:
+
+```
+absorb  airgroup_id, air_id, n_bits; publics
+absorb  const root (if the AIR has constants); custom roots
+for each stage s = 1..:
+    absorb  stage-s root (if it has columns)
+    absorb  air values, airgroup values, proof values of stage s
+    absorb  challenges of stage s+1            (given, see §8)
+squeeze r ∈ E^n, α
+zerocheck:
+    if l = skip bits > 0:  absorb v (d·(2^l−1)+1 evals at Z=0..);  squeeze γ_skip
+    n−l Gruen rounds:      absorb [g(1)..g(d)]; squeeze λ_t
+bus (LogUp-GKR, if the AIR has one):
+    absorb p_out, q_out
+    per layer j = 0..K−1:  squeeze λ; j rounds {absorb [h(1),h(2)]; squeeze}; absorb 4 split values; squeeze μ
+    squeeze μ (p/q batching); n rounds {absorb [h(1)..h(d)]; squeeze}     → point v
+absorb  claims: for each column (global order), its value under each kernel
+grind   batching bits
+squeeze δ, γ
+n reduction rounds: absorb [g(1), g(2)]; squeeze u_t                    → point u
+WHIR, block i = 1..R (k = kᵢ):
+    k rounds: absorb [g(1), g(2)]; grind folding[i][r]; squeeze α
+    i < R:  absorb fᵢ root; grind ood[i]; squeeze z ∈ E^(n−Σk); absorb y₀
+    i = R:  absorb final polynomial (2^(n−Σk) values)
+    grind_queries(queries[i], tᵢ, bits) → indices;  squeeze γᵢ
+tail: n−Σk rounds: absorb [g(1), g(2)]; squeeze
+```
+
+`K = n + log₂(next_pow2(#bus terms))`. Kernels come in canonical order: one
+`Rot(s)` per opening offset, `Point(0)` if there is a first-row constraint,
+`Point(N−1)` if there is a last-row one, then one `BusRot(s)` per offset if
+there is a bus (`zerocheck::build_kernels`).
+
+**Query bits.** Block `i` draws leaf positions `p` over `D − (i−1) − kᵢ` bits.
+On block 1 the verifier opens every stage leaf `p` and rebuilds Φ's fibre as
+`Φ[t] = Σ_c δ^c·row_{p+t·2^(D−k₁)}[c]` before folding it.
+
+## 6. Proof (`MlProof`, bincode)
+
+| Field | Content |
+|---|---|
+| `airgroup_id, air_id, n_bits` | statement |
+| `stage_roots`, `const_root`, `custom_roots` | commitments (§4) |
+| `zerocheck_round_polys` | the skip round (if `l > 0`), then `n−l` Gruen rounds |
+| `bus` | `BusProof` (GKR layers + input reduction), if there is a bus |
+| `claims[col][kernel]` | `w̃_col` under each kernel; corner kernels are plain trace reads |
+| `batching_nonce` | §5 |
+| `reduction_round_polys` | `n × [g(1), g(2)]` |
+| `opening` | `WhirOpeningProof`: `stage_last_levels`, `blocks[R]`, `tail_round_polys`, `final_poly` |
+| `publics, challenges, air_values, airgroup_values, proof_values, global_instance_id` | statement / aggregation |
+
+`WhirBlock` contains:
+
+- `round_polys[k]` and `folding_nonces[k]`;
+- `fold_root`, `fold_last_level`, `ood_nonce` and `ood_answer` (empty on the last block);
+- `pow_nonce`;
+- `query_openings[tᵢ]`: a `First { leaves, paths }` (one fibre per stage)
+  opening on block 1, a `Fold { leaf, path }` opening afterwards.
+
+## 7. Verifier checks (`verify_air`, `Whir::verify`)
+
+1. Shape: the proof against the IR.
+2. Transcript replay (§5).
+3. Zerocheck: the round checks, then the final claim against the IR evaluated on
+   the claims matrix.
+4. Boundary constraints on the corner claims.
+5. Bus: the GKR layer checks; the reduction claim against the claims at the
+   `BusRot` kernels; `result·q_out·s_den == p_out·s_den + s_num·q_out`.
+6. Opening reduction: `σ = Σ δ^c γ^k claims[c][k]`, then `n` round checks, then
+   `Φ̃(u) = claim / W̃(u)` with `W̃(u) = Σ γ^k·K̃_k(u)`, each kernel MLE in closed form.
+7. WHIR:
+   - check the last levels;
+   - per block: rounds and grinding, the commit and OOD (or the final
+     polynomial), ground query positions, the Merkle openings, Φ's
+     fibre rebuilt from the stage fibres on block 1, and the fold of each fibre to `y_j`;
+   - accumulate `γ`-batched `eq(z)` and `pow(z_j)` weights;
+   - final check `claim == Φ̃_final(rs)·W(rs)`.
+
+## 8. Not yet part of the format
+
+- **Global challenges and aggregation.** The stage challenges (the bus `γ`)
+  come in from outside. The `prove-multilinear` flow uses a fixed dummy, and
+  nothing derives them from the stage-1 roots of every instance. Proofs mixing
+  univariate and multilinear basic AIRs, under univariate recursion, need:
+  - the multilinear seed aligned with the univariate per-instance transcript
+    (verkey and root1 instead of `(airgroup, air, n_bits)`);
+  - its stage-1 root fed into the same global challenge.
+
+  That is the next step (B2).
+- **Format changes deferred on purpose.** Both would land behind a version bump:
+  - targeted claims instead of the full `cols × kernels` matrix;
+  - fusing the GKR input layer with the zerocheck (one point instead of two).
+- **Zero knowledge.** There is no masking, as in the univariate prover.

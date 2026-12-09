@@ -1,7 +1,7 @@
 //! Prover-side Merkle tree that keeps all levels so sibling paths can be
 //! produced.
 
-use proofman_fields::{linear_hash_seq, Field, Goldilocks, Hash};
+use proofman_fields::{Field, Goldilocks, Hash};
 
 use crate::par::{map_range, map_slice};
 
@@ -31,12 +31,8 @@ impl MerkleTree {
         assert_eq!(arity as usize * DIGEST_CELLS, H::WIDTH, "arity * 4 must equal H::WIDTH");
 
         // Leaf digests.
-        let hash_leaf = |leaf: &Vec<Goldilocks>| -> [Goldilocks; DIGEST_CELLS] {
-            let st = linear_hash_seq::<Goldilocks, H>(leaf);
-            let mut d = [Goldilocks::ZERO; DIGEST_CELLS];
-            d.copy_from_slice(&st.as_ref()[..DIGEST_CELLS]);
-            d
-        };
+        // Through the trait: blake3's leaf digest is not a sponge absorb.
+        let hash_leaf = |leaf: &Vec<Goldilocks>| -> [Goldilocks; DIGEST_CELLS] { H::linear_hash(leaf) };
         let level = flatten_digests(map_slice(leaves, hash_leaf));
 
         let mut levels = vec![level];
@@ -85,7 +81,7 @@ impl MerkleTree {
     /// kernel hashes it with zero intermediate copies.
     pub fn from_flat_u64(input: &[u64], width: usize, arity: u64, hash: crate::pcs::MlHashFamily) -> Self {
         assert!(width > 0 && !input.is_empty() && input.len().is_multiple_of(width));
-        debug_assert_eq!(arity, 4, "C++ GL merkletree uses sponge width 16 == arity 4");
+        debug_assert_eq!(arity, hash.arity(), "the tree arity is the hash family's");
         let num_rows = (input.len() / width) as u64;
 
         // Full node buffer (all levels including per-level padding).
@@ -94,6 +90,7 @@ impl MerkleTree {
         let merkletree_c = match hash {
             crate::pcs::MlHashFamily::Poseidon1 => proofman_starks_lib_c::poseidon1_merkletree_c,
             crate::pcs::MlHashFamily::Poseidon2 => proofman_starks_lib_c::poseidon2_merkletree_c,
+            crate::pcs::MlHashFamily::Blake3 => proofman_starks_lib_c::blake3_merkletree_c,
         };
         merkletree_c(nodes.as_mut_ptr(), input.as_ptr(), width as u64, num_rows, arity, 1);
 
@@ -122,10 +119,17 @@ impl MerkleTree {
     }
 
     /// Sibling path for leaf `idx`: per level, the `arity − 1` sibling digests in position order.
-    pub fn path(&self, mut idx: u64) -> Vec<Vec<Goldilocks>> {
+    pub fn path(&self, idx: u64) -> Vec<Vec<Goldilocks>> {
+        self.path_llv(idx, 0)
+    }
+
+    /// [`path`](Self::path) stopping `llv` levels below the root, where the proof's
+    /// [`last_level`](Self::last_level) takes over.
+    pub fn path_llv(&self, mut idx: u64, llv: usize) -> Vec<Vec<Goldilocks>> {
         let arity = self.arity;
-        let mut mp = Vec::with_capacity(self.levels.len().saturating_sub(1));
-        for level in &self.levels[..self.levels.len() - 1] {
+        let n_levels = (self.levels.len() - 1).saturating_sub(llv);
+        let mut mp = Vec::with_capacity(n_levels);
+        for level in &self.levels[..n_levels] {
             let n_dig = (level.len() / DIGEST_CELLS) as u64;
             let group = idx / arity;
             let pos = idx % arity;
@@ -146,6 +150,16 @@ impl MerkleTree {
             idx = group;
         }
         mp
+    }
+
+    /// The digests a proof stores `llv` levels below the root (`llv` clamped to the
+    /// height); empty when that is 0, as paths then run up to the root.
+    pub fn last_level(&self, llv: usize) -> Vec<Goldilocks> {
+        let height = self.levels.len() - 1;
+        if llv.min(height) == 0 {
+            return Vec::new();
+        }
+        self.levels[height.saturating_sub(llv)].clone()
     }
 
     pub fn num_leaves(&self) -> usize {
@@ -188,8 +202,7 @@ mod tests {
             // partial_merkle_tree consumes leaf *digests*
             let mut digests = Vec::with_capacity(n * 4);
             for leaf in &leaves {
-                let st = linear_hash_seq::<Goldilocks, Poseidon1_16>(leaf);
-                digests.extend_from_slice(&st.as_ref()[..4]);
+                digests.extend_from_slice(&<Poseidon1_16 as Hash<Goldilocks>>::linear_hash(leaf));
             }
             let expected = partial_merkle_tree::<Goldilocks, Poseidon1_16>(&digests, n as u64, 4);
             assert_eq!(tree.root(), expected, "n = {n}");

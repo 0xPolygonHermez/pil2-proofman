@@ -1,21 +1,10 @@
-//! Multilinear STARK primitives: Basefold polynomial commitment + sumcheck PIOP.
+//! Multilinear STARK for one AIR instance: zerocheck (with univariate skip) and
+//! LogUp-GKR, reduced to one opening of the batched column `Φ`, proven
+//! with the WHIR polynomial commitment scheme over Goldilocks and its cubic
+//! extension, for the Poseidon1, Poseidon2 and blake3 families.
 //!
-//! This crate implements the protocol described in `docs/multilinear-pcs.md` and
-//! `docs/multilinear-STARK.md`:
-//!
-//! - Trace columns with `2^n` rows are viewed as multilinear polynomials over the
-//!   Boolean hypercube `{0,1}^n` (variable 1 = least-significant bit of the row index).
-//! - Columns are committed via **Basefold**: the raw column values are the
-//!   *coefficients* of a univariate polynomial of degree `< 2^n`, Reed–Solomon
-//!   encoded on a coset of size `2^(n + log_blowup)` and Merkle-committed.
-//! - Constraints are proven with a **zerocheck** (sumcheck of `eq(r,·) · C_α`),
-//!   which terminates in column evaluation claims at a random point.
-//! - Evaluation claims (including virtual shifted-column claims, via rotation
-//!   kernels) are discharged with a batched Basefold opening: a degree-2 sumcheck
-//!   run in lockstep with the FRI folding cascade, sharing challenges.
-//!
-//! Everything is pure Rust on top of the `fields` crate (Goldilocks + cubic
-//! extension, Poseidon2 Merkle trees and Fiat–Shamir transcript).
+//! `README.md` is a tour of the code; `SPEC.md` pins the proof format and the
+//! transcript other provers and verifiers must follow.
 
 mod encoding;
 mod eq;

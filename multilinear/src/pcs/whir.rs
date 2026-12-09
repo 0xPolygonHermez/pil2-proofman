@@ -26,13 +26,10 @@
 //! over all `n` variables (blocks of `k` + a `n − R·k` tail), ending in the
 //! single check `claim == Φ̃(rs)·W(rs)`.
 //!
-//! Parameters: fixed folding factor `k`; per-block query counts from
-//! `MlParams.whir_query_schedule` (the soundness-driven schedule pinned by the
-//! setup — the improving rate lets later blocks spend far fewer queries), with
-//! uniform `MlParams.n_queries` as the fallback when no schedule is set; and
-//! `MlParams.grinding_bits` of proof-of-work per block, ground into the
-//! transcript right before the query positions are drawn. Correctness is
-//! gated by the roundtrip/tamper tests below.
+//! Φ is never committed: the stage trees are fibre-packed with `k₁`, so block 1
+//! opens each stage's fibre at the queried position and rebuilds Φ's fibre with
+//! the δ powers. Fold schedule, per-block queries, grinding per phase and
+//! `lastLevelVerification` are pinned by the setup in `MlParams` (see `SPEC.md`).
 //!
 //! [`MlPcs`]: crate::pcs::MlPcs
 
@@ -47,7 +44,7 @@ use crate::pcs::MlPcs;
 use crate::sumcheck::{verifier_sumcheck_round, ProductOracle, SumcheckOracle};
 use crate::transcript::MlTranscript;
 
-use super::common::{fold_pair, verify_mt_leaf, MlParams, MERKLE_ARITY};
+use super::common::{check_last_level, fold_pair, verify_mt_leaf, MlParams};
 
 /// WHIR-specific parameters.
 #[derive(Debug, Clone, Copy)]
@@ -100,19 +97,16 @@ pub fn fold_schedule(params: &MlParams, n: usize) -> Result<Vec<usize>, MlError>
     Ok(schedule)
 }
 
-/// A WHIR commitment to a stage matrix: a Merkle tree over `2^k`-packed
-/// fold-fiber leaves, kept as one **flat row-major canonical-`u64` buffer**
-/// (leaf `j` = `leaves[j·leaf_width..(j+1)·leaf_width]` =
-/// `[cw_c[j + t·half] per column c, for t in 0..2^k]`, `half` = leaf count).
-/// The flat layout comes straight from the C++ NTT output with a single
-/// parallel gather — no per-column codeword copy exists on the hot path.
+/// A WHIR commitment to a stage matrix: a Merkle tree whose leaf `j` is the fold
+/// fibre block 1 reads, the `2^k₁` rows `j + t·2^(D−k₁)` of the RS-encoded matrix
+/// (all columns each), kept as one flat canonical-`u64` buffer.
 pub struct WhirCommitment {
     pub leaves: Vec<u64>,
-    pub leaf_width: usize,
     pub n_cols: usize,
+    /// Fibre packing `k₁`: rows per leaf `2^k₁`.
+    pub k: usize,
     pub tree: MerkleTree,
     pub n0_bits: usize,
-    pub folding_factor: usize,
 }
 
 impl WhirCommitment {
@@ -124,75 +118,55 @@ impl WhirCommitment {
         self.n_cols
     }
 
-    /// Leaf `j` as field elements (a query opening: `2^k` positions × columns).
-    pub fn leaf(&self, j: u64) -> Vec<Goldilocks> {
-        let s = j as usize * self.leaf_width;
-        self.leaves[s..s + self.leaf_width].iter().map(|&v| Goldilocks::new(v)).collect()
+    /// Values per leaf: `2^k₁` rows of `n_cols`.
+    pub fn leaf_width(&self) -> usize {
+        self.n_cols << self.k
     }
 
-    /// Per-column codewords, reassembled from the packed leaves — setup-time
-    /// only (`.mlconst.bin` serialization keeps the column-major format).
-    fn codewords(&self) -> Vec<Vec<Goldilocks>> {
-        let half = self.leaves.len() / self.leaf_width;
-        let n0 = 1usize << self.n0_bits;
-        debug_assert_eq!(half << self.folding_factor, n0);
-        (0..self.n_cols)
-            .map(|c| {
-                (0..n0)
-                    .map(|i| {
-                        let (t, j) = (i / half, i % half);
-                        Goldilocks::new(self.leaves[j * self.leaf_width + t * self.n_cols + c])
-                    })
-                    .collect()
-            })
-            .collect()
+    /// Leaf `p` as field elements (one block-1 query opening), rows in fibre order.
+    pub fn leaf(&self, p: u64) -> Vec<Goldilocks> {
+        let w = self.leaf_width();
+        let s = p as usize * w;
+        self.leaves[s..s + w].iter().map(|&v| Goldilocks::new(v)).collect()
     }
 
-    /// Serialize as a `.mlconst.bin` proving-key artifact. Stores the
-    /// column-major codewords + tree + shape (the historical format); the
-    /// `2^k`-packed leaves are rebuilt on load.
+    /// Serialize as a `.mlconst.bin` proving-key artifact.
     pub fn save(&self, path: &std::path::Path) -> Result<(), MlError> {
-        let codewords = self.codewords();
-        let payload = (self.n0_bits, self.folding_factor, &codewords, &self.tree);
+        let payload = (self.n0_bits, self.n_cols, self.k, &self.leaves, &self.tree);
         let bytes = bincode::serde::encode_to_vec(payload, bincode::config::standard())
             .map_err(|e| MlError::Io(format!("serializing WHIR commitment: {e}")))?;
         std::fs::write(path, bytes).map_err(|e| MlError::Io(format!("writing {}: {e}", path.display())))
     }
 
-    /// Load a commitment written by [`save`](Self::save), rebuilding the leaves.
+    /// Load a commitment written by [`save`](Self::save).
     pub fn load(path: &std::path::Path) -> Result<Self, MlError> {
         let bytes = std::fs::read(path).map_err(|e| MlError::Io(format!("reading {}: {e}", path.display())))?;
-        let ((n0_bits, folding_factor, codewords, tree), _): ((usize, usize, Vec<Vec<Goldilocks>>, MerkleTree), _) =
+        let ((n0_bits, n_cols, k, leaves, tree), _): ((usize, usize, usize, Vec<u64>, MerkleTree), _) =
             bincode::serde::decode_from_slice(&bytes, bincode::config::standard())
                 .map_err(|e| MlError::Io(format!("decoding WHIR commitment: {e}")))?;
-        let n_cols = codewords.len();
-        let (leaves, leaf_width) = pack_base_kary_flat(&codewords, folding_factor);
-        Ok(WhirCommitment { leaves, leaf_width, n_cols, tree, n0_bits, folding_factor })
+        Ok(WhirCommitment { leaves, n_cols, k, tree, n0_bits })
     }
 }
 
-/// Pack column-major base-field codewords into flat `2^k`-ary Merkle leaves
-/// (see [`WhirCommitment`] for the layout). Load-path / test helper — the
-/// commit hot path gathers the same layout from the row-major NTT output.
-fn pack_base_kary_flat(codewords: &[Vec<Goldilocks>], k: usize) -> (Vec<u64>, usize) {
-    use proofman_fields::PrimeField64;
-    let ncols = codewords.len();
+/// Gather a row-major codeword matrix into fold-fibre leaves: leaf `j` is rows
+/// `j + t·2^(D−k)` for `t in 0..2^k`, back to back.
+fn pack_rows_fibre(rows: &[u64], n_cols: usize, k: usize) -> Vec<u64> {
     let group = 1usize << k;
-    let half = codewords[0].len() / group;
-    let width = group * ncols;
-    let mut out = vec![0u64; codewords[0].len() * ncols];
+    let n_rows = rows.len() / n_cols;
+    let half = n_rows / group;
+    let width = n_cols * group;
+    let mut out = vec![0u64; rows.len()];
     crate::par::for_each_chunk_aligned_mut(&mut out, width, |start, chunk| {
         let first = start / width;
         for (local, leaf) in chunk.chunks_exact_mut(width).enumerate() {
             let j = first + local;
             for t in 0..group {
-                for (c, cw) in codewords.iter().enumerate() {
-                    leaf[t * ncols + c] = cw[j + t * half].as_canonical_u64();
-                }
+                let r = (j + t * half) * n_cols;
+                leaf[t * n_cols..(t + 1) * n_cols].copy_from_slice(&rows[r..r + n_cols]);
             }
         }
     });
-    (out, width)
+    out
 }
 
 /// Pack an extension codeword into flat `2^k`-ary Merkle leaves (3 canonical
@@ -285,9 +259,9 @@ fn fold_leaf_query(leaf: &[Ext], dom_bits: usize, base_pos: u64, rs: &[Ext]) -> 
 /// One query opening of the oracle `f_{i-1}` that block `i` reads.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum WhirOracleOpening {
-    /// Block 1 reads `Φ` via its per-stage-matrix `2^k`-packed leaves + paths;
-    /// the verifier column-combines them into `Φ`'s fold fiber.
-    Stage { leaves: Vec<Vec<Goldilocks>>, paths: Vec<Vec<Vec<Goldilocks>>> },
+    /// Block 1 reads Φ through the stage matrices: each one's fibre leaf `p`
+    /// (`2^k₁` rows) and its path; the verifier rebuilds Φ's fibre with δ.
+    First { leaves: Vec<Vec<Goldilocks>>, paths: Vec<Vec<Vec<Goldilocks>>> },
     /// Block `i ≥ 2` reads the re-encoded oracle `f_{i-1}`: one `2^k` ext fiber + path.
     Fold { leaf: Vec<Ext>, path: Vec<Vec<Goldilocks>> },
 }
@@ -297,12 +271,17 @@ pub enum WhirOracleOpening {
 pub struct WhirBlock {
     /// `k` degree-2 sumcheck round polynomials as `[g(1), g(2)]` (Tweak 1).
     pub round_polys: Vec<[Ext; 2]>,
-    /// OOD answer `y_0 = ĝ_i(z_0)`; `None` on the last block (no commit).
-    pub ood_answer: Option<Ext>,
+    /// Proof-of-work nonce before each round challenge (0 when that round grinds 0 bits).
+    pub folding_nonces: Vec<u64>,
     /// Merkle root of the re-encoded oracle `f_i`; `None` on the last block.
     pub fold_root: Option<[Goldilocks; 4]>,
-    /// Proof-of-work nonce grinding this block's query indices
-    /// (0 when `grinding_bits == 0`).
+    /// `f_i`'s tree `llv` levels below the root; empty on the last block or when `llv = 0`.
+    pub fold_last_level: Vec<Goldilocks>,
+    /// Proof-of-work nonce before the OOD point (0 on the last block or at 0 bits).
+    pub ood_nonce: u64,
+    /// OOD answer `y_0 = ĝ_i(z_0)`; `None` on the last block (no commit).
+    pub ood_answer: Option<Ext>,
+    /// Proof-of-work nonce of this block's query positions (0 at 0 bits).
     pub pow_nonce: u64,
     /// `tᵢ` query openings against `f_{i-1}`.
     pub query_openings: Vec<WhirOracleOpening>,
@@ -329,6 +308,8 @@ pub(crate) fn block_query_counts(params: &MlParams, n_rounds: usize) -> Result<V
 /// A WHIR opening proof.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct WhirOpeningProof {
+    /// Each stage tree's level `llv` below its root (empty when `llv = 0`), in matrix order.
+    pub stage_last_levels: Vec<Vec<Goldilocks>>,
     pub blocks: Vec<WhirBlock>,
     /// `n − R·k` tail sumcheck rounds on the in-clear final polynomial.
     pub tail_round_polys: Vec<[Ext; 2]>,
@@ -347,44 +328,15 @@ impl MlPcs for Whir {
         assert!(!columns.is_empty());
         let n = columns[0].len();
         assert!(columns.iter().all(|c| c.len() == n));
-        let ncols = columns.len();
-
-        // The commitment's leaf packing serves block 1's queries: k = k₁.
+        let n_cols = columns.len();
         let k = fold_schedule(params, n.trailing_zeros() as usize).expect("invalid fold schedule")[0];
-        // Row-major extended matrix straight from the batched C++ NTT.
+        // Row-major extended matrix from the batched C++ NTT, regrouped into fold fibres.
         let rows = encode_columns_rows(columns, params.log_blowup);
-        let n0 = rows.len() / ncols;
-        assert!(
-            n0 >= (1 << k) && n0.is_multiple_of(1 << k),
-            "round-0 domain 2^{} too small for folding factor {k}",
-            n0.trailing_zeros()
-        );
-
-        // Gather the 2^k fold fibers into flat leaves: leaf `j`, segment `t`
-        // is row `j + t·half` — a contiguous `ncols` strip of the NTT output.
-        let group = 1usize << k;
-        let half = n0 / group;
-        let leaf_width = group * ncols;
-        let mut leaves = vec![0u64; n0 * ncols];
-        crate::par::for_each_chunk_aligned_mut(&mut leaves, leaf_width, |start, chunk| {
-            let first = start / leaf_width;
-            for (local, leaf) in chunk.chunks_exact_mut(leaf_width).enumerate() {
-                let j = first + local;
-                for t in 0..group {
-                    let row = (j + t * half) * ncols;
-                    leaf[t * ncols..(t + 1) * ncols].copy_from_slice(&rows[row..row + ncols]);
-                }
-            }
-        });
-        let tree = MerkleTree::from_flat_u64(&leaves, leaf_width, MERKLE_ARITY, params.hash);
-        WhirCommitment {
-            leaves,
-            leaf_width,
-            n_cols: ncols,
-            tree,
-            n0_bits: n0.trailing_zeros() as usize,
-            folding_factor: k,
-        }
+        let n0 = rows.len() / n_cols;
+        let leaves = pack_rows_fibre(&rows, n_cols, k);
+        drop(rows);
+        let tree = MerkleTree::from_flat_u64(&leaves, n_cols << k, params.hash.arity(), params.hash);
+        WhirCommitment { leaves, n_cols, k, tree, n0_bits: n0.trailing_zeros() as usize }
     }
 
     fn commitment_root(commitment: &WhirCommitment) -> [Goldilocks; 4] {
@@ -411,17 +363,17 @@ impl MlPcs for Whir {
         let n0_bits = params.n0_bits(n);
         assert!(n0_bits <= 32, "domain 2^{n0_bits} exceeds the 2-adic root table");
         let ks = fold_schedule(params, n).expect("invalid fold schedule");
+        assert!(matrices.iter().all(|m| m.k == ks[0]), "a stage was packed for a different first fold");
         let n_rounds = ks.len();
         let fold_vars: usize = ks.iter().sum();
         let schedule = block_query_counts(params, n_rounds).expect("invalid query schedule");
+        let (hash, llv) = (params.hash, params.last_level_verification);
 
         let mut oracle = ProductOracle::new(phi_table, eq_evals(point));
         let mut blocks: Vec<WhirBlock> = Vec::with_capacity(n_rounds);
         let mut final_poly: Vec<Ext> = Vec::new();
 
-        // The oracle `f_{i-1}` that block `i` queries: `None` = the stage matrices
-        // (`Φ`, block 1); `Some((flat leaves, leaf width, tree, dom_bits))` = a
-        // re-encoded ext oracle.
+        // The oracle `f_{i-1}` that block `i ≥ 2` queries: (flat leaves, leaf width, tree, dom_bits).
         let mut prev_fold: Option<(Vec<u64>, usize, MerkleTree, usize)> = None;
 
         // Variables folded so far: Σ_{j<i} k_j entering block i.
@@ -430,24 +382,26 @@ impl MlPcs for Whir {
             let k = ks[i - 1];
             let prev_dom_bits = if i == 1 { n0_bits } else { prev_fold.as_ref().unwrap().3 };
 
-            // (1) k degree-2 sumcheck rounds.
+            // (1) k degree-2 sumcheck rounds, each challenge optionally ground.
             let mut round_polys = Vec::with_capacity(k);
-            let mut alphas = Vec::with_capacity(k);
-            for _ in 0..k {
+            let mut folding_nonces = Vec::with_capacity(k);
+            for r in 0..k {
                 let evals = oracle.round_evals();
                 transcript.absorb_ext(&evals[1]);
                 transcript.absorb_ext(&evals[2]);
                 round_polys.push([evals[1], evals[2]]);
+                folding_nonces.push(transcript.grind(params.grinding.folding(i - 1, r)));
                 let a = transcript.challenge();
                 oracle.bind(a);
-                alphas.push(a);
             }
             folded += k;
             let m_i = n - folded;
 
             // (2) STIR re-encode + commit f_i (blocks < R), or send final_poly (last).
             let mut ood_answer = None;
+            let mut ood_nonce = 0;
             let mut fold_root = None;
+            let mut fold_last_level = Vec::new();
             let mut committed: Option<(Vec<u64>, usize, MerkleTree, usize)> = None;
             let mut ood_eq: Option<Vec<Ext>> = None;
             if i < n_rounds {
@@ -457,11 +411,13 @@ impl MlPcs for Whir {
                 debug_assert_eq!(cw_i.len(), 1usize << dom_bits_i);
                 // The new tree's leaf packing serves block i+1's queries: k_{i+1}.
                 let (leaves_i, width_i) = pack_ext_kary_flat(&cw_i, ks[i]);
-                let tree_i = MerkleTree::from_flat_u64(&leaves_i, width_i, MERKLE_ARITY, params.hash);
+                let tree_i = MerkleTree::from_flat_u64(&leaves_i, width_i, hash.arity(), hash);
                 transcript.absorb_root(&tree_i.root());
                 fold_root = Some(tree_i.root());
+                fold_last_level = tree_i.last_level(llv);
                 // OOD on g_i: evaluate as `Σ_b a(b)·eq(b, z)` so the eq table is
                 // shared with the batching step below.
+                ood_nonce = transcript.grind(params.grinding.ood(i - 1));
                 let z = transcript.challenges(m_i);
                 let eqz = eq_evals(&z);
                 let y0 = crate::par::map_chunks(oracle.a.len(), |s, e| {
@@ -482,32 +438,30 @@ impl MlPcs for Whir {
                 transcript.absorb_exts(&final_poly);
             }
 
-            // (3) Grinding, then batching randomness. The nonce is absorbed
-            // before γ, so both γ and the query positions depend on it.
-            let pow_nonce = transcript.grind(params.grinding_bits);
+            // (3) Ground query positions (fibre indices of f_{i-1}), then the batching randomness γ.
+            let t = schedule[i - 1];
+            let fiber_bits = prev_dom_bits - k;
+            let (pow_nonce, positions) =
+                transcript.grind_queries(params.grinding.queries(i - 1), t as u64, fiber_bits as u64);
             let gamma = transcript.challenge();
 
-            // (4) Queries on f_{i-1}; accumulate the γ-power kernels into `oracle.b`.
-            let t = schedule[i - 1];
-            let positions = transcript.query_indices(t as u64, (prev_dom_bits - k) as u64);
-            let mut query_openings = Vec::with_capacity(positions.len());
-            for &p in &positions {
-                match &prev_fold {
-                    None => {
-                        // Block 1: open each stage matrix.
-                        let leaves: Vec<Vec<Goldilocks>> = matrices.iter().map(|m| m.leaf(p)).collect();
-                        let paths: Vec<Vec<Vec<Goldilocks>>> = matrices.iter().map(|m| m.tree.path(p)).collect();
-                        query_openings.push(WhirOracleOpening::Stage { leaves, paths });
-                    }
+            // (4) Openings on f_{i-1}; accumulate the γ-power kernels into `oracle.b`.
+            let query_openings: Vec<WhirOracleOpening> = positions
+                .iter()
+                .map(|&p| match &prev_fold {
+                    None => WhirOracleOpening::First {
+                        leaves: matrices.iter().map(|m| m.leaf(p)).collect(),
+                        paths: matrices.iter().map(|m| m.tree.path_llv(p, llv)).collect(),
+                    },
                     Some((leaves, width, tree, _)) => {
                         let s = p as usize * width;
-                        query_openings.push(WhirOracleOpening::Fold {
+                        WhirOracleOpening::Fold {
                             leaf: unpack_ext_flat(&leaves[s..s + width], k),
-                            path: tree.path(p),
-                        });
+                            path: tree.path_llv(p, llv),
+                        }
                     }
-                }
-            }
+                })
+                .collect();
 
             // OOD term (γ^1), then query terms (γ^2, γ^3, …) — same power schedule
             // whether or not this block has an OOD (last block skips the γ^1 slot).
@@ -537,7 +491,16 @@ impl MlPcs for Whir {
                 });
             }
 
-            blocks.push(WhirBlock { round_polys, ood_answer, fold_root, pow_nonce, query_openings });
+            blocks.push(WhirBlock {
+                round_polys,
+                folding_nonces,
+                fold_root,
+                fold_last_level,
+                ood_nonce,
+                ood_answer,
+                pow_nonce,
+                query_openings,
+            });
             prev_fold = committed;
         }
 
@@ -552,7 +515,12 @@ impl MlPcs for Whir {
             oracle.bind(a);
         }
 
-        WhirOpeningProof { blocks, tail_round_polys, final_poly }
+        WhirOpeningProof {
+            stage_last_levels: matrices.iter().map(|m| m.tree.last_level(llv)).collect(),
+            blocks,
+            tail_round_polys,
+            final_poly,
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -574,6 +542,7 @@ impl MlPcs for Whir {
         let n_rounds = ks.len();
         let fold_vars: usize = ks.iter().sum();
         let schedule = block_query_counts(params, n_rounds)?;
+        let (hash, llv) = (params.hash, params.last_level_verification);
 
         // Structural checks.
         if proof.blocks.len() != n_rounds {
@@ -585,8 +554,19 @@ impl MlPcs for Whir {
         if proof.final_poly.len() != 1usize << (n - fold_vars) {
             return Err(MlError::Malformed("final polynomial has wrong length".into()));
         }
-        if column_coeffs.len() != total_cols {
+        if column_coeffs.len() != total_cols || stage_roots.len() != stage_n_cols.len() {
             return Err(MlError::Malformed("column coefficient count mismatch".into()));
+        }
+        if proof.stage_last_levels.len() != stage_roots.len() {
+            return Err(MlError::Malformed("stage last-level count mismatch".into()));
+        }
+
+        // Stored last levels must reduce to their roots (once per tree).
+        let stage_leaves = 1u64 << (n0_bits - ks[0]);
+        for (m, (root, ll)) in stage_roots.iter().zip(proof.stage_last_levels.iter()).enumerate() {
+            if !check_last_level(hash, root, ll, stage_leaves, llv) {
+                return Err(MlError::MerklePath(format!("stage {m}: last level does not reduce to the root")));
+            }
         }
 
         // Accumulated weight `W = Σ coeff·kernel(rs[offset..])`, seeded with eq(u).
@@ -603,8 +583,8 @@ impl MlPcs for Whir {
 
         let mut claim = sigma;
         let mut rs: Vec<Ext> = Vec::with_capacity(n);
-        // f_{i-1} root for i ≥ 2 (the previous block's fold_root); dom_bits[i-1].
-        let mut prev_fold_root: Option<[Goldilocks; 4]> = None;
+        // f_{i-1}'s root and last level for i ≥ 2 (the previous block's), and its domain bits.
+        let mut prev_fold: Option<([Goldilocks; 4], &[Goldilocks])> = None;
         let mut prev_dom_bits = n0_bits;
 
         // Variables folded so far: Σ_{j<i} k_j entering block i.
@@ -613,15 +593,18 @@ impl MlPcs for Whir {
             let k = ks[i - 1];
             let group = 1usize << k;
             let block = &proof.blocks[i - 1];
-            if block.round_polys.len() != k {
-                return Err(MlError::Malformed(format!("block {i}: expected {k} round polys")));
+            if block.round_polys.len() != k || block.folding_nonces.len() != k {
+                return Err(MlError::Malformed(format!("block {i}: expected {k} round polys and nonces")));
             }
 
             // (1) k sumcheck rounds.
             let mut alphas = Vec::with_capacity(k);
-            for ev in &block.round_polys {
+            for (r, ev) in block.round_polys.iter().enumerate() {
                 transcript.absorb_ext(&ev[0]);
                 transcript.absorb_ext(&ev[1]);
+                if !transcript.verify_grind(block.folding_nonces[r], params.grinding.folding(i - 1, r)) {
+                    return Err(MlError::FinalCheck(format!("block {i} round {r}: proof-of-work check failed")));
+                }
                 let a = transcript.challenge();
                 claim = verifier_sumcheck_round(claim, &ev[..], a, rs.len())?;
                 rs.push(a);
@@ -636,27 +619,36 @@ impl MlPcs for Whir {
                 let root =
                     block.fold_root.ok_or_else(|| MlError::Malformed(format!("block {i}: missing fold root")))?;
                 transcript.absorb_root(&root);
+                let leaves = 1u64 << (n0_bits - i - ks[i]);
+                if !check_last_level(hash, &root, &block.fold_last_level, leaves, llv) {
+                    return Err(MlError::MerklePath(format!("block {i}: last level does not reduce to the root")));
+                }
+                if !transcript.verify_grind(block.ood_nonce, params.grinding.ood(i - 1)) {
+                    return Err(MlError::FinalCheck(format!("block {i}: OOD proof-of-work check failed")));
+                }
                 let z = transcript.challenges(m_i);
                 let y0 =
                     block.ood_answer.ok_or_else(|| MlError::Malformed(format!("block {i}: missing OOD answer")))?;
                 transcript.absorb_ext(&y0);
                 z0 = Some(z);
             } else {
-                if block.fold_root.is_some() || block.ood_answer.is_some() {
+                if block.fold_root.is_some()
+                    || block.ood_answer.is_some()
+                    || block.ood_nonce != 0
+                    || !block.fold_last_level.is_empty()
+                {
                     return Err(MlError::Malformed("last block must not commit / OOD".into()));
                 }
                 transcript.absorb_exts(&proof.final_poly);
             }
 
-            // (3) Grinding, then γ — mirrors the prover's transcript order.
-            if !transcript.verify_grind(block.pow_nonce, params.grinding_bits) {
-                return Err(MlError::FinalCheck(format!("block {i}: proof-of-work check failed")));
-            }
-            let gamma = transcript.challenge();
-
-            // (4) queries on f_{i-1}: verify openings, fold to y_j, accumulate.
+            // (3) Ground query positions, then γ — mirrors the prover's transcript order.
             let t = schedule[i - 1];
-            let positions = transcript.query_indices(t as u64, (prev_dom_bits - k) as u64);
+            let fiber_bits = prev_dom_bits - k;
+            let positions = transcript
+                .verify_grind_queries(block.pow_nonce, params.grinding.queries(i - 1), t as u64, fiber_bits as u64)
+                .ok_or_else(|| MlError::FinalCheck(format!("block {i}: proof-of-work check failed")))?;
+            let gamma = transcript.challenge();
             if block.query_openings.len() != positions.len() {
                 return Err(MlError::Malformed(format!("block {i}: query count mismatch")));
             }
@@ -669,51 +661,44 @@ impl MlPcs for Whir {
             }
 
             for (&p, opening) in positions.iter().zip(block.query_openings.iter()) {
-                let fiber = match opening {
-                    WhirOracleOpening::Stage { leaves, paths } => {
-                        if i != 1 {
-                            return Err(MlError::Malformed(format!("block {i}: unexpected stage opening")));
-                        }
+                let fiber = match (opening, &prev_fold) {
+                    (WhirOracleOpening::First { leaves, paths }, None) => {
                         if leaves.len() != stage_roots.len() || paths.len() != stage_roots.len() {
                             return Err(MlError::Malformed(format!("block {i}: stage opening count mismatch")));
                         }
-                        let mut fib = vec![Ext::ZERO; group];
+                        // Φ's fibre, rebuilt from the stage fibres with the δ powers.
+                        let mut fiber = vec![Ext::ZERO; group];
                         let mut col_idx = 0;
                         for (m, ((leaf, path), &n_cols)) in
                             leaves.iter().zip(paths.iter()).zip(stage_n_cols.iter()).enumerate()
                         {
-                            if leaf.len() != group * n_cols {
+                            if leaf.len() != n_cols << k {
                                 return Err(MlError::Malformed(format!("block {i}: stage {m} leaf length")));
                             }
-                            if !verify_mt_leaf(params.hash, &stage_roots[m], path, p, leaf, MERKLE_ARITY) {
+                            let ll = &proof.stage_last_levels[m];
+                            if !verify_mt_leaf(hash, &stage_roots[m], ll, path, p, leaf, stage_leaves, llv) {
                                 return Err(MlError::MerklePath(format!("block {i}, stage {m}, pos {p}")));
                             }
-                            for (tt, fb) in fib.iter_mut().enumerate() {
-                                for c in 0..n_cols {
-                                    *fb += column_coeffs[col_idx + c] * leaf[tt * n_cols + c];
+                            for (f, row) in fiber.iter_mut().zip(leaf.chunks_exact(n_cols)) {
+                                for (c, v) in row.iter().enumerate() {
+                                    *f += column_coeffs[col_idx + c] * *v;
                                 }
                             }
                             col_idx += n_cols;
                         }
-                        fib
+                        fiber
                     }
-                    WhirOracleOpening::Fold { leaf, path } => {
-                        if i == 1 {
-                            return Err(MlError::Malformed("block 1: unexpected fold opening".into()));
-                        }
+                    (WhirOracleOpening::Fold { leaf, path }, Some((root, ll))) => {
                         if leaf.len() != group {
                             return Err(MlError::Malformed(format!("block {i}: fold leaf length")));
                         }
-                        let root = prev_fold_root.expect("prev fold root set for i>=2");
-                        let mut flat = Vec::with_capacity(group * 3);
-                        for v in leaf {
-                            flat.extend_from_slice(&v.value);
-                        }
-                        if !verify_mt_leaf(params.hash, &root, path, p, &flat, MERKLE_ARITY) {
+                        let flat: Vec<Goldilocks> = leaf.iter().flat_map(|v| v.value).collect();
+                        if !verify_mt_leaf(hash, root, ll, path, p, &flat, 1u64 << fiber_bits, llv) {
                             return Err(MlError::MerklePath(format!("block {i}, fold oracle, pos {p}")));
                         }
                         leaf.clone()
                     }
+                    _ => return Err(MlError::Malformed(format!("block {i}: wrong opening kind"))),
                 };
                 let y_j = fold_leaf_query(&fiber, prev_dom_bits, p, &alphas);
                 gpow *= gamma;
@@ -722,7 +707,7 @@ impl MlPcs for Whir {
                 weight.push(Term { offset: folded, coeff: gpow, kind: Kind::Pow(zj) });
             }
 
-            prev_fold_root = block.fold_root;
+            prev_fold = block.fold_root.map(|r| (r, block.fold_last_level.as_slice()));
             if i < n_rounds {
                 prev_dom_bits = n0_bits - i;
             }
@@ -780,7 +765,8 @@ mod tests {
             whir_query_schedule: vec![],
             whir_fold_schedule: vec![],
             log_final_poly_len: log_final,
-            grinding_bits: 0,
+            grinding: Default::default(),
+            last_level_verification: 0,
             univariate_skip_bits: 0,
             target_security_bits: 128,
             n_ood_samples: 1,
@@ -1003,23 +989,80 @@ mod tests {
         let col = random_col(1 << n);
         let stage_cols = vec![vec![col.clone()]];
         let mut s = setup(n, &stage_cols, &p);
-        // Corrupt the committed codeword and rebuild the tree/leaves + root so paths
-        // still verify but the folded values disagree with the honest claim.
-        let mut codewords = s.mats[0].codewords();
-        let n0 = codewords[0].len();
-        for v in &mut codewords[0][..n0 / 2] {
-            *v += Goldilocks::ONE;
+        // Corrupt half of the committed codeword and rebuild the tree + root so paths
+        // still verify but the fibres disagree with the honest claim.
+        let n0 = 1usize << s.mats[0].n0_bits;
+        for r in 0..n0 / 2 {
+            let v = Goldilocks::new(s.mats[0].leaves[r]) + Goldilocks::ONE;
+            s.mats[0].leaves[r] = v.as_canonical_u64();
         }
-        let k = s.mats[0].folding_factor;
-        let (leaves, leaf_width) = pack_base_kary_flat(&codewords, k);
-        s.mats[0].tree = MerkleTree::from_flat_u64(&leaves, leaf_width, MERKLE_ARITY, p.hash);
-        s.mats[0].leaves = leaves;
-        s.mats[0].leaf_width = leaf_width;
+        let width = s.mats[0].leaf_width();
+        s.mats[0].tree = MerkleTree::from_flat_u64(&s.mats[0].leaves, width, p.hash.arity(), p.hash);
         s.roots[0] = s.mats[0].root();
         // Note: `s.phi_table`/claims are the *honest* ones (from the clean columns),
         // so the corrupted commitment must be rejected by the query fold check.
         let proof = open(n, &s, &p);
         assert!(verify(n, &s, &p, &proof, s.sigma).is_err(), "corrupted codeword must fail");
+    }
+
+    /// blake3 trees, stored last levels and grinding at every phase.
+    #[test]
+    fn opening_roundtrip_blake3_llv_grinding() {
+        let n = 12;
+        for hash in [MlHashFamily::Blake3, MlHashFamily::Poseidon2] {
+            let p = MlParams {
+                hash,
+                last_level_verification: 3,
+                whir_fold_schedule: vec![4, 4, 2],
+                whir_query_schedule: vec![9, 5, 3],
+                grinding: crate::pcs::MlGrinding {
+                    batching: 0,
+                    // The tampered phases grind 20 bits, so a wrong nonce passes with ≤ 2^-20.
+                    folding: vec![vec![2, 0, 0, 1], vec![0, 3, 0, 0], vec![20, 1]],
+                    ood: vec![20, 2],
+                    queries: vec![20, 4, 2],
+                },
+                ..params(2, 8)
+            };
+            let stage_cols = vec![
+                (0..3).map(|_| random_col(1 << n)).collect::<Vec<_>>(),
+                (0..2).map(|_| random_col(1 << n)).collect::<Vec<_>>(),
+            ];
+            let s = setup(n, &stage_cols, &p);
+            let proof = open(n, &s, &p);
+            assert!(!proof.stage_last_levels[0].is_empty() && !proof.blocks[0].fold_last_level.is_empty());
+            verify(n, &s, &p, &proof, s.sigma).expect("must verify");
+
+            let mut bad = proof.clone();
+            bad.stage_last_levels[1][0] += Goldilocks::ONE;
+            assert!(verify(n, &s, &p, &bad, s.sigma).is_err(), "{hash:?}: tampered last level must fail");
+            let mut bad = proof.clone();
+            bad.blocks[0].ood_nonce += 1;
+            assert!(verify(n, &s, &p, &bad, s.sigma).is_err(), "{hash:?}: wrong OOD nonce must fail");
+            let mut bad = proof.clone();
+            bad.blocks[2].folding_nonces[0] += 1;
+            assert!(verify(n, &s, &p, &bad, s.sigma).is_err(), "{hash:?}: wrong folding nonce must fail");
+            let mut bad = proof.clone();
+            bad.blocks[0].pow_nonce += 1;
+            assert!(verify(n, &s, &p, &bad, s.sigma).is_err(), "{hash:?}: wrong query nonce must fail");
+        }
+    }
+
+    /// Tampering a stage fibre breaks its Merkle path.
+    #[test]
+    fn tampered_stage_fibre_rejected() {
+        let n = 10;
+        let p = params(2, 16);
+        let stage_cols = vec![(0..3).map(|_| random_col(1 << n)).collect::<Vec<_>>()];
+        let s = setup(n, &stage_cols, &p);
+        let mut proof = open(n, &s, &p);
+        if let WhirOracleOpening::First { leaves, .. } = &mut proof.blocks[0].query_openings[0] {
+            leaves[0][1] += Goldilocks::ONE;
+        } else {
+            panic!("expected a First opening in block 1");
+        }
+        let err = verify(n, &s, &p, &proof, s.sigma).expect_err("a tampered fibre must fail");
+        assert!(format!("{err:?}").contains("MerklePath"), "rejected for the wrong reason: {err:?}");
     }
 
     #[test]

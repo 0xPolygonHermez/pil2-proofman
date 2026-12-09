@@ -36,6 +36,8 @@ pub struct MlProof {
     pub bus: Option<BusProof>,
     /// Claimed weighted-sum openings: `claims[global_col][kernel]`.
     pub claims: Vec<Vec<Ext>>,
+    /// Proof-of-work nonce before the batching challenges `δ, γ` (0 at 0 bits).
+    pub batching_nonce: u64,
     /// Opening-reduction round polynomials.
     pub reduction_round_polys: Vec<Vec<Ext>>,
     pub opening: PcsOpening,
@@ -144,7 +146,8 @@ pub fn prove_air(
              \x20   Early Stop Degree:       2^{}\n\
              \x20   N Queries:               {queries:?}\n\
              \x20   N OOD Samples:           {:?}\n\
-             \x20   Grinding Bits Queries:   {:?}\n\
+             \x20   Grinding Bits:           {:?}\n\
+             \x20   Last Level Verification: {}\n\
              \x20   Number of Constraints:   {every_row}\n\
              \x20   Number of Bus Arguments: {bus_terms}\n\
              \x20   Univariate Skip Bits:  {}",
@@ -156,7 +159,8 @@ pub fn prove_air(
             ir.total_cols(),
             params.log_final_poly_len,
             vec![params.n_ood_samples; n_rounds.saturating_sub(1)],
-            vec![params.grinding_bits; n_rounds],
+            params.grinding,
+            params.last_level_verification,
             params.univariate_skip_bits,
         );
     }
@@ -372,6 +376,7 @@ pub fn prove_air(
     }
 
     // --- Step 3.2: Reduce all claims to a single point evaluation
+    let batching_nonce = transcript.grind(params.grinding.batching);
     let delta = transcript.challenge();
     let gamma = transcript.challenge();
     let col_coeffs = powers(delta, all_cols.len());
@@ -421,6 +426,7 @@ pub fn prove_air(
         zerocheck_round_polys,
         bus: bus_proof,
         claims,
+        batching_nonce,
         reduction_round_polys,
         opening,
         publics: publics.to_vec(),

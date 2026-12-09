@@ -376,7 +376,6 @@ impl<'a> ZerocheckOracle<'a> {
     /// On the `2^l` points of `D` every row is Boolean, so `g` vanishes there for a satisfying
     /// witness and those nodes are not evaluated; the remaining nodes are base-field coset points,
     /// so each column's `D`-lift stays in the base field and the IR runs in base arithmetic.
-    /// `ML_SKIP_EVAL_D=1` / `ML_SKIP_EXT_LIFT=1` restore either cost, for measurement.
     pub fn skip_round_evals(&self) -> Vec<Ext> {
         let l = self.skip_bits;
         debug_assert!(l > 0);
@@ -389,41 +388,26 @@ impl<'a> ZerocheckOracle<'a> {
             Tables::Ext(_) => panic!("skip_round_evals must run before any bind"),
         };
         let n_tables = base.len();
-        let eval_d = std::env::var("ML_SKIP_EVAL_D").is_ok_and(|v| v == "1");
-        let ext_lift = std::env::var("ML_SKIP_EXT_LIFT").is_ok_and(|v| v == "1");
 
         let d_pts = d_subgroup(l);
         let extra_nodes = coset_nodes(n_pts - np);
-        // Lagrange weights over D: the D points select one entry; the coset nodes are base-field
-        // points, so their weights are base-field too.
-        let mut lags: Vec<Vec<Ext>> = Vec::new();
-        if eval_d {
-            lags.extend(d_pts.iter().map(|&dp| lagrange_d(l, Ext::from_base(dp))));
-        }
-        lags.extend(extra_nodes.iter().map(|&z| lagrange_d(l, z)));
-        let lags_base: Vec<Vec<Goldilocks>> = lags.iter().map(|lag| lag.iter().map(|e| e.value[0]).collect()).collect();
+        // Lagrange weights over D at the coset nodes: base-field points, so base-field weights.
+        let lags_base: Vec<Vec<Goldilocks>> =
+            extra_nodes.iter().map(|&z| lagrange_d(l, z).iter().map(|e| e.value[0]).collect()).collect();
 
         let partials = crate::par::map_chunks(nx, |start, end| {
-            let mut acc = vec![Ext::ZERO; lags.len()];
+            let mut acc = vec![Ext::ZERO; lags_base.len()];
             let mut vals = vec![Val::zero(); n_tables];
             let mut temps: Vec<Val> = Vec::new();
             for x in start..end {
                 for (k, acc_k) in acc.iter_mut().enumerate() {
                     for (t, table) in base.iter().enumerate() {
                         let row = &table[x * np..(x + 1) * np];
-                        vals[t] = if ext_lift {
-                            let mut a = Ext::ZERO;
-                            for (p, &lp) in lags[k].iter().enumerate() {
-                                a += lp * row[p];
-                            }
-                            Val::E(a)
-                        } else {
-                            let mut a = Goldilocks::ZERO;
-                            for (p, &lp) in lags_base[k].iter().enumerate() {
-                                a += lp * row[p];
-                            }
-                            Val::B(a)
-                        };
+                        let mut a = Goldilocks::ZERO;
+                        for (p, &lp) in lags_base[k].iter().enumerate() {
+                            a += lp * row[p];
+                        }
+                        vals[t] = Val::B(a);
                     }
                     let src = self.table_point(&vals);
                     eval_instrs(self.ir, &src, &mut temps);
@@ -436,15 +420,15 @@ impl<'a> ZerocheckOracle<'a> {
             }
             acc
         });
-        let mut evaluated = vec![Ext::ZERO; lags.len()];
+        let mut evaluated = vec![Ext::ZERO; lags_base.len()];
         for partial in partials {
             for (e, p) in evaluated.iter_mut().zip(partial.iter()) {
                 *e += *p;
             }
         }
-        // v on D, then on the coset nodes.
-        let mut node_vals = if eval_d { evaluated[..np].to_vec() } else { vec![Ext::ZERO; np] };
-        node_vals.extend_from_slice(&evaluated[if eval_d { np } else { 0 }..]);
+        // v vanishes on D for a satisfying witness; then the coset nodes.
+        let mut node_vals = vec![Ext::ZERO; np];
+        node_vals.extend_from_slice(&evaluated);
 
         // Resample onto Z = 0..deg (the format the verifier interpolates).
         let mut nodes: Vec<Ext> = d_pts.iter().map(|&dp| Ext::from_base(dp)).collect();

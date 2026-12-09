@@ -193,6 +193,9 @@ pub fn verify_air(
     for row in &proof.claims {
         transcript.absorb_exts(row);
     }
+    if !transcript.verify_grind(proof.batching_nonce, params.grinding.batching) {
+        return Err(MlError::FinalCheck("batching proof-of-work check failed".into()));
+    }
     let delta = transcript.challenge();
     let gamma = transcript.challenge();
 
@@ -357,7 +360,8 @@ mod tests {
             whir_query_schedule: vec![],
             whir_fold_schedule: vec![],
             log_final_poly_len: 2,
-            grinding_bits: 0,
+            grinding: Default::default(),
+            last_level_verification: 0,
             univariate_skip_bits: 0,
             target_security_bits: 128,
             n_ood_samples: 1,
@@ -528,19 +532,30 @@ mod tests {
         assert_eq!(proof.airgroup_values[0], Ext::ZERO, "balanced lookup must have zero bus result");
     }
 
-    /// Bus + univariate skip: the bus reduction point coexists with the
-    /// skip-form zerocheck kernels.
+    /// Bus + univariate skip: the bus reduction point coexists with the skip-form
+    /// zerocheck kernels. l = 2 also runs blake3 trees, stored last levels and the
+    /// batching grind, and rejects a wrong batching nonce.
     #[test]
     fn bus_prove_verify_roundtrip_with_skip() {
         let n_bits = 5;
         for l in 1..=2usize {
-            let params = MlParams { univariate_skip_bits: l, ..test_params() };
+            let mut params = MlParams { univariate_skip_bits: l, ..test_params() };
+            if l == 2 {
+                params.hash = crate::pcs::MlHashFamily::Blake3;
+                params.last_level_verification = 2;
+                params.grinding = crate::pcs::MlGrinding { batching: 20, queries: vec![2; 4], ..Default::default() };
+            }
             let ir = lookup_ir(n_bits, params, false);
             let (witness, consts) = lookup_trace(n_bits);
             let gamma = random_gamma();
             let proof = prove_air(&ir, &witness, &consts, None, &[], None, &[], &[gamma], &[], &[Ext::ZERO], &[])
                 .expect("prove");
             verify_air(&ir, &proof, &[], None, None, None).unwrap_or_else(|e| panic!("verify l={l}: {e}"));
+            if l == 2 {
+                let mut bad = proof;
+                bad.batching_nonce += 1;
+                assert!(verify_air(&ir, &bad, &[], None, None, None).is_err(), "wrong batching nonce must fail");
+            }
         }
     }
 

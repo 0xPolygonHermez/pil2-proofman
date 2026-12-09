@@ -1,4 +1,5 @@
 #include "zkglobals.hpp"
+#include "blake3_goldilocks.hpp"
 #include "starks_backend.hpp"
 #include "multiplicity.hpp"
 #include "multiplicity_cpu.hpp"
@@ -1295,6 +1296,15 @@ void poseidon1_merkletree_gl(void *tree, void *input, uint64_t num_cols, uint64_
         (Goldilocks::Element *)input,
         num_cols, num_rows, arity,
         PoseidonMode::Auto, 0, dim);
+}
+
+void blake3_merkletree_gl(void *tree, void *input, uint64_t num_cols, uint64_t num_rows, uint64_t arity, uint64_t dim)
+{
+    // Node = blake3 of arity*4 words; the multilinear prover uses arity 2 (one compression).
+    Blake3Goldilocks::merkletree(
+        (Goldilocks::Element *)tree,
+        (Goldilocks::Element *)input,
+        num_cols, num_rows, arity, 0, dim);
 }
 
 void ntt_coset_lde_gl(void *output, void *input, uint64_t num_cols, uint64_t num_rows, uint64_t num_rows_ext)

@@ -149,8 +149,7 @@ pub fn run_setup(opts: &SetupOptions) -> Result<()> {
     let fixed_dir = opts.fixed_dir.clone();
     let pilout_name_shared = pilout_name.clone();
     let family = opts.hash;
-    // Not every family has a multilinear prover (blake3 does not): an air with a GKR bus then fails its setup.
-    let ml_hash = proofman_multilinear::MlHashFamily::from_id(family.as_str()).ok();
+    let ml_hash = proofman_multilinear::MlHashFamily::from_id(family.as_str())?;
 
     // Always write globalConstraints first — run_recursive_setup reads them from disk.
     // globalInfo.json is written now only for the non-recursive path; for recursive it is
@@ -229,12 +228,7 @@ pub fn run_setup(opts: &SetupOptions) -> Result<()> {
                     );
                 }
                 let steps = if multilinear {
-                    let Some(h) = ml_hash else {
-                        anyhow::bail!(
-                            "air '{}' has a LogUp-GKR bus, but {family} has no multilinear prover",
-                            item.air_name
-                        );
-                    };
+                    let h = ml_hash;
                     let mut s = kinds::steps_for_multilinear_basic(&cfg);
                     s.push(pipeline::Step::Custom {
                         name: "mlinfo",

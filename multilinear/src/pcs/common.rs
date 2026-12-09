@@ -6,21 +6,21 @@ use crate::error::MlError;
 use crate::hypercube::Ext;
 use proofman_fields::{Field, Goldilocks, Poseidon2_16};
 
-pub const MERKLE_ARITY: u64 = 4;
-
 /// Hash family for the transcript, Merkle trees and grinding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MlHashFamily {
     Poseidon1,
     Poseidon2,
+    Blake3,
 }
 
 impl MlHashFamily {
-    /// The `fields` hash-family id string (for `new_transcript` / `hash_state`).
+    /// The `fields` hash-family id string (for `new_transcript`).
     pub fn id(&self) -> &'static str {
         match self {
             MlHashFamily::Poseidon1 => "Poseidon1",
             MlHashFamily::Poseidon2 => "Poseidon2",
+            MlHashFamily::Blake3 => "blake3",
         }
     }
 
@@ -29,32 +29,129 @@ impl MlHashFamily {
         match id {
             "Poseidon1" => Ok(MlHashFamily::Poseidon1),
             "Poseidon2" => Ok(MlHashFamily::Poseidon2),
+            "blake3" | "Blake3" => Ok(MlHashFamily::Blake3),
             other => Err(MlError::Unsupported(format!("hash family '{other}'"))),
+        }
+    }
+
+    /// Merkle-tree arity: the node hash takes `arity` 4-cell digests (Poseidon width 16, blake3 one block).
+    pub fn arity(&self) -> u64 {
+        match self {
+            MlHashFamily::Poseidon1 | MlHashFamily::Poseidon2 => 4,
+            MlHashFamily::Blake3 => 2,
         }
     }
 }
 
-/// Verify a Merkle path against `root` for the selected hash family.
-#[inline]
+/// Digests per level of a tree over `num_leaves` leaves, leaves first, root last.
+pub(crate) fn level_sizes(num_leaves: u64, arity: u64) -> Vec<u64> {
+    let mut sizes = vec![num_leaves];
+    while *sizes.last().unwrap() > 1 {
+        sizes.push(sizes.last().unwrap().div_ceil(arity));
+    }
+    sizes
+}
+
+/// `llv` clamped to the tree height (a short tree keeps all of its levels).
+fn effective_llv(num_leaves: u64, arity: u64, llv: usize) -> usize {
+    llv.min(level_sizes(num_leaves, arity).len() - 1)
+}
+
+/// Verify a Merkle opening of leaf `idx` in a tree of `num_leaves` leaves:
+/// against `root` when `llv = 0`, else against the proof's `last_level`
+/// (whose reduction to the root the caller checks once per tree). The path
+/// and last-level shapes are checked here, so malformed input fails cleanly.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn verify_mt_leaf(
     hash: MlHashFamily,
     root: &[Goldilocks; 4],
+    last_level: &[Goldilocks],
     path: &[Vec<Goldilocks>],
     idx: u64,
     leaf: &[Goldilocks],
-    arity: u64,
+    num_leaves: u64,
+    llv: usize,
 ) -> bool {
-    // 1.5's verify_mt takes the path flat, level after level.
+    use proofman_fields::{verify_mt, Blake3_8, Poseidon1_16};
+    let arity = hash.arity();
+    let sizes = level_sizes(num_leaves, arity);
+    let llv = effective_llv(num_leaves, arity, llv);
+    let n_levels = sizes.len() - 1 - llv;
+    let sib = (arity as usize - 1) * 4;
+    if idx >= num_leaves || path.len() != n_levels || path.iter().any(|l| l.len() != sib) {
+        return false;
+    }
+    if llv > 0 && last_level.len() as u64 != sizes[n_levels] * 4 {
+        return false;
+    }
     let path = &path.concat();
+    let llv = llv as u64;
     match hash {
-        MlHashFamily::Poseidon1 => proofman_fields::verify_mt::<
-            Goldilocks,
-            proofman_fields::Poseidon1_16,
-            proofman_fields::Poseidon1_16,
-        >(root, &[], path, idx, leaf, arity, 0),
-        MlHashFamily::Poseidon2 => {
-            proofman_fields::verify_mt::<Goldilocks, Poseidon2_16, Poseidon2_16>(root, &[], path, idx, leaf, arity, 0)
+        MlHashFamily::Poseidon1 => {
+            verify_mt::<Goldilocks, Poseidon1_16, Poseidon1_16>(root, last_level, path, idx, leaf, arity, llv)
         }
+        MlHashFamily::Poseidon2 => {
+            verify_mt::<Goldilocks, Poseidon2_16, Poseidon2_16>(root, last_level, path, idx, leaf, arity, llv)
+        }
+        MlHashFamily::Blake3 => {
+            verify_mt::<Goldilocks, Blake3_8, Blake3_8>(root, last_level, path, idx, leaf, arity, llv)
+        }
+    }
+}
+
+/// Whether a tree's stored last level (`llv` below the root) has the right
+/// size and reduces to `root`. Trivially true when the effective `llv` is 0.
+pub(crate) fn check_last_level(
+    hash: MlHashFamily,
+    root: &[Goldilocks; 4],
+    last_level: &[Goldilocks],
+    num_leaves: u64,
+    llv: usize,
+) -> bool {
+    let arity = hash.arity();
+    let sizes = level_sizes(num_leaves, arity);
+    let llv = effective_llv(num_leaves, arity, llv);
+    if llv == 0 {
+        return last_level.is_empty();
+    }
+    last_level.len() as u64 == sizes[sizes.len() - 1 - llv] * 4 && reduce_last_level(hash, last_level) == *root
+}
+
+/// Root of a tree from its stored last level (`merkletreeReduce`).
+fn reduce_last_level(hash: MlHashFamily, last_level: &[Goldilocks]) -> [Goldilocks; 4] {
+    use proofman_fields::{partial_merkle_tree, Blake3_8, Poseidon1_16};
+    let n = (last_level.len() / 4) as u64;
+    let arity = hash.arity();
+    match hash {
+        MlHashFamily::Poseidon1 => partial_merkle_tree::<Goldilocks, Poseidon1_16>(last_level, n, arity),
+        MlHashFamily::Poseidon2 => partial_merkle_tree::<Goldilocks, Poseidon2_16>(last_level, n, arity),
+        MlHashFamily::Blake3 => partial_merkle_tree::<Goldilocks, Blake3_8>(last_level, n, arity),
+    }
+}
+
+/// Proof-of-work bits per WHIR phase, as the setup's solver prescribes them.
+/// Missing entries are 0 (no grinding).
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct MlGrinding {
+    /// Before the column-batching challenge `δ`.
+    pub batching: u32,
+    /// `[block][round]`, before each WHIR sumcheck challenge.
+    pub folding: Vec<Vec<u32>>,
+    /// `[block]`, before each OOD point.
+    pub ood: Vec<u32>,
+    /// `[block]`, before each block's query positions.
+    pub queries: Vec<u32>,
+}
+
+impl MlGrinding {
+    pub fn folding(&self, block: usize, round: usize) -> u32 {
+        self.folding.get(block).and_then(|b| b.get(round)).copied().unwrap_or(0)
+    }
+    pub fn ood(&self, block: usize) -> u32 {
+        self.ood.get(block).copied().unwrap_or(0)
+    }
+    pub fn queries(&self, block: usize) -> u32 {
+        self.queries.get(block).copied().unwrap_or(0)
     }
 }
 
@@ -76,8 +173,10 @@ pub struct MlParams {
     /// Log2 of the length of the final in-clear polynomial (number of
     /// variables left unfolded); clamped so that at least one fold happens.
     pub log_final_poly_len: usize,
-    /// Proof-of-work bits.
-    pub grinding_bits: usize,
+    /// Proof-of-work bits per phase.
+    pub grinding: MlGrinding,
+    /// Merkle levels each proof carries outright (`lastLevelVerification`); paths stop below them.
+    pub last_level_verification: usize,
     /// Univariate-skip length `ℓ`: the zerocheck collapses its first `ℓ`
     /// rounds into one univariate round over a size-`2^ℓ` subgroup.
     /// `0` disables the skip. Must be `≤ n_bits`.
@@ -102,7 +201,8 @@ impl Default for MlParams {
             whir_query_schedule: vec![],
             whir_fold_schedule: vec![],
             log_final_poly_len: 4,
-            grinding_bits: 0,
+            grinding: MlGrinding::default(),
+            last_level_verification: 0,
             univariate_skip_bits: 0,
             target_security_bits: 128,
             n_ood_samples: 1,

@@ -10,13 +10,14 @@ use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::Path;
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, ensure, Result};
 use pil_info::core::im::{im_column_id, ImChoice};
 use pil_info::core::ir::{value_dim, Boundary as CsBoundary, ColType, ConstraintSystem, Expr, ExprId, HintField, HintValue};
 use pil_info::core::layout::Layout;
 use proofman_fields::{Goldilocks, PrimeField64};
 use proofman_multilinear::{
-    AirIr, Boundary, BusIr, BusTerm, ConstraintIr, Instr, MlCustomCommit, MlHashFamily, MlParams, Op, Operand, SrcKind,
+    build_kernels, AirIr, Boundary, BusIr, BusTerm, ConstraintIr, Instr, MlCustomCommit, MlHashFamily, MlParams, Op,
+    Operand, SrcKind,
 };
 
 use crate::proving_key::pipeline::PipelineCtx;
@@ -320,117 +321,125 @@ pub fn write_ml_artifacts(ctx: &mut PipelineCtx, hash: MlHashFamily) -> Result<(
     };
     let mut ir = build_air_ir(&sys.cs, &sys.im, &sys.layout, ctx.air, MlParams::default())
         .map_err(|e| anyhow!("{}: the multilinear prover cannot take it: {e}", ctx.label))?;
-    ir.params = ml_params(ss, ir.n_bits as usize, ir.total_cols(), hash);
+    ir.params = ml_params(ss, &ir, hash)?;
     let info_path = ctx.file("mlinfo.bin");
     ir.save(&info_path).map_err(|e| anyhow!("writing {}: {e}", info_path.display()))?;
     let status = write_mlconst(&ir, &ctx.file("const"), &ctx.file("mlconst.bin"))?;
     tracing::info!("{}: {status}", ctx.label);
     Ok(())
 }
-pub(crate) fn ml_params(
-    stark_struct: &StarkStruct,
-    n_bits: usize,
-    total_cols: usize,
-    hash: proofman_multilinear::MlHashFamily,
-) -> proofman_multilinear::MlParams {
+/// Rate of every multilinear opening: `2^-1`.
+pub const ML_LOG_BLOWUP: usize = 1;
+/// Variables every WHIR block folds (k₁ also sets the stage trees' fibre packing).
+pub const ML_FOLD_BITS: usize = 4;
+/// Folding stops once at most this many variables remain (final polynomial ≤ 2^6).
+pub const ML_FINAL_VARS: usize = 6;
+/// Univariate-skip bits of the zerocheck's first round.
+pub const ML_SKIP_BITS: usize = 3;
+
+/// The pinned WHIR fold schedule for an `n_bits`-variate opening: `ML_FOLD_BITS`
+/// per block until at most `ML_FINAL_VARS` remain (the first block always folds).
+pub fn ml_fold_schedule(n_bits: usize) -> Vec<usize> {
+    let mut ks = vec![ML_FOLD_BITS.min(n_bits)];
+    let mut rem = n_bits - ks[0];
+    while rem > ML_FINAL_VARS {
+        let k = ML_FOLD_BITS.min(rem - ML_FINAL_VARS);
+        ks.push(k);
+        rem -= k;
+    }
+    ks
+}
+
+/// Soundness bits of the multilinear PIOP around the PCS: the zerocheck (α batching,
+/// the eq(r,·) zero test, its rounds), the LogUp-GKR walk and input reduction, and
+/// the opening reduction (γ batching + its rounds). Schwartz–Zippel over the cubic
+/// extension; the column batching δ is the WHIR solver's.
+pub fn ml_piop_security_bits(ir: &AirIr, skip_bits: usize) -> f64 {
+    let field = security::goldilocks_safe_extension_field_size();
+    let n = ir.n_bits as f64;
+    let d = ir.max_constraint_degree as f64;
+    let l = skip_bits.min(ir.n_bits as usize);
+    let every_row = ir.constraints.iter().filter(|c| c.boundary == Boundary::EveryRow).count() as f64;
+    let mut err = every_row + n;
+    err += if l > 0 { d * ((1u64 << l) - 1) as f64 + (n - l as f64) * (d + 1.0) } else { n * (d + 1.0) };
+    if let Some(bus) = &ir.bus {
+        let terms = (bus.terms.len().max(1)).next_power_of_two().trailing_zeros() as f64;
+        let k = n + terms;
+        // Layer j: λ, j degree-3 rounds, μ; then the input reduction: term weights + n rounds.
+        err += (0..k as usize).map(|j| 3.0 * j as f64 + 2.0).sum::<f64>();
+        err += bus.terms.len() as f64 + n * (bus.max_term_degree as f64 + 2.0);
+    }
+    let kernels = build_kernels(ir).len() as f64;
+    err += kernels + 2.0 * n;
+    -(err / field).log2()
+}
+
+pub(crate) fn ml_params(stark_struct: &StarkStruct, ir: &AirIr, hash: MlHashFamily) -> Result<MlParams> {
     const TARGET_SECURITY_BITS: usize = 128;
     const N_OOD_SAMPLES: usize = 1;
+    let n_bits = ir.n_bits as usize;
+    let total_cols = ir.total_cols();
 
-    // Rate: reuse the AIR's configured blowup (at least 1).
-    let log_blowup = (stark_struct.n_bits_ext - stark_struct.n_bits).max(1);
-    // Experiment knob: ML_SKIP_BITS univariate-skip bits (default 0).
-    let univariate_skip_bits: usize = std::env::var("ML_SKIP_BITS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
-
-    // Fold schedule.
-    let step_bits: Vec<usize> =
-        stark_struct.low_degree_test.log_folding_factors().iter().map(|&b| b as usize).collect();
-    let (fold_bits, log_final_poly_len) = if !step_bits.is_empty() && step_bits.iter().sum::<usize>() <= n_bits {
-        let total: usize = step_bits.iter().sum();
-        (step_bits, n_bits - total)
-    } else {
-        panic!(
-            "the low-degree test's folding factors must be non-empty and sum to ≤ n_bits ({} > {})",
-            step_bits.iter().sum::<usize>(),
-            n_bits
-        )
-    };
+    let fold_bits = ml_fold_schedule(n_bits);
+    let log_final_poly_len = n_bits - fold_bits.iter().sum::<usize>();
     let n_rounds = fold_bits.len();
-
-    // Solve for the security parameters.
-    let field_size = security::goldilocks_safe_extension_field_size();
-    let regime = security::regimes::DecodingRegime::Jbr;
-    let grinding_bits = match (stark_struct.low_degree_test.fri(), stark_struct.low_degree_test.stir()) {
+    let max_grinding = match (stark_struct.low_degree_test.fri(), stark_struct.low_degree_test.stir()) {
         (Some(fri), _) => fri.grinding_bits_queries,
         (None, Some(stir)) => stir.grinding_bits_queries[0],
         (None, None) => unreachable!("a low-degree test is either FRI or STIR"),
     };
     let whir = security::pcs::Whir::new(security::pcs::WhirConfig {
-        field_size,
+        field_size: security::goldilocks_safe_extension_field_size(),
         trace_length: 1u32 << n_bits,
-        rate: 1.0 / (1u64 << log_blowup) as f64,
+        rate: 1.0 / (1u64 << ML_LOG_BLOWUP) as f64,
         log_folding_factors: fold_bits.iter().map(|&b| b as u32).collect(),
         batch_size: total_cols.max(1) as u64, // columns batched by δ into Φ
         batching: security::pcs::Batching::Powers,
         constraint_degree: 3, // ŵ(Z,X) = Z·(deg-1 in X) ⇒ d* = 1+1+1 = 3
-        max_grinding_bits_query: grinding_bits as u64,
+        max_grinding_bits_query: max_grinding as u64,
         use_max_grinding_bits_query: true,
-        tree_arity: 4,
+        tree_arity: hash.arity(),
         hash_size_bits: 256,
         base_field_bits: 64,
         target_security_bits: TARGET_SECURITY_BITS as u64,
-        regime,
+        regime: security::regimes::DecodingRegime::Jbr,
     });
     let solved = whir.security_params();
-
-    // Pin only what the runtime implements, and fail/warn on the rest so the
-    // deduced security level cannot silently rely on unimplemented phases.
-    let query_schedule: Vec<usize> = solved.num_queries.iter().map(|&t| t as usize).collect();
-    assert_eq!(query_schedule.len(), n_rounds, "solver iteration count must match the fold schedule");
-    // Uniform fallback / display value: block 0 is the query-hungriest.
-    let n_queries = query_schedule[0];
-    assert!(
+    ensure!(solved.num_queries.len() == n_rounds, "solver iteration count must match the fold schedule");
+    ensure!(
         solved.num_ood_samples.iter().all(|&w| w == N_OOD_SAMPLES as u64),
         "solver requires {:?} OOD samples but the runtime draws exactly {N_OOD_SAMPLES} per block",
         solved.num_ood_samples,
     );
-    assert!(
-        solved.grinding_bits_queries.iter().all(|&g| g == grinding_bits as u32),
-        "solver requires query grinding {:?} but the runtime grinds {grinding_bits} bits per block",
-        solved.grinding_bits_queries,
+    let pcs_bits = security::pcs::Pcs::total_security_bits(&whir) as usize;
+    ensure!(
+        pcs_bits >= TARGET_SECURITY_BITS,
+        "WHIR soundness {pcs_bits} < {TARGET_SECURITY_BITS} bits (n_bits {n_bits})"
     );
-    if solved.grinding_bits_batching != 0
-        || solved.grinding_bits_folding.iter().flatten().any(|&g| g != 0)
-        || solved.grinding_bits_ood.iter().any(|&g| g != 0)
-    {
-        tracing::warn!(
-            "WHIR solver prescribes batching/folding/OOD grinding (batching {}, folding {:?}, ood {:?}) that the \
-             runtime does not implement; the achieved security is below the solver's accounting. n_bits={n_bits}.",
-            solved.grinding_bits_batching,
-            solved.grinding_bits_folding,
-            solved.grinding_bits_ood,
-        );
-    }
-    let achieved = security::pcs::Pcs::total_security_bits(&whir) as i64;
-    if achieved < TARGET_SECURITY_BITS as i64 {
-        tracing::warn!(
-            "WHIR PCS soundness for this AIR is {achieved} bits (< {TARGET_SECURITY_BITS}); \
-             the list-decoding (non-query) terms cap it — increase blowup (currently 2^-{log_blowup}) \
-             or add grinding. n_bits={n_bits}, cols={total_cols}, queries={n_queries}."
-        );
-    }
 
-    proofman_multilinear::MlParams {
-        log_blowup,
-        n_queries,
+    let query_schedule: Vec<usize> = solved.num_queries.iter().map(|&t| t as usize).collect();
+    let params = MlParams {
+        log_blowup: ML_LOG_BLOWUP,
+        n_queries: query_schedule[0],
         whir_query_schedule: query_schedule,
         whir_fold_schedule: fold_bits,
         log_final_poly_len,
-        grinding_bits,
-        univariate_skip_bits,
+        grinding: proofman_multilinear::MlGrinding {
+            batching: solved.grinding_bits_batching,
+            folding: solved.grinding_bits_folding.clone(),
+            ood: solved.grinding_bits_ood.clone(),
+            queries: solved.grinding_bits_queries.clone(),
+        },
+        last_level_verification: stark_struct.last_level_verification,
+        univariate_skip_bits: ML_SKIP_BITS.min(n_bits),
         target_security_bits: TARGET_SECURITY_BITS,
         n_ood_samples: N_OOD_SAMPLES,
         hash,
-    }
+    };
+    let piop_bits = ml_piop_security_bits(ir, params.univariate_skip_bits);
+    ensure!(piop_bits >= TARGET_SECURITY_BITS as f64, "multilinear PIOP soundness {piop_bits:.1} < 128 bits");
+    tracing::debug!("{}: WHIR {pcs_bits} bits, PIOP {piop_bits:.1} bits, {:?}", ir.name, params);
+    Ok(params)
 }
 
 fn write_mlconst(air_ir: &proofman_multilinear::AirIr, const_path: &Path, out_path: &Path) -> Result<String> {
@@ -558,13 +567,27 @@ mod tests {
 
     #[test]
     fn ml_params_query_schedule_follows_the_fold_schedule() {
-        let settings = StarkSettings { initial_blowup_factor: Some(1), ..Default::default() };
-        let ss = generate_stark_struct(&settings, 22, HashFamily::Poseidon2);
-        let p = ml_params(&ss, 22, 32, MlHashFamily::Poseidon2);
-        assert_eq!(p.log_blowup, 1);
-        assert_eq!(p.whir_query_schedule.len(), p.whir_fold_schedule.len());
-        assert_eq!(p.whir_fold_schedule.iter().sum::<usize>() + p.log_final_poly_len, 22);
-        assert!(p.whir_query_schedule.windows(2).all(|w| w[0] >= w[1]), "{:?}", p.whir_query_schedule);
-        assert_eq!(p.n_queries, p.whir_query_schedule[0]);
+        let settings = StarkSettings { initial_blowup_factor: Some(2), ..Default::default() };
+        let ir = compile_air("simple.pil", "SimpleLeft", true);
+        for (hash, family) in
+            [(MlHashFamily::Poseidon2, HashFamily::Poseidon2), (MlHashFamily::Blake3, HashFamily::Blake3)]
+        {
+            for n_bits in [3u32, 8, 21, 22] {
+                let ss = generate_stark_struct(&settings, n_bits as usize, family);
+                let ir = AirIr { n_bits, ..ir.clone() };
+                let p = ml_params(&ss, &ir, hash).unwrap();
+                assert_eq!(p.log_blowup, 1, "rate 1/2 regardless of the AIR's univariate blowup");
+                assert_eq!(p.whir_query_schedule.len(), p.whir_fold_schedule.len());
+                assert_eq!(p.whir_fold_schedule.iter().sum::<usize>() + p.log_final_poly_len, n_bits as usize);
+                assert!(p.log_final_poly_len <= ML_FINAL_VARS);
+                assert!(p.whir_query_schedule.windows(2).all(|w| w[0] >= w[1]), "{:?}", p.whir_query_schedule);
+                assert_eq!(p.grinding.queries.len(), p.whir_fold_schedule.len());
+                assert_eq!(p.univariate_skip_bits, ML_SKIP_BITS.min(n_bits as usize));
+                assert!(ml_piop_security_bits(&ir, p.univariate_skip_bits) > 150.0);
+            }
+        }
+        assert_eq!(ml_fold_schedule(22), vec![4, 4, 4, 4]);
+        assert_eq!(ml_fold_schedule(21), vec![4, 4, 4, 3]);
+        assert_eq!(ml_fold_schedule(3), vec![3]);
     }
 }
