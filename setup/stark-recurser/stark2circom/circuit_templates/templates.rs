@@ -205,6 +205,9 @@ pub fn gen_solidity(
     ctx.insert("has_program_vk", &has_program_vk);
     ctx.insert("first_is_vk", &first_is_vk);
     ctx.insert("proof_decode", &verifier.proof_decode());
+    // The digest is reduced to the scalar field of the curve pilfflonk is built for, as the circuit does.
+    ctx.insert("curve", proofman_pilfflonk::curve::NAME);
+    ctx.insert("r_field", proofman_pilfflonk::curve::R_DECIMAL);
 
     render(VERIFIER_SOL_TMPL, &ctx).unwrap_or_else(|e| panic!("verifier.sol template error: {e:#}"))
 }
@@ -1111,6 +1114,15 @@ mod solidity_version_tests {
         assert!(sol.contains(r#"return "v9.9.9-test";"#), "{sol}");
         assert!(sol.contains("contract ZiskVerifier is PilfflonkVerifier, IZiskVerifier"));
         assert!(sol.contains("must be a constant of the calling contract"));
+    }
+
+    /// The digest is reduced to the scalar field of the build's curve, not a fixed one.
+    #[test]
+    fn the_verifier_reduces_the_digest_to_the_curves_scalar_field() {
+        let sol = gen_solidity("zisk", "v0", &[1, 2, 3, 4], Some(&zisk_publics()), &pilfflonk());
+        let r_field = format!("uint256 internal constant _RFIELD =\n        {};", proofman_pilfflonk::curve::R_DECIMAL);
+        assert!(sol.contains(&r_field), "{sol}");
+        assert!(sol.contains(proofman_pilfflonk::curve::NAME));
     }
 
     /// The interface carries the key-binding rules a caller needs to verify safely.

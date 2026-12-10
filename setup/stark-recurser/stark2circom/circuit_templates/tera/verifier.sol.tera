@@ -28,10 +28,11 @@ contract {{ name }}Verifier is {{ snark }}Verifier, I{{ name }}Verifier {
                 uint64({{ root_c_3 }})));
     }
 
+    /// @dev The order of {{ curve }}'s scalar field, which the final circuit reduces the digest to.
     uint256 internal constant _RFIELD =
-        21888242871839275222246405745257275088548364400416034343698204186575808495617;
+        {{ r_field }};
 
-    /// @notice Hashes the public values into a field element inside BN254.
+    /// @notice Hashes the public values into a field element of {{ curve }}'s scalar field.
     function hashPublicValues(
         {% if has_program_vk %}bytes32 programVK,
         {% endif %}bytes32 rootCVadcopFinal,
