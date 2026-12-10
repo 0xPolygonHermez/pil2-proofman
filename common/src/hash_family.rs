@@ -449,6 +449,25 @@ pub fn is_known_family(id: &str) -> bool {
     FAMILIES.contains(&id)
 }
 
+/// The families a new setup may choose. Poseidon1 and Poseidon2 are deprecated: proofman still proves
+/// keys already built with them, but no setup builds a new one.
+pub const SETUP_FAMILIES: &[&str] = &["blake3"];
+
+/// Why a new setup cannot use `family`, or `None` if it can.
+pub fn setup_family_refusal(family: &str) -> Option<String> {
+    if SETUP_FAMILIES.contains(&family) {
+        None
+    } else if is_known_family(family) {
+        Some(format!(
+            "the {family} hash is deprecated: keys already built with it still prove, but new setups take \
+             --hash {}",
+            SETUP_FAMILIES.join(" or --hash ")
+        ))
+    } else {
+        Some(format!("unknown hash family {family:?}; setups take {SETUP_FAMILIES:?}"))
+    }
+}
+
 /// Whether this family can be emitted as a native Rust verifier.
 ///
 /// The generated verifier hashes through `proofman_fields::Hash`, which is a fixed-width sponge:
@@ -512,6 +531,20 @@ pub fn rust_grinding_type(family: &str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    /// Poseidon is refused for new setups, as deprecated, while proofman still knows it for the keys
+    /// already built; a name it never knew is refused as unknown.
+    #[test]
+    fn new_setups_take_blake3_only() {
+        assert_eq!(super::setup_family_refusal("blake3"), None);
+        for family in ["Poseidon1", "Poseidon2"] {
+            assert!(super::is_known_family(family));
+            let refusal = super::setup_family_refusal(family).unwrap();
+            assert!(refusal.contains("deprecated") && refusal.contains("--hash blake3"), "{refusal}");
+        }
+        assert!(super::setup_family_refusal("sha256").unwrap().contains("unknown"));
+        assert!(super::SETUP_FAMILIES.contains(&super::DEFAULT_HASH_ID));
+    }
+
     /// Recursion grinds harder than the basic airs, and blake3 harder than poseidon: a query is
     /// expensive to verify in-circuit while the grinding costs the verifier one hash.
     ///

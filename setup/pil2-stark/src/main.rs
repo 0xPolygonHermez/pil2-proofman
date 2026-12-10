@@ -95,6 +95,7 @@ struct SetupArgs {
     #[arg(short = 'o', long)]
     output: Option<String>,
 
+    /// Hash family: blake3. Poseidon1 and Poseidon2 are deprecated and refused.
     #[arg(long, default_value = proofman_common::hash_family::DEFAULT_HASH_ID)]
     hash: String,
 
@@ -166,6 +167,7 @@ struct StatsArgs {
     aggregation: bool,
 
     /// Hash family the setup will use; determines tree/transcript geometry.
+    /// Poseidon1 and Poseidon2 are deprecated and refused.
     #[arg(long, default_value = proofman_common::hash_family::DEFAULT_HASH_ID)]
     hash: String,
 
@@ -360,6 +362,7 @@ struct SetupRecursiveTestArgs {
     #[arg(short = 't', long, default_value = "aggregation")]
     r#type: String,
 
+    /// Hash family: blake3. Poseidon1 and Poseidon2 are deprecated and refused.
     #[arg(long, default_value = proofman_common::hash_family::DEFAULT_HASH_ID)]
     hash: String,
 
@@ -498,8 +501,8 @@ fn main() -> anyhow::Result<()> {
                 recursive_jobs
             );
 
-            if !proofman_common::hash_family::is_known_family(&args.hash) {
-                anyhow::bail!("unknown --hash {:?}; known: {:?}", args.hash, proofman_common::hash_family::FAMILIES);
+            if let Some(refusal) = proofman_common::hash_family::setup_family_refusal(&args.hash) {
+                anyhow::bail!("--hash {}: {refusal}", args.hash);
             }
 
             let agg_arity =
@@ -558,8 +561,8 @@ fn main() -> anyhow::Result<()> {
 
         Commands::Stats(args) => {
             tracing::info!("proofman-setup stats: starting");
-            if !proofman_common::hash_family::is_known_family(&args.hash) {
-                anyhow::bail!("unknown --hash {:?}; known: {:?}", args.hash, proofman_common::hash_family::FAMILIES);
+            if let Some(refusal) = proofman_common::hash_family::setup_family_refusal(&args.hash) {
+                anyhow::bail!("--hash {}: {refusal}", args.hash);
             }
             let opts = StatsOptions {
                 proving_key_path: args.proving_key,
@@ -686,8 +689,8 @@ fn main() -> anyhow::Result<()> {
             tracing::info!("  circom: {}", args.circom_path);
             tracing::info!("  name: {}", args.circom_name);
             tracing::info!("  type: {}", args.r#type);
-            if !proofman_common::hash_family::is_known_family(&args.hash) {
-                anyhow::bail!("unknown --hash {:?}; known: {:?}", args.hash, proofman_common::hash_family::FAMILIES);
+            if let Some(refusal) = proofman_common::hash_family::setup_family_refusal(&args.hash) {
+                anyhow::bail!("--hash {}: {refusal}", args.hash);
             }
             let build_dir = args.build_dir.clone();
             if let Some(b) = args.blowup {
