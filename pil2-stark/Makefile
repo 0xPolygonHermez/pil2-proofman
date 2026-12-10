@@ -422,9 +422,9 @@ $(SPPARK_GPU_OBJ): ./external/sppark/util/all_gpus.cpp
 
 .PHONY: clean clean_cpu clean_gpu pilfflonk_test pilfflonk_gpu_test stir_test stir_test_gpu stir_bench_gpu polynomial_test interp_test_gpu
 
+# Every curve's; clean_cpu and clean_gpu only PILFFLONK_CURVE's.
 clean:
-	$(RM) -r $(BUILD_DIR) $(BUILD_DIR_GPU)
-	$(RM) -r $(LIB_DIR) $(LIB_DIR_GPU)
+	$(RM) -r ./build-* ./lib-*
 
 clean_cpu:
 	$(RM) -r $(BUILD_DIR) $(LIB_DIR)

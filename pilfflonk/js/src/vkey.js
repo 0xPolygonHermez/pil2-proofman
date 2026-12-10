@@ -27,7 +27,7 @@ import { PilFflonkInputError, decimalFromObject, g1FromObject, g2FromObject, isP
 import { canonicalJson } from "./json.js";
 import { INV, INV_ZH, commitmentName, evaluationName } from "./names.js";
 import { challengesMap, checkQVerifier } from "./qverifier.js";
-import { MAX_NBITS, checkLayout } from "./shplonk.js";
+import { checkLayout } from "./shplonk.js";
 
 export const PROTOCOL = "pilfflonk";
 export { DEFAULT_CURVE as CURVE } from "./curves.js";
@@ -225,7 +225,8 @@ export function fromObjectVk(curve, vkObject) {
         qDeg: count(vkObject.qDeg, "qDeg"),
         maxQDegree: count(vkObject.maxQDegree, "maxQDegree"),
     };
-    if (vk.power > MAX_NBITS) fail(`power ${vk.power} is above ${MAX_NBITS}`);
+    const maxNBits = curve.pilfflonk.twoAdicity;
+    if (vk.power > maxNBits) fail(`power ${vk.power} is above ${maxNBits}`);
     vk.N = 2 ** vk.power;
     vk.qPieces = qPieces(vk.qDeg, vk.maxQDegree);
     if (vk.maxQDegree > 0 && vk.qPieces === 1) {

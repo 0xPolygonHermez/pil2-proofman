@@ -16,9 +16,8 @@ constexpr uint64_t MAX_BUFFER_BYTES = std::numeric_limits<int>::max();
 
 // Whether a canonical little-endian coordinate is below 2^(8·FQ_BYTES − 64) (2^192 on BN254). RawFq::toRprBE writes only the
 // significant 64-bit words of a value, left-aligned, so it writes such a coordinate as a larger
-// number instead of as 32 big-endian bytes. Zero would come out right (the buffer starts zeroed),
-// but no point on the curve has a zero coordinate: 3 is not a square mod q, and the group has odd
-// order, so it has no point of order 2.
+// number instead of as FQ_BYTES big-endian bytes. Zero would come out right (the buffer starts
+// zeroed), but no point of G1 has a zero coordinate: it would have order 2 or 3, and r is a prime above 3.
 bool isShortCoordinate(const uint8_t bytes[FQ_BYTES]) {
     for (size_t i = FQ_BYTES - sizeof(uint64_t); i < FQ_BYTES; ++i) {
         if (bytes[i] != 0) {

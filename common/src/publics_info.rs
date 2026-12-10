@@ -118,10 +118,10 @@ mod tests {
         PublicDefinition { name: name.into(), initial_pos, n_values, chunks, verification_key: vk }
     }
 
-    /// ZisK's layout: a 4-limb program VK, then the program's outputs.
     /// BN254's r, the tests' modulus.
     const R: &str = "21888242871839275222246405745257275088548364400416034343698204186575808495617";
 
+    /// ZisK's layout: a 4-limb program VK, then the program's outputs.
     fn vk_then_inputs(n_inputs: usize) -> PublicsInfo {
         PublicsInfo {
             n_publics: 4 + n_inputs,

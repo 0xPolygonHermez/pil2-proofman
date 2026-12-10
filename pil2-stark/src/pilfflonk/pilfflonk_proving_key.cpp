@@ -1201,7 +1201,8 @@ void ProvingKey::precompute(const std::string &dir, const KeyDigest &digest) {
         }
     }
     const std::string srsPath = srsPathOf(dir, info);
-    writeShiftSums(shiftSumsPathOf(dir, info), shiftSums(Srs::load(srsPath), lengths), digest);
+    // The setup wrote it from a checked ptau just before.
+    writeShiftSums(shiftSumsPathOf(dir, info), shiftSums(Srs::load(srsPath, false), lengths), digest);
 }
 
 DeviceBytes ProvingKey::requiredDeviceBytes(const std::string &dir) {

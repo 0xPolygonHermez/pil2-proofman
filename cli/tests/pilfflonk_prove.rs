@@ -1971,8 +1971,6 @@ const PIL_FFLONK_INPUTS: &str = r#"{"in1": "1", "in2": "2"}"#;
 /// generators, and prove with `--witness-lib` the proof of their generators' witness directories
 /// with `--witness`, byte for byte with the same seed; it verifies, and `all`'s publics are
 /// pil-fflonk's. The Connection has no publics, and its library takes no public inputs.
-// The fixtures' witness libraries are BN254's.
-#[cfg(feature = "bn254")]
 #[test]
 #[ignore = "needs PIL2C_EXEC and Node.js"]
 fn the_prover_proves_the_witness_a_library_computes() {
@@ -2009,7 +2007,8 @@ fn the_prover_proves_the_witness_a_library_computes() {
             assert!(library == dir, "{name}: {file} of the library is not that of the directory");
         }
         assert_eq!(read_json(&from_library.join("publics.json")), f.publics, "{name}");
-        if inputs.is_some() {
+        // pil-fflonk's publics are BN254's.
+        if inputs.is_some() && cfg!(feature = "bn254") {
             assert_eq!(f.publics, json!(PIL_FFLONK_PUBLICS), "{name}: pil-fflonk's publics");
         }
 
@@ -2024,8 +2023,6 @@ fn the_prover_proves_the_witness_a_library_computes() {
 /// proof: a STARK witness library, a library that is not there, a file that is not a library, and
 /// public inputs the library cannot read (a JSON number, a value not below `r`, a file that is not
 /// there).
-// The fixtures' witness libraries are BN254's.
-#[cfg(feature = "bn254")]
 #[test]
 #[ignore = "needs PIL2C_EXEC"]
 fn the_prover_refuses_what_is_not_a_pilfflonk_witness_library() {

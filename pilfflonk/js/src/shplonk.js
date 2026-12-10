@@ -23,9 +23,6 @@
 
 import { PilFflonkInputError } from "./elements.js";
 
-// The 2-adicity of r - 1, the largest nBits (global_info.rs, MAX_NBITS).
-export const MAX_NBITS = 28;
-
 function log(logger, message) {
     if (logger) logger.info(message);
 }
@@ -64,14 +61,15 @@ function isPoint(group, p) {
 }
 
 // The layout the roots derive from, as the prover refuses it (ShplonkProver's constructor): every
-// k divides r - 1 with kN within 2^28, the offsets of an f are distinct rows below N in absolute
+// k divides r - 1 with kN within 2^twoAdicity, the offsets of an f are distinct rows below N in absolute
 // value, and powerW is the lcm of every k.
 export function checkLayout(curve, { nBits, powerW, f }) {
     const fail = (message) => {
         throw new PilFflonkInputError(`SHPLONK layout: ${message}`);
     };
-    if (!Number.isSafeInteger(nBits) || nBits < 0 || nBits > MAX_NBITS) {
-        fail(`nBits = ${nBits} is not an integer between 0 and ${MAX_NBITS}, the 2-adicity of r - 1`);
+    const maxNBits = curve.pilfflonk.twoAdicity;
+    if (!Number.isSafeInteger(nBits) || nBits < 0 || nBits > maxNBits) {
+        fail(`nBits = ${nBits} is not an integer between 0 and ${maxNBits}, the 2-adicity of r - 1`);
     }
     const N = 2 ** nBits;
     if (!Array.isArray(f) || f.length === 0) fail("no polynomials to open");

@@ -919,7 +919,6 @@ fn the_cli_names_the_constraint_of_a_broken_bus() {
 }
 
 /// The lines of the constraints in the output of `check -v`, without the log's timestamps.
-#[cfg(feature = "bn254")]
 fn constraint_lines(text: &str) -> Vec<String> {
     text.lines().filter_map(|l| l.find("Constraint #").map(|at| l[at..].to_string())).collect()
 }
@@ -928,8 +927,6 @@ fn constraint_lines(text: &str) -> Vec<String> {
 /// on that of the libraries of the Fibonacci (with pil-fflonk's inputs), the Connection and `all`
 /// (on the sum bus), constraint by constraint as `check --witness` on their generators' witness
 /// directories.
-// The fixtures' witness libraries are BN254's.
-#[cfg(feature = "bn254")]
 #[test]
 #[ignore = "needs PIL2C_EXEC"]
 fn the_cli_checks_the_witness_a_library_computes() {

@@ -421,7 +421,7 @@ them as Rust writes them.
 ## Tests
 
 - **Powers of tau.** On BLS12-381 the tests read development ptau files, of one snarkjs
-  contribution of a known entropy, which `pilfflonk/tests/make-dev-ptau-bls12381.sh [<power>...]`
+  beacon of a fixed hash, which `pilfflonk/tests/make-dev-ptau-bls12381.sh [<power>...]`
   makes into `PILFFLONK_PTAU_DIR` (by default `$XDG_CACHE_HOME/pilfflonk/ptau`, or
   `~/.cache/pilfflonk/ptau`) as `bls12381_dev_<power>.ptau`: for tests only, as their `τ` is known.
   12 and 15 cover the suites; the blake3 wrap key of wrap-witness's device test needs 22. The script,
