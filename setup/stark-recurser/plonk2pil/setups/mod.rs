@@ -1,16 +1,15 @@
 //! Plonk-to-PIL setup generators, split by hash family.
 //!
-//! Each family lives in its own folder ([`poseidon1`], [`poseidon2`], [`blake3`]) and
-//! exposes the same surface (`aggregation`, `compressor`, a `PilTemplateParams`
-//! struct and a `gen_pil_str` helper). Dispatch happens in [`super::packers`].
+//! Each family lives in its own folder (now only [`blake3`]: Poseidon is deprecated) and exposes the
+//! same surface (an aggregation and a compressor setup, a `PilTemplateParams` struct and a
+//! `gen_pil_str` helper). Dispatch happens in [`super::packers`]; a new family adds a folder and
+//! its arms there.
 //!
 //! [`poseidon_bn128`], the final SNARK wrap's family over BN128, has one setup instead of the two,
 //! `wrap`, and the same `PilTemplateParams` and `gen_pil_str`.
 
 pub mod blake3;
 pub mod blake3_bn128;
-pub mod poseidon1;
-pub mod poseidon2;
 pub mod poseidon_bn128;
 
 #[cfg(test)]
@@ -57,54 +56,6 @@ mod tests {
                 "{file}: generator emits `{arg}:` but `airtemplate {template}` declares no such \
                  parameter (declared: {declared:?})"
             );
-        }
-    }
-
-    #[test]
-    fn poseidon1_generated_call_matches_its_airtemplates() {
-        for (file, template) in [("poseidon1/aggregator.pil", "Aggregator"), ("poseidon1/compressor.pil", "Compressor")]
-        {
-            let p = super::poseidon1::PilTemplateParams {
-                template_file: file.trim_end_matches(".pil"),
-                template_name: template,
-                namespace_name: "Recursion",
-                n_bits: 19,
-                n_publics: 0,
-                max_constraint_degree: 5,
-                n_plonk_rows: 0,
-                n_poseidon1_compression: 0,
-                n_poseidon1_sponge: 0,
-                n_cmul_rows: 0,
-                n_ev_pol4: 0,
-                n_fft4: 0,
-                n_tree_selector8: 0,
-                n_select_val_arity4: 0,
-            };
-            assert_no_drift(file, template, &super::poseidon1::gen_pil_str(&p));
-        }
-    }
-
-    #[test]
-    fn poseidon2_generated_call_matches_its_airtemplates() {
-        for (file, template) in [("poseidon2/aggregator.pil", "Aggregator"), ("poseidon2/compressor.pil", "Compressor")]
-        {
-            let p = super::poseidon2::PilTemplateParams {
-                template_file: file.trim_end_matches(".pil"),
-                template_name: template,
-                namespace_name: "Recursion",
-                n_bits: 19,
-                n_publics: 0,
-                max_constraint_degree: 5,
-                n_plonk_rows: 0,
-                n_poseidon_compressor: 0,
-                n_poseidon_sponge: 0,
-                n_cmul_rows: 0,
-                n_ev_pol4: 0,
-                n_fft4: 0,
-                n_tree_selector4: 0,
-                n_select_val_arity4: 0,
-            };
-            assert_no_drift(file, template, &super::poseidon2::gen_pil_str(&p));
         }
     }
 
@@ -176,9 +127,7 @@ mod tests {
         assert!(!src.contains("selectValueArity4("), "blake3 is arity 2, not 4");
 
         // TreeSelector is a different axis: its number is the gate's radix over a binary selection
-        // tree, not a hash arity. Radix 4 is 17 signals and fits one row of the 18-wide band; radix
-        // 8 is 30 and needs two.
+        // tree, not a hash arity. Radix 4 is 17 signals and fits one row of the 18-wide band.
         assert!(src.contains("treeselector4("), "blake3 aggregator should use the one-row radix");
-        assert!(!src.contains("treeselector8("), "radix 8 needs two rows of an 18-wide band");
     }
 }

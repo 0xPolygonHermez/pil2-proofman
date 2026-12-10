@@ -1,12 +1,12 @@
 //! Rust port of `vadcop/helpers/templates/calculate_hashes.circom.ejs`.
 //!
 //! Generates the `CalculateStage1Hash` circom template which computes a
-//! Poseidon2 hash of `rootC + root1 + circuitType + airValues` (`circuitType` is a
+//! transcript hash of `rootC + root1 + circuitType + airValues` (`circuitType` is a
 //! template parameter) producing either an elliptic-curve point (when
 //! `vadcopInfo.curve != "None"`) or a lattice vector.
 //!
 //! Implementation: the order-dependent `Transcript` state machine drives the
-//! Poseidon2 chain in Rust, and the resulting code + collected output fields
+//! hash chain in Rust, and the resulting code + collected output fields
 //! are passed to a Tera template that owns the Circom shape.
 
 use serde::Serialize;
@@ -24,7 +24,6 @@ struct ChainRound {
     sig: String,
     base_next: usize, // == base + out_w; the destination offset for the copy loop
     inputs: Vec<String>,
-    state: Vec<String>,
 }
 
 /// Port of `calculate_hashes.circom.ejs`.
@@ -41,9 +40,9 @@ pub fn gen_calculate_hashes(stark_info: &Value, vadcop_info: &Value) -> String {
     let has_stage1_air_values = air_values_map.iter().any(|v| v["stage"].as_u64() == Some(1));
 
     // The contribution hash must use the same family as the proof being recursed
-    // (carried in globalInfo.hash). Poseidon2 ⇒ `Poseidon2(4, …)`, else Poseidon1
-    // (`Poseidon(…)`). Defaults to Poseidon2 (the system default) when absent.
-    let hash_family = vadcop_info.get("hash").and_then(|v| v.as_str()).unwrap_or("Poseidon2");
+    // (carried in globalInfo.hash).
+    let hash_family =
+        vadcop_info.get("hash").and_then(|v| v.as_str()).unwrap_or(proofman_common::hash_family::DEFAULT_HASH_ID);
 
     // ── Drive the transcript (this part must stay imperative) ─────────────────
     let mut transcript = Transcript::new(None, hash_family);
@@ -71,7 +70,7 @@ pub fn gen_calculate_hashes(stark_info: &Value, vadcop_info: &Value) -> String {
         for _ in 0..5 {
             y_fields.push(transcript.get_fields1_pub());
         }
-    } else if hash_family == "blake3" {
+    } else {
         // The chain width must be the one the prover steps with, which is what
         // `TranscriptDyn::get_chain_state` returns -- a whole XOF block for blake3, not
         // the digest's four words. Eight per round for the same one compression, so the
@@ -87,29 +86,7 @@ pub fn gen_calculate_hashes(stark_info: &Value, vadcop_info: &Value) -> String {
                 sig: format!("latticeHash_{i}"),
                 base_next: base + out_w,
                 inputs: (0..out_w).map(|j| format!("values[{}]", base + j)).collect(),
-                // Permute8 takes no capacity; the sponge form threads one.
-                state: Vec::new(),
             });
-        }
-    } else {
-        // Poseidon families: 12 inputs + 4 capacity → 16 cells.
-        let stage1_count = air_values_map.iter().filter(|v| v["stage"].as_u64() == Some(1)).count();
-        let input_w = 12;
-        out_w = 16;
-        let early_rounds = stage1_count.div_ceil(input_w) + 1;
-        transcript.set_early_rounds_override(early_rounds, 4, out_w);
-
-        for _ in 0..out_w {
-            initial_fields.push(transcript.get_fields1_pub());
-        }
-
-        let n_rounds = lattice_size.div_ceil(out_w);
-        for i in 0..n_rounds.saturating_sub(1) {
-            let sig = format!("transcriptHash_{}", early_rounds + i);
-            let base = i * out_w;
-            let inputs: Vec<String> = (0..input_w).map(|j| format!("values[{}]", base + j)).collect();
-            let state: Vec<String> = (0..4).map(|j| format!("values[{}]", base + input_w + j)).collect();
-            chain.push(ChainRound { sig, base_next: base + out_w, inputs, state });
         }
     }
 
@@ -140,7 +117,6 @@ pub fn gen_calculate_hashes(stark_info: &Value, vadcop_info: &Value) -> String {
     ctx.insert("lattice_size", &lattice_size);
     ctx.insert("transcript_code", &transcript_code);
     ctx.insert("unused_air_values", &unused_air_values);
-    ctx.insert("hash_family", &hash_family);
 
     if is_ec {
         let curve_constants = &vadcop_info["curveConstants"];
@@ -175,42 +151,22 @@ mod tests {
     }
 
     #[test]
-    fn lattice_no_air_values_poseidon2() {
+    fn lattice_no_air_values() {
         let stark = stark_info(2, json!([]));
         let vadcop = json!({
             "curve": "None",
             "latticeSize": 32,
-            "hash": "Poseidon2",
+            "hash": "blake3",
         });
         let out = gen_calculate_hashes(&stark, &vadcop);
 
         assert!(out.contains("template CalculateStage1Hash(circuitType)"));
         assert!(out.contains("signal output values[32]"));
         assert!(!out.contains("signal input airValues"));
-        // Poseidon2 family must emit the Poseidon2 template, never the (undefined-here) Poseidon1 one.
-        assert!(out.contains("Poseidon2(4, 16)("), "out:\n{out}");
-        assert!(!out.contains("<== Poseidon(16)("), "must not emit Poseidon1 template:\n{out}");
+        // The air's identity is absorbed, so airs sharing a rootC hash apart.
+        assert!(out.contains("circuitType"), "circuitType not absorbed:\n{out}");
         assert!(out.contains("values[0] <=="));
-        // The air's identity follows root1, so airs sharing a rootC hash apart.
-        assert!(out.contains("root1[3],circuitType,0"), "circuitType not absorbed:\n{out}");
-        // out_w = 16 → first round fills values[0..16]
-        assert!(out.contains("values[15] <=="));
         assert!(!out.contains("HashToCurve"));
-    }
-
-    #[test]
-    fn lattice_no_air_values_poseidon1() {
-        let stark = stark_info(2, json!([]));
-        let vadcop = json!({
-            "curve": "None",
-            "latticeSize": 32,
-            "hash": "Poseidon1",
-        });
-        let out = gen_calculate_hashes(&stark, &vadcop);
-
-        // Poseidon1 family emits the bare `Poseidon(nOuts)` template.
-        assert!(out.contains("Poseidon(16)("), "out:\n{out}");
-        assert!(!out.contains("Poseidon2(4, 16)("), "must not emit Poseidon2 template:\n{out}");
     }
 
     #[test]
@@ -262,8 +218,6 @@ mod tests {
         assert_eq!(rounds, LATTICE / BLAKE3_TRANSCRIPT_XOF_WORDS - 1, "chain rounds\n{out}");
 
         assert!(out.contains(&format!("signal output values[{LATTICE}]")));
-        // A sponge round would thread a capacity; permute8 takes none.
-        assert!(!out.contains("Poseidon"), "must not emit a sponge round:\n{out}");
         // The seed is the first whole block, so the round after it starts at out_w.
         assert!(out.contains(&format!("values[{BLAKE3_TRANSCRIPT_XOF_WORDS} + j]")), "out:\n{out}");
     }

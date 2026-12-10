@@ -534,8 +534,7 @@ pub fn default_last_level_verification(arity: usize, n_bits_ext: usize) -> usize
 ///
 /// Uniform folding is the right shape when paths are cheap: at arity 4 a fold of 3 and a fold of 4
 /// tie exactly. Arity 2 doubles every path, and that is what moves the optimum off the uniform
-/// schedule -- which is why this is scoped to the families that force a binary tree, and why
-/// poseidon keeps the fold it was tuned with and its committed verifiers encode.
+/// schedule -- which is why this is scoped to the families that force a binary tree.
 ///
 /// Terminating high is free: the terminal is where the walk STOPS, so folding further only buys
 /// leaf cost for no path saving. The DP is free to end anywhere at or below `final_degree` and will

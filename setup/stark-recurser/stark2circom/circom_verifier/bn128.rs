@@ -723,7 +723,6 @@ fn blake3_transcript(
     let family = "blake3";
     let new = |name: Option<&str>| {
         let mut tr = Transcript::new(name.map(Into::into), family);
-        tr.set_drain_in_update_state(true);
         tr.set_n2b_template("Num2Bits(64)");
         tr
     };

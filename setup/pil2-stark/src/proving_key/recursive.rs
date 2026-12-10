@@ -18,12 +18,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 
 /// Blowup buys constraint degree: an air whose constraints reach degree d needs
-/// `2^blowup + 1 >= d`. The poseidon aggregator is built at degree 8 and so needs 3; blake3's is
-/// built at degree 5 (`PlonkOptions::max_constraint_degree`), which 2 already covers. Blowup
-/// beyond what the degree needs is paid for in prover time and memory and buys nothing.
-///
-/// Scoped by family rather than lowered for everyone because the recursive grinding bits pin a
-/// query count that the committed poseidon native verifiers and circom fixtures already encode.
+/// `2^blowup + 1 >= d`. blake3's aggregator is built at degree 5
+/// (`PlonkOptions::max_constraint_degree`), which 2 already covers. Blowup beyond what the degree
+/// needs is paid for in prover time and memory and buys nothing.
 ///
 /// blake3's compressor takes the recursion's 2 as well. Measured on the test-recursive circuit, 2^20/
 /// LANES=3 at blowup 1 against the 2^19/LANES=4 the compressor now picks at blowup 2: degree 3

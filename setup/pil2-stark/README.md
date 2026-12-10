@@ -43,7 +43,7 @@ proofman-setup setup \
 | `-b, --build-dir` | Output directory; will contain `provingKey/`, `circom/`, `build/`, `pil/` |
 | `-u, --fixed-dir` | Directory with `.fixed` columns (optional; falls back to inline pilout values) |
 | `-s, --stark-structs` | `starkstructs.json` overriding default stark settings per AIR |
-| `--hash` | Hash family of the key: `blake3` (default), `Poseidon1` or `Poseidon2`. [`setup-snark`](#setup-snark) wraps a blake3 key in pilfflonk only |
+| `--hash` | Hash family of the key: `blake3` (the default and only one; `Poseidon1` and `Poseidon2` are deprecated and refused, though keys already built with them still prove) |
 | `-r, --recursive` | Also run compressor → recursive1 → recursive2 → vadcop_final → vadcop_final_compressed |
 | `--recursive-jobs` | Parallel recursive1 air pipelines (env: `RECURSIVE_JOBS`, default 1). Sized by RAM |
 | `--setup-jobs` | Parallel AIRs for the non-recursive setup (env: `SETUP_JOBS`, default 1) |
@@ -103,17 +103,15 @@ proofman-setup setup-snark \
 |---|---|
 | `-b, --build-dir` | Build directory containing `provingKey/` from a prior `setup --recursive` |
 | `--powers-of-tau` | `.ptau` file consumed by the final SNARK's setup |
-| `--final-snark` | `pilfflonk` (default), `plonk` or `fflonk`. PLONK and FFLONK take a key of a poseidon family only (`setup --hash Poseidon1` or `Poseidon2`) |
+| `--final-snark` | `pilfflonk`, the only one (PLONK and FFLONK are no longer supported) |
 | `--publics-info` | Optional JSON describing the publics-hash layout |
 | `--only-recursive-final` | Stop after `recursivef`; skip the final SNARK step |
 
 Requires `vadcop_final/vadcop_final.{starkinfo,verifierinfo,verkey}.json` to
 already exist.
 
-The `recursivef`, in `provingKeySnark/recursivef/`, depends on the key's hash
-family. A poseidon key's is a BN128 STARK that `setup-snark` sets up, for any final
-SNARK. A blake3 key's, the default, is one more Goldilocks STARK after the
-vadcop_final, whose verifier only the pilfflonk wrap has:
+The `recursivef`, in `provingKeySnark/recursivef/`, is one more Goldilocks STARK
+after the vadcop_final, whose verifier only the pilfflonk wrap has:
 `setup-snark` reuses it if there is one, and otherwise sets it up first, as
 `setup-recursivef -b <build dir>` does with its defaults. Run `setup-recursivef`
 first for another geometry (`--blowup`, `--lanes`, `--grinding`, ...).
@@ -128,9 +126,7 @@ gets the circuit's witness calculator and `.exec`, the pilfflonk `provingKey/`
 and the Solidity verifiers. The ptau needs at least as many powers `[τ^i]₁` as
 the layout's largest degree, which the setup logs with the SRS it writes
 (`pilfflonk.srs.bin`). fibonacci-square's wrap is an AIR of `N = 2^19` rows
-either way: its blake3 key's needs 15,204,438 powers (the official ptau of power
-23), and its Poseidon2 key's 6,815,756, `13·N + 12` with range checks (power
-22). `proofman-cli prove-snark` and `verify-snark` prove and verify with that key
+and needs 15,204,438 powers (the official ptau of power 23). `proofman-cli prove-snark` and `verify-snark` prove and verify with that key
 ([pilfflonk/docs/README.md](../../pilfflonk/docs/README.md#prove-snark-and-verify-snark)).
 
 ## `setup-recursive-test`

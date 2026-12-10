@@ -53,9 +53,8 @@ impl<F: PrimeField64> WitnessComponent<F> for Compressor {
                 .expect("Failed to get current directory")
                 .join("examples/test-recursive")
                 .join(&hash_family);
-            // The inner proof this fixture recurses over. Which recursion level it is depends on the
-            // family's fixture -- poseidon2 recurses over a recursive2 zkin, blake3 over a
-            // recursive1 one -- and either builds the same production aggregator AIR. What matters
+            // The inner proof this fixture recurses over (blake3's is a recursive1 zkin), building
+            // the production aggregator AIR. What matters
             // is that the .bin and the test.circom come from the SAME setup: the zkin is just the
             // circom's input vector, so a mismatched pair generates a witness that fails an assert
             // and every constraint that reads it then reports as broken. The name keeps

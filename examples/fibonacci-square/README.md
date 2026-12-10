@@ -91,9 +91,6 @@ is none. The ptau needs 15,204,438 powers `[τ^i]₁`: the official
 it). The wrap's AIR is compiled over BN128 by a pil2-compiler that has `--field`, as
 `setup/pil2-stark`'s does.
 
-PLONK and FFLONK take a key of a poseidon family instead: run `setup` with `--hash Poseidon1` or
-`--hash Poseidon2`, and `setup-snark` with `--final-snark plonk` or `--final-snark fflonk`.
-
 If only wants to generate the recursive final for debugging purposes, run:
 
 ```bash
@@ -243,8 +240,7 @@ export PIL2_PROOFMAN_EXT=$(if [[  "$(uname -s)" == "Darwin" ]]; then echo ".dyli
      --custom-commits rom=examples/fibonacci-square/build/rom.bin -y
 ```
 
-**With recursion (blake3, the default hash; `--hash Poseidon1` or `Poseidon2` in `setup` for the
-poseidon families):**
+**With recursion (blake3, the default and only setup hash; Poseidon is deprecated):**
 
 ```bash
 export PIL2_PROOFMAN_EXT=$(if [[  "$(uname -s)" == "Darwin" ]]; then echo ".dylib"; else echo ".so"; fi) \
@@ -283,8 +279,7 @@ export PIL2_PROOFMAN_EXT=$(if [[  "$(uname -s)" == "Darwin" ]]; then echo ".dyli
 **With recursion (BLAKE3), on GPU, in one shot:**
 
 The hash family is chosen at setup time and read back at runtime, so only `setup` takes
-`--hash`; nothing else in the flow changes and no rebuild is needed. Swap `blake3` for
-`Poseidon1` or `Poseidon2` and the same block works.
+`--hash`; nothing else in the flow changes and no rebuild is needed.
 
 Three things are GPU-specific, and each one bites differently if you skip it:
 

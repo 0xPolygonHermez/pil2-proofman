@@ -78,9 +78,7 @@ cargo run --bin proofman-setup -- setup-snark \
 ```
 
 With the defaults, the key's hash is blake3 and the final SNARK pilfflonk; `setup-snark` sets up the
-key's recursivef first if it has none. For PLONK or FFLONK, run `setup` with `--hash Poseidon1` or
-`--hash Poseidon2` and `setup-snark` with `--final-snark plonk` or `--final-snark fflonk`
-([examples/fibonacci-square/README.md](../../examples/fibonacci-square/README.md#22-generate-setup)).
+key's recursivef first if it has none.
 
 If only wants to generate the recursive final for debugging purposes, run:
 

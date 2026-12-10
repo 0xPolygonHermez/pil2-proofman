@@ -2,7 +2,7 @@
 //!
 //! Given only an R1CS file this computes — without compiling anything — how many
 //! witness *cells* the verifier circuit actually uses, broken down per component
-//! (PLONK, Poseidon Sponge, Poseidon Compression, CMul, FFT4, EvPol4,
+//! (PLONK, CMul, FFT4, EvPol4,
 //! TreeSelector, SelectValueArity4).
 //!
 //! A **cell** is a single value placed into the witness (`s_map`). The per-unit
@@ -26,18 +26,14 @@ pub const PLONK_CELLS: usize = 3;
 /// Cells a single instance of `role` writes into `s_map`, read off the placement
 /// loops in the setup files.
 ///
-/// Poseidon: boundary only -- input (16) and output (16) = 32 for the Sponge, plus two key bits
-/// for the Compression variant, giving 34. The round snapshots that fill the rest of the band
-/// belong to the trace expander, not the map.
-///
-/// `GateRole::TreeSelector` is NOT fixed-width: it covers TreeSelector4 (17 signals,
-/// Poseidon2) and TreeSelector8 (30 signals, Poseidon1). Its cell count must be read from
+/// `GateRole::TreeSelector` is NOT fixed-width: it covers TreeSelector4 (17 signals)
+/// and TreeSelector8 (30 signals). Its cell count must be read from
 /// the actual `CustomGateUse.signals.len()` (see [`tree_selector_cells`]), so this
 /// function returns `None` for it and callers must resolve it from the r1cs.
 pub fn cells_per_gate(role: GateRole) -> Option<usize> {
     match role {
-        GateRole::PoseidonSponge => Some(32),
-        GateRole::PoseidonCompression => Some(34),
+        // Deprecated: no setup places the Poseidon gates any more.
+        GateRole::PoseidonSponge | GateRole::PoseidonCompression => None,
         GateRole::CMul => Some(9),             // signals.len() == 9
         GateRole::EvPol4 => Some(21),          // 21 of the gate's 27; blake3 binds six more
         GateRole::Fft4 => Some(24),            // take(24)
@@ -130,8 +126,6 @@ fn estimate_with_plonk_count<F: Field>(r1cs: &R1csFile<F>, n_plonk: usize) -> Ce
 
     let components = vec![
         ComponentCells { name: "PLONK", count: n_plonk, cells_per: PLONK_CELLS, cells: n_plonk * PLONK_CELLS },
-        mk_gate("Poseidon Sponge", GateRole::PoseidonSponge),
-        mk_gate("Poseidon Compression", GateRole::PoseidonCompression),
         mk_gate("CMul", GateRole::CMul),
         mk_gate("FFT4", GateRole::Fft4),
         mk_gate("EvPol4", GateRole::EvPol4),
@@ -145,7 +139,7 @@ fn estimate_with_plonk_count<F: Field>(r1cs: &R1csFile<F>, n_plonk: usize) -> Ce
 }
 
 /// Estimate the cells the verifier circuit for `r1cs` actually uses, with a
-/// per-component breakdown. Poseidon is split into Sponge and Compression.
+/// per-component breakdown.
 pub fn estimate_cells<F: Field>(r1cs: &R1csFile<F>) -> CellEstimate {
     let (plonk_constraints, _adds) = r1cs2plonk(r1cs);
     estimate_with_plonk_count(r1cs, plonk_constraints.len())
@@ -246,8 +240,6 @@ mod tests {
 
     #[test]
     fn cells_per_gate_matches_placement_widths() {
-        assert_eq!(cells_per_gate(GateRole::PoseidonSponge), Some(32));
-        assert_eq!(cells_per_gate(GateRole::PoseidonCompression), Some(34));
         assert_eq!(cells_per_gate(GateRole::CMul), Some(9));
         assert_eq!(cells_per_gate(GateRole::Fft4), Some(24));
         // TreeSelector is width-variable (TreeSelector4=17 / TreeSelector8=30) — resolved

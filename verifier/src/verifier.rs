@@ -509,9 +509,8 @@ where
     challenges[..prefix.len()].copy_from_slice(&prefix);
     challenges[prefix.len()..last_challenge_index].copy_from_slice(&fri.folds);
     challenges[last_challenge_index] = fri.query;
-    // Proof-of-work grinding hash. Uses its own fixed-width hash (Poseidon2_8 for
-    // Poseidon2, Poseidon1_8 for Poseidon1), independent of the transcript/Merkle
-    // widths. The input `[c0, c1, c2, nonce]` is written into a zero-padded state
+    // Proof-of-work grinding hash. Uses its own fixed-width hash (e.g. Blake3_8 for
+    // blake3), independent of the transcript/Merkle widths. The input `[c0, c1, c2, nonce]` is written into a zero-padded state
     // of the grinding hash's width and permuted in place; the check reads cell 0.
     let mut pow_state = <GrindingHash as Hash<Goldilocks>>::State::default();
     {

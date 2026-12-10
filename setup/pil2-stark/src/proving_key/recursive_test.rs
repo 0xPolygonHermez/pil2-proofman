@@ -217,7 +217,7 @@ pub fn gen_recursive_test_setup(
     // the setup type. The blowup now follows the family, because the point of a test key is to
     // reproduce the geometry being debugged: blake3's recursion runs at blowup 2, where maxDeg 5
     // fits exactly, and a fixture at 3 would carry a quotient the production air does not have.
-    // `recursive_blowup` gives 2 for blake3 and keeps poseidon's 3, which its README documents.
+    // `recursive_blowup` gives 2 for blake3.
     // Exactly the real recursion layers' settings (low-degree test, blowup, terminal degree,
     // grinding, kept levels), so a test key matches their geometry: left to generic defaults the
     // fixture once verified a FRI shape the pipeline never builds.
@@ -344,10 +344,8 @@ pub fn gen_recursive_test_setup(
         build_dir,
         &empty_settings,
         hash,
-        // Both of these are family-scoped, and this harness has the family in hand. Writing
-        // Poseidon's values for every family put `aggregationArity: 3` and a compressed final into
-        // a blake3 key, where the family aggregates at 2 and has no compressed final -- a
-        // globalInfo describing a proving key that was not built that way.
+        // Both of these are family-scoped, and this harness has the family in hand: a fixed value
+        // would describe a proving key that was not built that way.
         proofman_common::hash_family::default_aggregation_arity(hash),
         proofman_common::hash_family::compressed_final_by_default(hash),
     )?;

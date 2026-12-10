@@ -6,7 +6,7 @@
 //!
 //! The reader, the PLONK conversion and the `.exec` writer are generic over the r1cs's field
 //! ([`field::PlonkField`]: Goldilocks or BN128). The setup families are over one field each: the
-//! STARK recursion's (Poseidon1, Poseidon2, blake3) over Goldilocks, and the final SNARK wrap's
+//! STARK recursion's (blake3; Poseidon is deprecated) over Goldilocks, and the final SNARK wrap's
 //! (PoseidonBN128, [`proofman_common::hash_family::BN128_WRAP_FAMILY`]) over BN128.
 //!
 //! The main entry point is [`plonk2pil`], which dispatches to the appropriate
@@ -23,8 +23,6 @@ pub mod utils;
 // Re-export old flat module names as aliases for backward compatibility
 pub use r1cs::to_plonk as r1cs2plonk;
 pub use r1cs::types as r1cs_types;
-pub use setups::poseidon1::aggregation as aggregation_setup;
-pub use setups::poseidon1::compressor as compressor_setup;
 
 use anyhow::{bail, Result};
 use proofman_common::exec_format::{ExecLayout, GATE_BAND_FORMAT_VERSION, GATE_BAND_HEADER_WORDS, GATE_BAND_WORDS};
@@ -306,12 +304,11 @@ mod tests {
     /// Run the real compressor packer end-to-end on an r1cs (exercises the row-count
     /// assert + verify_merge_soundness). ESTIMATE_HASH picks the family; it defaults to
     /// `hash_family::DEFAULT_HASH_ID`.
-    ///   ESTIMATE_R1CS=/path/x.r1cs [ESTIMATE_HASH=Poseidon2] \
+    ///   ESTIMATE_R1CS=/path/x.r1cs [ESTIMATE_HASH=blake3] \
     ///     cargo test -p pil2-stark-recurser run_compressor --release -- --ignored --nocapture
     #[test]
     #[ignore]
     fn run_compressor() {
-        use proofman_common::hash_family::GateRole;
         let Ok(f) = std::env::var("ESTIMATE_R1CS") else {
             eprintln!("set ESTIMATE_R1CS=/path/to/file.r1cs");
             return;
@@ -328,10 +325,7 @@ mod tests {
             min_n_bits: None,
         };
         let res: PlonkResult = plonk2pil(&bytes, "compressor", &opts).expect("compressor packing failed");
-        let r1cs = read_r1cs_from_bytes::<Goldilocks>(&bytes).unwrap();
-        let cgi = get_custom_gates_info(&r1cs);
-        let n_pos = cgi.n(GateRole::PoseidonCompression) + cgi.n(GateRole::PoseidonSponge);
-        eprintln!("\n=== {f}  compressor OK: nBits={} nUsed={} n_pos={}", res.n_bits, res.n_used, n_pos);
+        eprintln!("\n=== {f}  compressor OK: nBits={} nUsed={}", res.n_bits, res.n_used);
     }
 
     /// Build a minimal Goldilocks R1CS with a single multiplication constraint and no custom gates.

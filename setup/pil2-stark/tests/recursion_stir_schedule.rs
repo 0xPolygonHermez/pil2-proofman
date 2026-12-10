@@ -93,12 +93,6 @@ fn the_recursion_entry_switches_the_tree_s_low_degree_test() {
     let comp_ss = generate_stark_struct(&comp, 19, "blake3");
     assert_eq!(*comp_ss.low_degree_test.expect_fri("test").log_domain_sizes.last().unwrap(), 7);
 
-    // Poseidon: a 2^5 terminal domain at blowup 3 is a degree bound of 2.
-    let pos = recursive_stark_settings(RecursiveTemplate::Recursive2, "Poseidon2", &user);
-    assert_eq!(pos.final_degree, Some(2));
-    let pos_ss = generate_stark_struct(&pos, 17, "Poseidon2");
-    assert_eq!(*pos_ss.low_degree_test.expect_fri("test").log_domain_sizes.last().unwrap(), 5);
-
     // The STIR-only knobs ride along when asked for.
     let cfg = StarkStructsConfig::from_json_str(
         r#"{ "recursion": { "lowDegreeTest": "STIR", "initialFoldingFactor": 2, "grindingBitsQueries": [28, 26, 24, 22, 20, 18] } }"#,
