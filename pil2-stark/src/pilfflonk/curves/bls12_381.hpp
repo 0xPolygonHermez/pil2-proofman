@@ -2,15 +2,10 @@
 #define PILFFLONK_CURVES_BLS12_381_HPP
 
 // BLS12-381: everything of the curve pilfflonk's host side reads, through pilfflonk_curve.hpp, as
-// curves/bn254.hpp has it for BN254. Its fields are ffiasm's (bls12_381/ffiasm), which need the
-// assembly backend.
+// curves/bn254.hpp has it for BN254. Its fields are ffiasm's (bls12_381/ffiasm).
 #include <cstdint>
 
 #include "bls12381_engine.hpp"
-
-#ifndef __USE_ASSEMBLY__
-#error "pilfflonk over BLS12-381 needs ffiasm's assembly backend"
-#endif
 
 namespace PilFflonk {
 namespace Curve {
@@ -50,7 +45,7 @@ inline constexpr uint8_t FR_MODULUS_LE[32] = {0x01, 0x00, 0x00, 0x00, 0xff, 0xff
 inline constexpr uint64_t FR_RAW_MODULUS[4] = {0xffffffff00000001ULL, 0x53bda402fffe5bfeULL, 0x3339d80809a1d805ULL, 0x73eda753299d7d48ULL};
 inline constexpr uint64_t FQ_RAW_MODULUS[6] = {0xb9feffffffffaaabULL, 0x1eabfffeb153ffffULL, 0x6730d2a0f6b0f624ULL, 0x64774b84f38512bfULL, 0x4b1ba7b6434bacd7ULL, 0x1a0111ea397fe69aULL};
 
-// The moduli in ffiasm's raw form, little-endian 64-bit limbs.
+// The moduli in ffiasm's raw form, little-endian 64-bit limbs: a mock without __USE_ASSEMBLY__.
 inline const uint64_t *frRawModulus() { return Bls12381Fr_rawq; }
 inline const uint64_t *fqRawModulus() { return Bls12381Fq_rawq; }
 

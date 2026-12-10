@@ -3,14 +3,26 @@
 
 #include <stdint.h>
 
+#include "../pilfflonk/pilfflonk_curve_select.hpp"
 #include "../pilfflonk/pilfflonk_wrap_exec.hpp"
+
+// Sizes at the C API of the curve's elements (pilfflonk_api.cpp checks them).
+#define PILFFLONK_FR_BYTES 32
+#if defined(PILFFLONK_CURVE_BN254)
+#define PILFFLONK_FQ_BYTES 32
+#else
+#define PILFFLONK_FQ_BYTES 48
+#endif
+#define PILFFLONK_G1_BYTES (2 * PILFFLONK_FQ_BYTES)
+#define PILFFLONK_G2_BYTES (4 * PILFFLONK_FQ_BYTES)
 
 // C API of the pilfflonk backend, over the curve it is built for (pilfflonk_curve_select.hpp). The Rust side declares it by hand in
 // provers/starks-lib-c/bindings_pilfflonk.rs: keep both in sync.
 //
 // Conventions:
-// - A scalar is 32 bytes, canonical (< r) little-endian.
-// - A G1 point is 64 bytes, affine x‖y, each coordinate 32 bytes canonical (< q) little-endian.
+// - A scalar is PILFFLONK_FR_BYTES, canonical (< r) little-endian.
+// - A G1 point is PILFFLONK_G1_BYTES, affine x‖y, each coordinate PILFFLONK_FQ_BYTES canonical (< q)
+//   little-endian.
 //   The point at infinity has no affine coordinates: a function that writes it writes (0, 0), as
 //   ffiasm and Ethereum's precompiles (EIP-196) do.
 // - Objects are opaque handles, released with their _free function.
@@ -42,8 +54,8 @@ extern "C" {
 
     // What pilfflonk_transcript_absorb reads.
     enum pilfflonk_transcript_kind {
-        PILFFLONK_TRANSCRIPT_FR = 0, // scalars, 32 bytes each
-        PILFFLONK_TRANSCRIPT_G1 = 1, // G1 points, 64 bytes each
+        PILFFLONK_TRANSCRIPT_FR = 0, // scalars, PILFFLONK_FR_BYTES each
+        PILFFLONK_TRANSCRIPT_G1 = 1, // G1 points, PILFFLONK_G1_BYTES each
     };
 
     // Where a ctx runs the MSMs and the NTTs of its proofs (pilfflonk_ctx_new_on;
@@ -83,7 +95,7 @@ extern "C" {
     // Releases a transcript. NULL is a no-op.
     void pilfflonk_transcript_free(void *transcript);
 
-    // Appends `n` elements of `kind`, read from `data`: n * 32 bytes of scalars, or n * 64 bytes of
+    // Appends `n` elements of `kind`, read from `data`: n * PILFFLONK_FR_BYTES of scalars, or n * PILFFLONK_G1_BYTES of
     // G1 points. All or nothing: if any element is refused, none is absorbed. With n = 0 it does
     // nothing, and `data` may be NULL.
     //
@@ -107,7 +119,7 @@ extern "C" {
     // addScalar().
     // PILFFLONK_ERR_INVALID_ARGUMENT on a transcript to which nothing has been absorbed yet, like
     // snarkjs's Keccak256Transcript.
-    int pilfflonk_transcript_squeeze(void *transcript, uint8_t out[32]);
+    int pilfflonk_transcript_squeeze(void *transcript, uint8_t out[PILFFLONK_FR_BYTES]);
 
     // The structured reference string: the powers [τ^i]₁ for i < n_g1, and [1]₂ and [τ]₂, of a
     // snarkjs powers-of-tau file. The setup extracts them into pilfflonk.srs.bin
@@ -140,10 +152,10 @@ extern "C" {
     // Writes to out_g2 the power [τ^i]₂ of the SRS, for i = 0 ([1]₂) or i = 1 ([τ]₂): the points of
     // the verifier's pairing (pilfflonk/docs/protocol.md#pairing-check); the vkey's X_2 is [τ]₂
     // (pilfflonk/docs/formats.md#vkey). The point is affine, x‖y, each coordinate an Fq2 element
-    // c0 + c1·u written c0‖c1, and each of the four Fq values 32 bytes canonical (< q)
+    // c0 + c1·u written c0‖c1, and each of the four Fq values PILFFLONK_FQ_BYTES canonical (< q)
     // little-endian: x.c0‖x.c1‖y.c0‖y.c1, the order of the vkey's X_2 = [[x.c0, x.c1], [y.c0, y.c1]].
     // PILFFLONK_ERR_INVALID_ARGUMENT if a pointer is NULL or i is neither 0 nor 1.
-    int pilfflonk_srs_g2(const void *srs, uint64_t i, uint8_t out_g2[128]);
+    int pilfflonk_srs_g2(const void *srs, uint64_t i, uint8_t out_g2[PILFFLONK_G2_BYTES]);
 
     // PILFFLONK_OK if `g2`, a point x.c0‖x.c1‖y.c0‖y.c1 as pilfflonk_srs_g2 writes one (each
     // coordinate canonical little-endian), is a point of G2 other than the point at infinity: on the
@@ -152,22 +164,22 @@ extern "C" {
     // PILFFLONK_ERR_NON_CANONICAL if a coordinate is not below q; PILFFLONK_ERR_INVALID_POINT if the
     // point is (0, 0), the point at infinity, off the twist, or not in G2 (the last error says which);
     // PILFFLONK_ERR_INVALID_ARGUMENT if g2 is NULL.
-    int pilfflonk_g2_check(const uint8_t g2[128]);
+    int pilfflonk_g2_check(const uint8_t g2[PILFFLONK_G2_BYTES]);
 
     // Writes to out_g1 the KZG commitment [f(τ)]₁ of a fixed f
     // (pilfflonk/docs/README.md#setup-pilfflonk): f(X) = Σ_{j<k} p_j(X^k)·X^j, where p_j is the
     // polynomial of degree < N = 2^n_bits whose evaluations on H are column j. `evals` holds the k
     // columns one after another, each the N scalars p_j(ω^i) for i = 0 … N-1, where
-    // ω = 5^((r-1)/N). The columns are interpolated with no blinding (constants get none,
+    // ω = g^((r-1)/N), g the curve's ROOT_GENERATOR. The columns are interpolated with no blinding (constants get none,
     // pilfflonk/docs/protocol.md#blinding), packed, and committed with the SRS. An f that is zero
     // commits to the point at infinity, written as (0, 0), which pilfflonk_transcript_absorb
     // refuses.
-    // PILFFLONK_ERR_INVALID_ARGUMENT if a pointer is NULL, if k is 0, if n_bits exceeds 28, or if
+    // PILFFLONK_ERR_INVALID_ARGUMENT if a pointer is NULL, if k is 0, if n_bits exceeds the 2-adicity of r − 1, or if
     // f's k·N coefficients exceed the SRS's powers [τ^i]₁; PILFFLONK_ERR_NON_CANONICAL if a scalar
     // is not below r (checked before anything is computed).
     // This is the pilfflonk_commit_fixed the setup calls, in memory, one f per call.
     int pilfflonk_commit_fixed(const void *srs, uint64_t n_bits, uint64_t k, const uint8_t *evals,
-                               uint8_t out_g1[64]);
+                               uint8_t out_g1[PILFFLONK_G1_BYTES]);
 
     // ---------------------------------------------------------------------------------------------
     // The prover (pilfflonk/docs/protocol.md#proof-sequence). The orchestrator
@@ -316,7 +328,7 @@ extern "C" {
     // Writes to out_g2 the power [τ^i]₂ of the ctx's SRS, as pilfflonk_srs_g2 does. The orchestrator
     // compares [τ]₂ with the vkey's X_2, so that the SRS of a ptau other than the vkey's is refused.
     // PILFFLONK_ERR_INVALID_ARGUMENT if a pointer is NULL or i is neither 0 nor 1.
-    int pilfflonk_ctx_srs_g2(const void *ctx, uint64_t i, uint8_t out_g2[128]);
+    int pilfflonk_ctx_srs_g2(const void *ctx, uint64_t i, uint8_t out_g2[PILFFLONK_G2_BYTES]);
 
     // Checks the ctx's SRS as a fresh load does (every point in its group, [1] the generators): a
     // ctx loads it unchecked. PILFFLONK_ERR_FORMAT naming the first point refused.
@@ -338,7 +350,7 @@ extern "C" {
     // - stage1 holds its stage-1 witness as the witness directory's instance file does
     //   (pilfflonk/docs/formats.md#witness-directory): the N rows one after another, each the values
     //   of the C stage-1 columns (the witness columns of stage 1, by stageId; not the im pols, which
-    //   the prover computes), stage1_len = N·C·32 bytes.
+    //   the prover computes), stage1_len = N·C·PILFFLONK_FR_BYTES.
     // - air_values: the n_air_values values of the stage-1 entries of the AIR's airValuesMap, in
     //   their order; publics, the globalInfo's nPublics; proof_values, those of the stage-1 entries of
     //   the globalInfo's proofValuesMap. Each array may be NULL if its count is 0.
@@ -452,7 +464,7 @@ extern "C" {
     // Σ_i ξ^(i·maxQDegree·N)·Q_i(ξ) of its pieces if Q is split, for tests and diagnostics; it is
     // not part of the proof.
     // PILFFLONK_ERR_INVALID_ARGUMENT if a pointer is NULL or there is no such instance.
-    int pilfflonk_opening_q(const void *opening, uint64_t instance, uint8_t out[32]);
+    int pilfflonk_opening_q(const void *opening, uint64_t instance, uint8_t out[PILFFLONK_FR_BYTES]);
 
     // SHPLONK (pilfflonk/docs/protocol.md#proof-sequence, step 5): squeezes α_S from the transcript,
     // which must hold everything absorbed before (the evaluations last), writes [W]₁ to out_w and
@@ -464,8 +476,8 @@ extern "C" {
     // (before it is touched). After that, on failure the proof must be abandoned: PILFFLONK_ERR_INTERNAL
     // if [W]₁ is a point the transcript cannot absorb or y is a root of some f (probability about
     // 2^-60 and deg/r).
-    int pilfflonk_opening_open(const void *opening, void *transcript, uint8_t out_w[64], uint8_t out_wp[64],
-                               uint8_t out_inv[32], uint8_t out_inv_zh[32]);
+    int pilfflonk_opening_open(const void *opening, void *transcript, uint8_t out_w[PILFFLONK_G1_BYTES], uint8_t out_wp[PILFFLONK_G1_BYTES],
+                               uint8_t out_inv[PILFFLONK_FR_BYTES], uint8_t out_inv_zh[PILFFLONK_FR_BYTES]);
 
     // ---------------------------------------------------------------------------------------------
     // The check (pilfflonk/docs/README.md#pilfflonk-check): the witness of an instance against the

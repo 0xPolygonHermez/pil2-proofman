@@ -28,7 +28,7 @@ pub const PUBLICS_FILE: &str = "publics.json";
 pub const PROOF_BYTES_EXTENSION: &str = "bin";
 
 /// A proof. Its bytes (`to_bytes`) are in this
-/// order, each point `x‖y` and each coordinate or scalar 32 bytes big-endian
+/// order, each point `x‖y` and each coordinate `FQ_BYTES` and each scalar `FR_BYTES` big-endian
 /// (pilfflonk/docs/formats.md#proof):
 ///
 /// 1. `commitments`: the non-fixed `f`, in the global order

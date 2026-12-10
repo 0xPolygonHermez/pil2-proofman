@@ -215,7 +215,8 @@ pub fn verifier_challenges(vkey: &Vkey, proof: &Proof, publics: &[FrBytes]) -> P
 
 /// The auxiliary inverses of the calldata of a proof of `vkey` whose `xiSeed` is `xi_seed`:
 /// `1/(ξ − ω^j)` for each row `j` of [`CalldataLayout::aux_rows`], with `ξ = xiSeed^powerW` and `ω`
-/// the root of unity of the domain, `5^((r − 1)/N)` (`Fr::W`, `shplonk.js`'s `rootOfUnity`).
+/// the root of unity of the domain, `g^((r − 1)/N)` for the curve's `ROOT_GENERATOR` g
+/// (`shplonk.js`'s `rootOfUnity`).
 /// Refuses a `ξ` that is a row of the domain: then `Z_H(ξ) = 0`, and the verifier rejects the proof
 /// for its `invZh`.
 pub fn auxiliary_inverses(vkey: &Vkey, xi_seed: &FrBytes) -> PilfflonkResult<Vec<FrBytes>> {

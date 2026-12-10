@@ -345,10 +345,6 @@ fn it_writes_the_proving_key_of_a_pilout() {
 /// (pilfflonk/docs/verifier.md#solidity-verifier).
 #[test]
 fn it_writes_the_solidity_verifier_of_the_vkey() {
-    // The EIP-2537 verifier is not written yet: Solidity is BN254's only.
-    if proofman_pilfflonk::curve::FIELD_NAME != "bn128" {
-        return;
-    }
     let out = proofman_setup(&["pilfflonk-solidity", "--help"]);
     assert!(out.status.success());
     let help = String::from_utf8_lossy(&out.stdout);

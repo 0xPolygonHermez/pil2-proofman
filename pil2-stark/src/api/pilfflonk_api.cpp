@@ -24,6 +24,9 @@
 #include "pilfflonk_srs.hpp"
 #include "pilfflonk_transcript.hpp"
 
+static_assert(PILFFLONK_FR_BYTES == PilFflonk::Curve::FR_BYTES && PILFFLONK_FQ_BYTES == PilFflonk::Curve::FQ_BYTES,
+              "the C API's sizes are the curve's");
+
 namespace {
 
 // Per thread, like errno: concurrent callers never see each other's errors. A fixed buffer, so

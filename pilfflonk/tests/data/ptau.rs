@@ -4,7 +4,7 @@
 //! - BN254: the official ones of the Hermez ceremony, of the table in snarkjs's README, which
 //!   `pilfflonk/tests/download-ptau.sh` downloads and checks against the README's blake2b. Their
 //!   `τ` is nobody's.
-//! - BLS12-381: development ones, with one snarkjs contribution of a known entropy, which
+//! - BLS12-381: development ones, with one snarkjs beacon of a fixed hash, which
 //!   `pilfflonk/tests/make-dev-ptau-bls12381.sh` makes. For tests only.
 //!
 //! The tests never download or make one: a test checks a commitment against another

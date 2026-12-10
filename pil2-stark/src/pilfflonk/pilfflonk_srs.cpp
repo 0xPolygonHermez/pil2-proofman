@@ -488,11 +488,11 @@ void Srs::checkPoints(const std::string &source) const {
     const uint64_t invalidG1 = firstInvalidG1(g1Powers.get(), nPowers);
     if (invalidG1 < nPowers) {
         throw FormatError(source + ": [τ^" + std::to_string(invalidG1) +
-                          "]₁ is not a point of G1 (a coordinate not below q, or off the curve)");
+                          "]₁ is not a point of G1 (a coordinate not below q, off the curve, or outside its order-r subgroup)");
     }
     G1PointAffine one = g1Powers[0];
     if (!E.g1.eq(one, E.g1.oneAffine())) {
-        throw FormatError(source + ": [1]₁ is not the generator (1, 2) of G1");
+        throw FormatError(source + ": [1]₁ is not the generator of G1");
     }
     // [1]₂ here; [τ]₂ below, with checkG2.
     if (!isValidG2(g2Powers[0])) {

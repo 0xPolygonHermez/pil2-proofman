@@ -19,3 +19,14 @@ pub use bls12_381::*;
 /// Bytes of a scalar and of a coordinate, canonical and little-endian at the C API.
 pub const FR_BYTES: usize = proofman_starks_lib_c::PILFFLONK_FR_BYTES;
 pub const FQ_BYTES: usize = proofman_starks_lib_c::PILFFLONK_FQ_BYTES;
+
+// Cargo unifies features: lib-c's `bn254` without this crate's would pair two curves.
+const _: () = {
+    let (a, b) = (ID.as_bytes(), proofman_starks_lib_c::PILFFLONK_CURVE.as_bytes());
+    assert!(a.len() == b.len(), "proofman-pilfflonk and proofman-starks-lib-c are built for different curves");
+    let mut i = 0;
+    while i < a.len() {
+        assert!(a[i] == b[i], "proofman-pilfflonk and proofman-starks-lib-c are built for different curves");
+        i += 1;
+    }
+};
