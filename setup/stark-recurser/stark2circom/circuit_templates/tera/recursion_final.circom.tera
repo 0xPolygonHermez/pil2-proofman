@@ -8,7 +8,6 @@ template Main() {
     signal output publicsHash;
 
 {{ stark_signals }}
-{{ stark_assign }}
     // Incoming publics layout: [rootCVadcopFinal(4) | is_vadcop_final_proof(1) | real publics].
     signal rootC[4];
     for (var i = 0; i < 4; i++) {
@@ -27,6 +26,8 @@ template Main() {
         (1 - is_vadcop_final_proof) * (rootC[i] - publics[5 + i]) === 0;
     }
 {% endif %}
+    // After Main's checks: a failed one returns from Main without joining the verifier's thread.
+{{ stark_assign }}
     signal publicsProof[{{ n_publics_proof }}];
     for (var i = 0; i < {{ n_publics_proof }}; i++) {
         publicsProof[i] <== publics[i + 5];
