@@ -657,13 +657,13 @@ impl WrapKey {
     }
 }
 
-/// Sets up the AIR plonk2pil makes of the circuit `r1cs`, over BN128, for pilfflonk, writing
+/// Sets up the AIR plonk2pil makes of the circuit `r1cs`, over the curve's `Fr`, for pilfflonk, writing
 /// `files` and `provingKey/` under `key_dir`:
 /// 1. plonk2pil lays out the r1cs in `family` ([`BLAKE3_WRAP_FAMILY`]: blake3 blocks, range
 ///    checks and PLONK rows), and its PIL and exec are written. The PIL has the std group its buses'
 ///    terms to the family's degree, [`wrap::MAX_CONSTRAINT_DEGREE`];
-/// 2. pil2com compiles the PIL over BN128, with `includes` (plonk2pil's PIL and the std):
-///    `--field bn128`, which only a pil2com that has `--field` takes (`PIL2C_EXEC`,
+/// 2. pil2com compiles the PIL over the curve's `Fr`, with `includes` (plonk2pil's PIL and the std):
+///    `--field <FIELD_NAME>`, which only a pil2com that has `--field` takes (`PIL2C_EXEC`,
 ///    pilfflonk/docs/README.md#compile-pil). One that ignores it compiles over Goldilocks, and the
 ///    setup refuses the pilout, saying so;
 /// 3. setup-pilfflonk sets the pilout up with plonk2pil's fixed columns, which the pilout declares

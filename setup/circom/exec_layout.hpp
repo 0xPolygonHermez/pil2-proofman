@@ -20,7 +20,7 @@
 //
 // That is version 2, Goldilocks', the only one this build reads. Version 3 is the same layout with
 // two more header words, the coefficient width and the r1cs's wire count, from which the additions
-// are numbered, and plonk2pil writes it over BN128 for the pilfflonk wrap; it is refused by name
+// are numbered, and plonk2pil writes it over the curve's Fr for the pilfflonk wrap; it is refused by name
 // (refused_version).
 
 #include <cstdint>

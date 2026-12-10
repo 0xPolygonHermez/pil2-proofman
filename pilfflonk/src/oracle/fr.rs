@@ -32,7 +32,7 @@ impl Fr {
     }
 
     /// A value the pilout writes: big-endian bytes, the empty string for 0. Refuses a value that
-    /// is not below `r`: a pilout over BN128 has none, and reducing it would hide a compiler bug.
+    /// is not below `r`: a pilout over the curve's `Fr` has none, and reducing it would hide a compiler bug.
     pub fn from_pilout_bytes(bytes: &[u8]) -> PilfflonkResult<Self> {
         let value = BigUint::from_bytes_be(bytes);
         if value < *r() {

@@ -26,7 +26,7 @@ pub const FAMILIES: &[&str] = &["blake3"];
 /// that a key, proof or `--hash` naming one is refused as deprecated rather than as unknown.
 pub const DEPRECATED_FAMILIES: &[&str] = &["Poseidon1", "Poseidon2"];
 
-/// The family of the final SNARK wrap's AIR, which plonk2pil sets up over BN128 for pilfflonk: its
+/// The family of the final SNARK wrap's AIR, which plonk2pil sets up over the curve's `Fr` for pilfflonk: its
 /// hash gates are blake3's (`Blake3Node`, `Blake3Compress`), and its range check `Num2Bytes`. Not
 /// one of [`FAMILIES`]: no STARK hashes with it, so the per-family functions here refuse it.
 pub const BLAKE3_WRAP_FAMILY: &str = "blake3Wrap";

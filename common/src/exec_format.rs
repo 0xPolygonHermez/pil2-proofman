@@ -33,7 +33,7 @@
 //!
 //! [`ExecFile::committed_pols`] applies a file to a circom witness, over either field: the
 //! semantics of the gather the STARK prover runs in C++ over Goldilocks, in the witness library's
-//! `getWitnessTrace` (setup/circom/main.cpp). The pilfflonk wrap runs it over BN128.
+//! `getWitnessTrace` (setup/circom/main.cpp). The pilfflonk wrap runs it over the curve's `Fr`.
 
 use std::path::Path;
 

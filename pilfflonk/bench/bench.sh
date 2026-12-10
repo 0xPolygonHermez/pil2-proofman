@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The pilfflonk benchmark (pilfflonk/docs/performance.md#cpu): the time and the peak memory of the
 # setup, of the prover, phase by phase, and of the JS verifier, for a benchmark program at
-# N = 2^bits. Every proof it times must verify, or the run stops.
+# N = 2^bits, over BN254 (the curve of performance.md's figures). Every proof it times must verify,
+# or the run stops.
 #
 #   pilfflonk/bench/bench.sh run <program> <bits>…  measures each size of pilfflonk/bench/<program>.pil
 #                                                   (fibonacci, all_sum, all_prod)
@@ -9,7 +10,7 @@
 #
 # From the repository root, after building the release binaries it runs:
 #
-#   cargo build --release --features proofman-starks-lib-c/cpu-only \
+#   cargo build --release --features proofman-starks-lib-c/cpu-only,proofman-cli/bn254 \
 #       --bin proofman-cli --bin proofman-setup --example pilfflonk_bench_inputs
 #
 # Environment:

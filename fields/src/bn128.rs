@@ -4,8 +4,9 @@
 //! named after its curve, as `Goldilocks` is after its prime.
 //!
 //! It is for computing over BN128 in Rust, as the values of a trace over BN128 are, a pilfflonk
-//! witness's among them (pilfflonk/docs/README.md#witness): the BN128 arithmetic of the C++ provers
-//! is ffiasm's (`pil2-stark/src/bn128`), and this type is not used there.
+//! witness's among them on a BN254 build (pilfflonk/docs/README.md#witness; `Bls12381` on the
+//! default one): the BN128 arithmetic of the C++ provers is ffiasm's (`pil2-stark/src/bn128`), and
+//! this type is not used there.
 //!
 //! An element is kept in Montgomery form, `a·2^256 mod r`, in four 64-bit limbs, little-endian, and
 //! always below `r`: ffiasm's representation of an element of `Fr` (`RawFr::Element`). Being always
