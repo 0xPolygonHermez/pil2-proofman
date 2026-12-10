@@ -15,8 +15,8 @@ fn stir_entry() -> StarkSettings {
 }
 
 fn solved_stir(template: RecursiveTemplate, n_bits: usize) -> (Vec<usize>, Vec<u64>) {
-    let settings = recursive_stark_settings(template, "Poseidon2", &stir_entry());
-    let stark_struct = generate_stark_struct(&settings, n_bits, "Poseidon2");
+    let settings = recursive_stark_settings(template, "blake3", &stir_entry());
+    let stark_struct = generate_stark_struct(&settings, n_bits, "blake3");
     let LowDegreeTest::Stir(stir) = &stark_struct.low_degree_test else {
         panic!("{template:?} must select STIR, got {:?}", stark_struct.low_degree_test.kind());
     };
@@ -28,8 +28,8 @@ fn solved_stir(template: RecursiveTemplate, n_bits: usize) -> (Vec<usize>, Vec<u
 #[test]
 fn recursive1_and_recursive2_are_stir_at_2_17() {
     let (domains, t) = solved_stir(RecursiveTemplate::Recursive2, 17);
-    // Blowup 3, fold by 16, final degree 2^5: fresh half-size domains 2^20 … 2^17, three rounds.
-    assert_eq!(domains, vec![20, 19, 18, 17]);
+    // Blowup 2, fold by 16, final degree 2^7: fresh half-size domains 2^19 … 2^16, three rounds.
+    assert_eq!(domains, vec![19, 18, 17, 16]);
     assert_eq!(t.len(), 3);
     assert!(t.windows(2).all(|w| w[0] >= w[1]), "query counts should not grow: {t:?}");
     println!("recursive1/2 STIR at 2^17: domains {domains:?}, t = {t:?}");

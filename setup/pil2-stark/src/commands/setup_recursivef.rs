@@ -114,13 +114,8 @@ pub fn run_setup_recursivef(opts: &SetupRecursivefOptions) -> Result<()> {
         .and_then(|v| v.as_str())
         .with_context(|| format!("'hash' missing from {:?}; re-run `setup --recursive`", global_info_path))?
         .to_string();
-    if !proofman_common::hash_family::is_known_family(&hash) {
-        bail!(
-            "unknown hash family {:?} in {:?}; known: {:?}",
-            hash,
-            global_info_path,
-            proofman_common::hash_family::FAMILIES
-        );
+    if let Some(refusal) = proofman_common::hash_family::family_refusal(&hash) {
+        bail!("{global_info_path:?}: {refusal}");
     }
     refuse_unless_blake3(&hash, &global_info_path)?;
     // The const tree is built with the family's hash, which the linked starks library takes from

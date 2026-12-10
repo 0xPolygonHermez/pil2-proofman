@@ -1,9 +1,8 @@
 //! The witness library of the final SNARK circuit: the `final.so` (`final.dylib` on macOS) that
 //! setup-snark builds from the circuit's circom C++ and `setup/final_snark_circom/`, with its
 //! `final.dat`. Its `getWitness` computes the circuit's witness over BN128's `Fr` from a zkin, a
-//! `nlohmann::json`. The PLONK and FFLONK wraps hand it the recursivef proof
-//! (`proofman::generate_witness_final_snark`); the pilfflonk wrap's witness (`pilfflonk-wrap-witness`)
-//! hands it that proof too, or a zkin read from a file.
+//! `nlohmann::json`. The pilfflonk wrap's witness (`pilfflonk-wrap-witness`) hands it the recursivef
+//! proof, or a zkin read from a file.
 
 use std::ffi::CString;
 use std::os::raw::{c_char, c_void};
@@ -134,7 +133,7 @@ impl Drop for FinalWitnessLibrary {
 mod tests {
     use super::*;
 
-    /// The errors `proofman::generate_witness_final_snark` has always given: a library that is not
+    /// The errors loading gives: a library that is not
     /// there is an invalid setup, with this message, and a file that is not a library a library
     /// error.
     #[test]

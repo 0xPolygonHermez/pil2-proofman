@@ -645,9 +645,9 @@ mod tests {
     #[test]
     fn a_proving_key_that_is_not_pilfflonks_is_refused() {
         let stark = r#"{"name": "t", "airs": [[{"name": "A", "num_rows": 16}]], "air_groups": ["G"],
-            "aggTypes": [[]], "curve": "None", "latticeSize": 368, "transcriptArity": 4, "aggregationArity": 3,
+            "aggTypes": [[]], "curve": "None", "latticeSize": 368, "transcriptArity": 2, "aggregationArity": 2,
             "hasCompressedFinal": true, "nPublics": 0, "numChallenges": [0], "numProofValues": [0],
-            "proofValuesMap": [], "publicsMap": [], "hash": "Poseidon2"}"#;
+            "proofValuesMap": [], "publicsMap": [], "hash": "blake3"}"#;
         let other_backend = pilfflonk_global_info().replace("\"backend\": \"pilfflonk\"", "\"backend\": \"stark\"");
         for (name, global_info) in [("stark", stark), ("backend", &other_backend), ("text", "not JSON")] {
             let dir = tempfile::tempdir().unwrap();

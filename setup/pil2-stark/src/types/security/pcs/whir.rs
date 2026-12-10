@@ -954,7 +954,7 @@ mod tests {
     }
 
     #[test]
-    fn test_poseidon2_params() {
+    fn test_rate_quarter_params() {
         let whir = Whir::new(test_config(1 << 17, 0.25, 182, vec![3, 3, 3, 3, 2], 16));
 
         assert_eq!(whir.num_merkle_openings(), 262);

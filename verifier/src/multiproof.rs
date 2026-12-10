@@ -487,7 +487,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proofman_fields::{Blake3Transcript, Blake3_8, Poseidon2_16};
+    use proofman_fields::{Blake3Transcript, Blake3_8};
 
     /// Every level of a full tree over `leaves` digests, leaves first.
     fn build<NH: Hash<Goldilocks>>(leaves: &[[Goldilocks; 4]], arity: usize) -> Vec<Vec<[Goldilocks; 4]>> {
@@ -580,12 +580,6 @@ mod tests {
         assert!(kept < full, "{kept} kept of {full}");
         // A cut-off path (a published last level) prunes the same way below the cut.
         round_trip::<Blake3_8>(2, 10, &idx, 6);
-    }
-
-    #[test]
-    fn arity_four_paths_round_trip() {
-        let idx = [5u64, 6, 63, 64, 1000, 4095, 2048, 5];
-        round_trip::<Poseidon2_16>(4, 12, &idx, 6);
     }
 
     fn tiny_fri_layout() -> ProofLayout {

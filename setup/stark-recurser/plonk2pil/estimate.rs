@@ -32,8 +32,6 @@ pub const PLONK_CELLS: usize = 3;
 /// function returns `None` for it and callers must resolve it from the r1cs.
 pub fn cells_per_gate(role: GateRole) -> Option<usize> {
     match role {
-        // Deprecated: no setup places the Poseidon gates any more.
-        GateRole::PoseidonSponge | GateRole::PoseidonCompression => None,
         GateRole::CMul => Some(9),             // signals.len() == 9
         GateRole::EvPol4 => Some(21),          // 21 of the gate's 27; blake3 binds six more
         GateRole::Fft4 => Some(24),            // take(24)
@@ -44,7 +42,7 @@ pub fn cells_per_gate(role: GateRole) -> Option<usize> {
         // decided. None keeps the estimate honest rather than guessing.
         GateRole::SelectValArity2 => None,
         // Boundary only, per the blake3 recursion AIR design (spec 3.2): the 56-row block's
-        // interior belongs to the trace expander, as poseidon's chain slot does.
+        // interior belongs to the trace expander.
         // Node: 8 inputs + key + 4 packed outputs. Compress: 16 inputs + blockLen + counterLo
         // + 16 u32 outputs; `flags` is a fixed column and `raw` is the gate kind, so neither
         // takes a cell.

@@ -200,7 +200,7 @@ impl Blake3 {
 // Engine dispatch
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// One variant per setup hash family (see `proofman_common::hash_family::SUPPORTED_FAMILIES`).
+/// One variant per setup hash family (see `proofman_common::hash_family::FAMILIES`).
 enum Engine {
     Blake3(Blake3),
 }
@@ -445,8 +445,8 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "setups take blake3")]
-    fn deprecated_family_has_no_transcript() {
-        Transcript::new(None, "Poseidon2");
+    fn unknown_family_has_no_transcript() {
+        Transcript::new(None, "sha256");
     }
 
     // ── blake3 emitter: semantic validation ──────────────────────────────────
@@ -503,6 +503,5 @@ mod tests {
 
         // The sponge forms must be gone entirely.
         assert!(!body.contains("Blake3Sponge"), "got:\n{body}");
-        assert!(!body.contains("Poseidon"), "got:\n{body}");
     }
 }

@@ -679,8 +679,8 @@ mod tests {
     #[test]
     fn what_is_not_a_blake3_recursivef_is_refused() {
         let (si, vi) = (minimal_stark_info(0), minimal_verifier_info());
-        let poseidon = Pil2CircomOptions { hash: "Poseidon2".into(), ..blake3_opts() };
-        assert!(gen_stark_verifier_bn128_blake3(None, &si, &vi, &poseidon).is_err());
+        let other = Pil2CircomOptions { hash: "sha256".into(), ..blake3_opts() };
+        assert!(gen_stark_verifier_bn128_blake3(None, &si, &vi, &other).is_err());
         let with_main = Pil2CircomOptions { skip_main: false, ..blake3_opts() };
         assert!(gen_stark_verifier_bn128_blake3(None, &si, &vi, &with_main).is_err());
         let mut arity4 = si.clone();

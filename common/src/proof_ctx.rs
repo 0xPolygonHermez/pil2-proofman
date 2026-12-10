@@ -1895,17 +1895,6 @@ mod tests {
         assert_eq!(Pctx::recursion_weight(1000, 400, 2, 0), 1400, "0 reads as unbatched");
     }
 
-    /// Real setup weights: blake3 charges ~15.8x Poseidon, 11.8x circuit x 1.33x arity. This
-    /// ratio is what keeps the balance hash-agnostic with no per-family branch.
-    #[test]
-    fn recursion_weight_separates_the_hash_families() {
-        let blake3 = Pctx::recursion_weight(1_228_931_072, 1_228_931_072, 2, 1);
-        let poseidon = Pctx::recursion_weight(103_809_024, 103_809_024, 3, 1);
-        assert_eq!(blake3, 2_457_862_144);
-        assert_eq!(poseidon, 155_713_536);
-        assert!((15.7..15.9).contains(&(blake3 as f64 / poseidon as f64)));
-    }
-
     const MIB: usize = (1 << 20) / 8;
 
     #[test]

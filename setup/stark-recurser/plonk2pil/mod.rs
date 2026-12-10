@@ -6,7 +6,7 @@
 //!
 //! The reader, the PLONK conversion and the `.exec` writer are generic over the r1cs's field
 //! ([`field::PlonkField`]: Goldilocks or BN128). The setup families are over one field each: the
-//! STARK recursion's (blake3; Poseidon is deprecated) over Goldilocks, and the final SNARK wrap's
+//! STARK recursion's (blake3) over Goldilocks, and the final SNARK wrap's
 //! ([`proofman_common::hash_family::BLAKE3_WRAP_FAMILY`]) over BN128.
 //!
 //! The main entry point is [`plonk2pil`], which dispatches to the appropriate
@@ -680,10 +680,10 @@ mod tests {
         // Tall enough to contain both bands: a band's boundary is always inside the live extent.
         let s_map = vec![(1..=12).collect::<Vec<u32>>(), (13..=24).collect::<Vec<u32>>()];
         let bands = vec![
-            GateBand { row: 0, kind: GateBandKind::Poseidon1CompressorCompression, payload: 0 },
+            GateBand { row: 0, kind: GateBandKind::Blake3CompressChunk, payload: 0 },
             // A non-zero payload, so the triple stride is actually exercised: this is where BLAKE3
             // puts a block's `flags`, which the expander cannot read off the witness trace.
-            GateBand { row: 10, kind: GateBandKind::Poseidon1CompressorSponge, payload: 0xB3 },
+            GateBand { row: 10, kind: GateBandKind::Blake3Node, payload: 0xB3 },
         ];
 
         let without = write_exec_file(N_VARS, &adds, &s_map, &[], 0);
@@ -697,10 +697,10 @@ mod tests {
         assert_eq!(with[prefix + 2], 0, "the per-air aux word");
         // three words per band: row, kind, payload
         assert_eq!(with[prefix + 3], 0);
-        assert_eq!(with[prefix + 4], GateBandKind::Poseidon1CompressorCompression as u64);
+        assert_eq!(with[prefix + 4], GateBandKind::Blake3CompressChunk as u64);
         assert_eq!(with[prefix + 5], 0, "payload of the first band");
         assert_eq!(with[prefix + 6], 10);
-        assert_eq!(with[prefix + 7], GateBandKind::Poseidon1CompressorSponge as u64);
+        assert_eq!(with[prefix + 7], GateBandKind::Blake3Node as u64);
         assert_eq!(with[prefix + 8], 0xB3, "payload of the second band");
         assert_eq!(with.len(), prefix + 3 + bands.len() * 3, "no slack past the last band");
         assert_eq!(without[prefix], GATE_BAND_FORMAT_VERSION);
@@ -714,7 +714,7 @@ mod tests {
     fn write_exec_file_refuses_a_band_outside_the_live_extent() {
         use r1cs::types::{GateBand, GateBandKind};
         let s_map = vec![vec![1u32, 2, 0, 0]]; // live extent is 2 rows
-        let bands = vec![GateBand { row: 3, kind: GateBandKind::Poseidon1CompressorSponge, payload: 0 }];
+        let bands = vec![GateBand { row: 3, kind: GateBandKind::Blake3Node, payload: 0 }];
         write_exec_file::<Goldilocks>(N_VARS, &[], &s_map, &bands, 0);
     }
 

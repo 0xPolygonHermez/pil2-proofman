@@ -43,7 +43,7 @@ proofman-setup setup \
 | `-b, --build-dir` | Output directory; will contain `provingKey/`, `circom/`, `build/`, `pil/` |
 | `-u, --fixed-dir` | Directory with `.fixed` columns (optional; falls back to inline pilout values) |
 | `-s, --stark-structs` | `starkstructs.json` overriding default stark settings per AIR |
-| `--hash` | Hash family of the key: `blake3` (the default and only one; `Poseidon1` and `Poseidon2` are deprecated since 1.5.0, and neither their setups, keys nor proofs are accepted) |
+| `--hash` | Hash family of the key: `blake3` (the only one: Poseidon is no longer accepted since 1.5.0) |
 | `-r, --recursive` | Also run compressor → recursive1 → recursive2 → vadcop_final → vadcop_final_compressed |
 | `--recursive-jobs` | Parallel recursive1 air pipelines (env: `RECURSIVE_JOBS`, default 1). Sized by RAM |
 | `--setup-jobs` | Parallel AIRs for the non-recursive setup (env: `SETUP_JOBS`, default 1) |

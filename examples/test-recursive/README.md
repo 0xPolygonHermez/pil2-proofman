@@ -2,7 +2,7 @@
 
 This example recursively verifies a previously generated regular (inner) STARK
 proof. The inner-proof fixtures live in per-hash-family subfolders and are
-selected automatically by `--hash` (Poseidon is deprecated, so blake3 is the only one):
+selected automatically by `--hash` (blake3):
 
 ```
 examples/test-recursive/

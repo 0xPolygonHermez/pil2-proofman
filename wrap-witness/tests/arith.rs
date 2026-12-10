@@ -317,10 +317,10 @@ fn files_and_keys_that_do_not_fit_are_refused() {
     assert!(matches!(err, WrapWitnessError::Exec(_)), "{err}");
     assert!(err.to_string().contains(&format!("not version 3 with the 4-word ones of {}", "BN128")), "{err}");
     let banded = circuit.file("banded.exec");
-    let band = GateBand { row: 0, kind: GateBandKind::Poseidon1CompressorSponge, payload: 0 };
+    let band = GateBand { row: 0, kind: GateBandKind::Blake3Node, payload: 0 };
     circuit.write_exec(&banded, &circuit.additions, &[band]);
     let err = WrapWitness::load(&WrapArtifacts { exec: banded, ..artifacts.clone() }).unwrap_err();
-    assert!(err.to_string().contains("has a gate band of kind 1 at row 0, which only the STARK's"), "{err}");
+    assert!(err.to_string().contains("has a gate band of kind 9 at row 0, which only the STARK's"), "{err}");
 
     // The exec of a compile of the circuit with a wire more, whose additions are each a wire past
     // where this calculator's witness puts them: refused at the witness, naming both counts.

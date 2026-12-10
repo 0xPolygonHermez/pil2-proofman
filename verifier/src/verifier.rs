@@ -742,8 +742,8 @@ where
     // The terminal layer carries 2^terminal_bits evaluations at the committed rate, so the degree
     // bound is 2^(terminal_bits - blowup). A wrapping_sub here put `init` past the end whenever the
     // terminal layer was smaller than the blowup, which skipped this check -- and it IS the check
-    // that gives FRI its degree bound. Every shipped schedule clears it, poseidon vadcop_final by
-    // one bit, so refuse rather than wrap.
+    // that gives FRI its degree bound. Every shipped schedule clears it, so refuse rather than
+    // wrap.
     let Some(shift) = terminal_bits.checked_sub(verifier_info.n_bits_ext - verifier_info.n_bits) else {
         v_error!(
             "FRI terminal layer 2^{} is smaller than the blowup 2^{}; the final polynomial has no \

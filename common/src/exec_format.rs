@@ -74,8 +74,6 @@ pub const GATE_BAND_HEADER_WORDS: usize = 3;
 /// Words of one band: `row`, `kind`, `payload`.
 pub const GATE_BAND_WORDS: usize = 3;
 
-// Kind 12 was the retired Poseidon-BN128 wrap's range-check row: do not reuse it.
-
 /// The chunk cells of a range-check row, `a[1..=5]`: up to 5 chunks, `nBits ≤ 80`.
 pub const RANGE_CHECK_CHUNK_COLS: std::ops::Range<usize> = 1..6;
 
@@ -400,8 +398,8 @@ pub struct ExecFile<F> {
     /// The signal of each cell of the map's live extent, row-major, `map_rows * map_cols` of them;
     /// 0 for a cell that gathers none. See [`ExecFile::map_entry`].
     pub map: Vec<u32>,
-    /// The band section's per-air word: BLAKE3 packs its LANES and band width in it, Poseidon
-    /// writes 0, and the pilfflonk wrap the stage-1 column of its range checks' multiplicity, if it
+    /// The band section's per-air word: BLAKE3 packs its LANES and band width in it, and the
+    /// pilfflonk wrap the stage-1 column of its range checks' multiplicity, if it
     /// has range-check rows (0 if not).
     pub band_aux: u64,
     pub bands: Vec<ExecGateBand>,

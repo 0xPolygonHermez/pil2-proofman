@@ -4,29 +4,15 @@ use serde::{Serialize, Deserialize};
 use serde_json::Value;
 use std::fs;
 
-use crate::hash_family::{self, DEFAULT_HASH_ID};
+use crate::hash_family;
 use crate::ProofType;
 use crate::{ProofmanResult, ProofmanError};
-
-fn default_hash_id() -> String {
-    DEFAULT_HASH_ID.to_string()
-}
 
 /// Arities the `recursive2` circuit can be generated for. Larger values are not known to work.
 pub const VALID_AGGREGATION_ARITIES: [usize; 3] = [2, 3, 4];
 
 pub fn is_valid_aggregation_arity(n: usize) -> bool {
     VALID_AGGREGATION_ARITIES.contains(&n)
-}
-
-/// Arity to assume when a `globalInfo.json` carries no `aggregationArity` at all.
-///
-/// This is Poseidon's value, kept because it is what every key written before the field existed
-/// implied. It is NOT "the default arity": blake3 aggregates at 2, and anything choosing an arity
-/// for a family must call [`crate::hash_family::default_aggregation_arity`] instead. Named apart
-/// from that one so a glob import cannot silently resolve to the wrong one.
-pub fn fallback_aggregation_arity() -> usize {
-    3
 }
 
 #[derive(Clone, Deserialize)]
@@ -85,10 +71,10 @@ pub struct GlobalInfo {
     pub transcript_arity: usize,
 
     /// Proofs each `recursive2` circuit aggregates. Fixed at setup, read back here.
-    #[serde(rename = "aggregationArity", default = "fallback_aggregation_arity")]
+    #[serde(rename = "aggregationArity", default)]
     pub aggregation_arity: usize,
 
-    #[serde(default = "default_hash_id")]
+    #[serde(default)]
     pub hash: String,
 
     /// Whether this proving key carries the `vadcop_final_compressed` stage.
@@ -168,12 +154,17 @@ impl GlobalInfo {
         let updated_global_info_json = serde_json::to_string(&global_info_value)?;
         // Deserialize into GlobalInfo
         let global_info: GlobalInfo = serde_json::from_str(&updated_global_info_json)?;
-        if !hash_family::is_known_family(&global_info.hash) {
-            return Err(ProofmanError::InvalidConfiguration(format!(
-                "unknown hash family {:?}; known: {:?}",
-                global_info.hash,
-                hash_family::FAMILIES
-            )));
+        // Both fields postdate keys of hashes no longer supported; such a key has to be rebuilt.
+        for (field, absent) in
+            [("hash", global_info.hash.is_empty()), ("aggregationArity", global_info.aggregation_arity == 0)]
+        {
+            if absent {
+                return Err(ProofmanError::InvalidConfiguration(format!(
+                    "proving key {} has no `{field}`: rebuild it with --hash {}",
+                    file_path.display(),
+                    hash_family::DEFAULT_HASH_ID
+                )));
+            }
         }
         if let Some(refusal) = hash_family::family_refusal(&global_info.hash) {
             return Err(ProofmanError::InvalidConfiguration(format!("proving key {}: {refusal}", file_path.display())));
@@ -188,21 +179,15 @@ impl GlobalInfo {
             )));
         }
 
-        // `hash` has a serde default, `transcriptArity` does not, and the setup writes the latter as
-        // exactly `hash_family::transcript_arity(hash)`. So the two disagreeing means the family is
-        // wrong -- in practice a key written before `hash` existed, which is Poseidon at arity 4 but
-        // takes the default. Catch it here rather than let `set_hash_family_c` below point blake3's
-        // binary-tree kernels at arity-4 trees and fail somewhere unrecognisable.
+        // The setup writes exactly `hash_family::transcript_arity(hash)`: anything else is not its key.
         let expected_arity = hash_family::transcript_arity(&global_info.hash) as usize;
         if global_info.transcript_arity != expected_arity {
             return Err(ProofmanError::InvalidConfiguration(format!(
-                "proving key has transcriptArity {} but hash family {:?} uses {}; if the key predates \
-                 the `hash` field it is not {:?} -- add the right \"hash\" to {} or rebuild the key",
+                "proving key {} has transcriptArity {} but hash family {:?} uses {}",
+                file_path.display(),
                 global_info.transcript_arity,
                 global_info.hash,
-                expected_arity,
-                global_info.hash,
-                file_path.display()
+                expected_arity
             )));
         }
 
@@ -333,18 +318,6 @@ mod aggregation_arity_tests {
     }
 
     #[test]
-    fn a_key_without_the_field_is_arity_three() {
-        // A key written before the field existed. Must load as 3; Default::default() gives 0.
-        let json = serde_json::json!({
-            "folder_path": "", "name": "t", "airs": [[]], "air_groups": [], "curve": "None",
-            "aggTypes": [], "nPublics": 0, "numChallenges": [0],
-            "transcriptArity": 16
-        });
-        let gi: GlobalInfo = serde_json::from_value(json).unwrap();
-        assert_eq!(gi.aggregation_arity, 3);
-    }
-
-    #[test]
     fn from_file_rejects_an_unsupported_arity() {
         // Covers `check_setup`, `prove_air` and `soundness`, not just the full proving path.
         let dir = std::env::temp_dir().join(format!("gi_arity_{}", std::process::id()));
@@ -352,7 +325,7 @@ mod aggregation_arity_tests {
         let json = serde_json::json!({
             "name": "t", "airs": [[]], "air_groups": [], "curve": "None",
             "aggTypes": [], "nPublics": 0, "numChallenges": [0],
-            "transcriptArity": 16, "aggregationArity": 5
+            "transcriptArity": 2, "aggregationArity": 5, "hash": "blake3"
         });
         std::fs::write(dir.join("pilout.globalInfo.json"), serde_json::to_string(&json).unwrap()).unwrap();
 
@@ -362,35 +335,36 @@ mod aggregation_arity_tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// A key written before the `hash` field existed is Poseidon at arity 4, but `hash` has a
-    /// serde default and would take blake3. The transcriptArity it DID write contradicts that, and
-    /// loading must say so instead of pointing blake3's binary-tree kernels at arity-4 trees.
+    /// A key with no `hash` or no `aggregationArity` predates them, and a deprecated family's
+    /// key is refused: neither loads.
     #[test]
-    fn from_file_rejects_a_hash_that_contradicts_the_transcript_arity() {
+    fn from_file_refuses_an_old_or_deprecated_key() {
         let dir = std::env::temp_dir().join(format!("gi_hash_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let json = serde_json::json!({
+        let key = serde_json::json!({
             "name": "t", "airs": [[]], "air_groups": [], "curve": "None",
             "aggTypes": [], "nPublics": 0, "numChallenges": [0],
-            "transcriptArity": 4, "aggregationArity": 3
+            "transcriptArity": 2, "aggregationArity": 2, "hash": "blake3"
         });
-        std::fs::write(dir.join("pilout.globalInfo.json"), serde_json::to_string(&json).unwrap()).unwrap();
-
-        let Err(err) = GlobalInfo::from_file(&dir.display().to_string()) else {
-            panic!("a key with no `hash` and Poseidon's arity must not load as the default family")
+        let load = |json: &serde_json::Value| {
+            std::fs::write(dir.join("pilout.globalInfo.json"), serde_json::to_string(json).unwrap()).unwrap();
+            GlobalInfo::from_file(&dir.display().to_string()).map(|_| ())
         };
-        let msg = err.to_string();
-        assert!(msg.contains("transcriptArity 4"), "unexpected error: {msg}");
-
-        // The same key, with the hash it was actually built with, is refused as deprecated.
-        let mut json = json;
-        json["hash"] = serde_json::json!("Poseidon1");
-        std::fs::write(dir.join("pilout.globalInfo.json"), serde_json::to_string(&json).unwrap()).unwrap();
-        let Err(err) = GlobalInfo::from_file(&dir.display().to_string()) else {
-            panic!("a Poseidon key must not load")
-        };
-        assert!(err.to_string().contains("deprecated"), "unexpected error: {err}");
-
+        for field in ["hash", "aggregationArity"] {
+            let mut old = key.clone();
+            old.as_object_mut().unwrap().remove(field);
+            let err = load(&old).unwrap_err().to_string();
+            assert!(err.contains(&format!("has no `{field}`")), "{err}");
+        }
+        for family in hash_family::DEPRECATED_FAMILIES {
+            let mut deprecated = key.clone();
+            deprecated["hash"] = serde_json::json!(family);
+            let err = load(&deprecated).unwrap_err().to_string();
+            assert!(err.contains("deprecated"), "{err}");
+        }
+        let mut wrong_arity = key.clone();
+        wrong_arity["transcriptArity"] = serde_json::json!(4);
+        assert!(load(&wrong_arity).unwrap_err().to_string().contains("transcriptArity 4"));
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -399,7 +373,7 @@ mod aggregation_arity_tests {
         let json = serde_json::json!({
             "folder_path": "", "name": "t", "airs": [[]], "air_groups": [], "curve": "None",
             "aggTypes": [], "nPublics": 0, "numChallenges": [0],
-            "transcriptArity": 16, "aggregationArity": 2
+            "transcriptArity": 2, "aggregationArity": 2, "hash": "blake3"
         });
         let gi: GlobalInfo = serde_json::from_value(json).unwrap();
         assert_eq!(gi.aggregation_arity, 2);
@@ -410,7 +384,7 @@ mod aggregation_arity_tests {
         let mut json = serde_json::json!({
             "folder_path": "", "name": "t", "airs": [[]], "air_groups": [], "curve": "None",
             "aggTypes": [], "nPublics": 0, "numChallenges": [0],
-            "transcriptArity": 16, "aggregationArity": 2
+            "transcriptArity": 2, "aggregationArity": 2, "hash": "blake3"
         });
         let gi: GlobalInfo = serde_json::from_value(json.clone()).unwrap();
         assert_eq!(gi.setup_version, None);

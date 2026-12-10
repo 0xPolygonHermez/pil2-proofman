@@ -1226,11 +1226,11 @@ mod tests {
     }
 
     #[test]
-    fn deprecated_hash_is_refused() {
+    fn unknown_hash_is_refused() {
         let si = minimal_stark_info(2, 10, 8);
-        let opts = Pil2CircomOptions { hash: "Poseidon2".to_string(), ..Default::default() };
+        let opts = Pil2CircomOptions { hash: "sha256".to_string(), ..Default::default() };
         let err = gen_stark_verifier_gl(None, &si, &minimal_verifier_info(), &opts).unwrap_err().to_string();
-        assert!(err.contains("deprecated"), "got: {err}");
+        assert!(err.contains("unknown hash family"), "got: {err}");
     }
 
     #[test]

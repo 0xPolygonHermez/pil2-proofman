@@ -145,7 +145,7 @@ pub(crate) fn write_global_constraints(
         pilout_name,
         settings_map,
         proofman_common::hash_family::DEFAULT_HASH_ID,
-        proofman_common::global_info::fallback_aggregation_arity(),
+        proofman_common::hash_family::default_aggregation_arity(proofman_common::hash_family::DEFAULT_HASH_ID),
         // Same reason as the hash and the arity above: this JSON is dropped, so the value is
         // never read back and any of the two would do.
         true,

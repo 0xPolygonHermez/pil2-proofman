@@ -240,7 +240,7 @@ export PIL2_PROOFMAN_EXT=$(if [[  "$(uname -s)" == "Darwin" ]]; then echo ".dyli
      --custom-commits rom=examples/fibonacci-square/build/rom.bin -y
 ```
 
-**With recursion (blake3, the default and only setup hash; Poseidon is deprecated):**
+**With recursion (blake3):**
 
 ```bash
 export PIL2_PROOFMAN_EXT=$(if [[  "$(uname -s)" == "Darwin" ]]; then echo ".dylib"; else echo ".so"; fi) \

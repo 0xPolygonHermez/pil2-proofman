@@ -53,11 +53,6 @@ impl VerifyStark {
         // makes `get_hash_family` throw out of the FFI before a single proof is verified. The
         // family the prover used travels with the proof; a wrong one here only costs a failed
         // verification, never a false accept, because it changes the transcript and the roots.
-        if !hash_family::is_known_family(&proof.hash) {
-            return Err(
-                format!("proof declares hash family {:?}; known: {:?}", proof.hash, hash_family::FAMILIES).into()
-            );
-        }
         if let Some(refusal) = hash_family::family_refusal(&proof.hash) {
             return Err(format!("proof: {refusal}").into());
         }

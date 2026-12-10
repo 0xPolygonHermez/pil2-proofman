@@ -494,7 +494,7 @@ fn fix_commit_pol(r: &mut CodeRef, ctx: &CodeGenCtx, symbols: &[SymbolInfo]) {
 ///
 /// Uses the pre-built `ev_map_index` HashMap for O(1) lookup instead of
 /// scanning `ev_map` linearly, which was the source of a >20 min stall on
-/// Poseidon2 (31k code entries x 182 ev_map entries).
+/// large airs (31k code entries x 182 ev_map entries).
 fn fix_eval(r: &mut CodeRef, ctx: &CodeGenCtx, _symbols: &[SymbolInfo]) {
     let prime = r.prime.unwrap_or(0);
     let opening_pos = match ctx.opening_points.iter().position(|&p| p == prime) {

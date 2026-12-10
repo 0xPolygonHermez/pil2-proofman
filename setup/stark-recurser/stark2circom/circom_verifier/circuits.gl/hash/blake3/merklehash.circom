@@ -187,8 +187,7 @@ template VerifyMerkleRoot(nLevels, arity, height) {
 
 /*
     Reduce a level of the merkle tree up to its root. Blake3 nodes absorb both
-    children in one compression, so unlike the Poseidon version there is no
-    capacity slot to route the last child into.
+    children in one compression.
 */
 template CalculateLevelMT(nLevels, arity, num_nodes_level) {
     assert(arity == 2);

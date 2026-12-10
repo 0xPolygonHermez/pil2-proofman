@@ -311,13 +311,13 @@ pub(crate) mod tests {
         for (from, to) in [
             ("\"backend\": \"pilfflonk\"", "\"backend\": \"stark\""),
             ("\"field\": \"bn128\"", "\"field\": \"goldilocks\""),
-            ("\"transcript\": \"keccak256\"", "\"transcript\": \"poseidon2\""),
+            ("\"transcript\": \"keccak256\"", "\"transcript\": \"sha256\""),
             ("\"formatVersion\": 1", "\"formatVersion\": 2"),
             (crate::field::BN128_R, crate::field::BN128_Q),
             ("\"nPublics\": 2", "\"nPublics\": 3"),
             ("\"num_rows\": 16", "\"num_rows\": 12"),
             ("\"num_rows\": 16", "\"num_rows\": 536870912"),
-            ("\"name\": \"build\"", "\"name\": \"build\", \"hash\": \"Poseidon2\""),
+            ("\"name\": \"build\"", "\"name\": \"build\", \"hash\": \"blake3\""),
         ] {
             assert!(text.contains(from), "{from}");
             let bad = text.replacen(from, to, 1);
@@ -328,9 +328,9 @@ pub(crate) mod tests {
     #[test]
     fn it_refuses_a_stark_global_info() {
         let stark = r#"{"name": "t", "airs": [[{"name": "A", "num_rows": 16}]], "air_groups": ["G"],
-            "aggTypes": [[]], "curve": "None", "latticeSize": 368, "transcriptArity": 4,
-            "aggregationArity": 3, "hasCompressedFinal": true, "nPublics": 0, "numChallenges": [0],
-            "numProofValues": [0], "proofValuesMap": [], "publicsMap": [], "hash": "Poseidon2"}"#;
+            "aggTypes": [[]], "curve": "None", "latticeSize": 368, "transcriptArity": 2,
+            "aggregationArity": 2, "hasCompressedFinal": true, "nPublics": 0, "numChallenges": [0],
+            "numProofValues": [0], "proofValuesMap": [], "publicsMap": [], "hash": "blake3"}"#;
         assert!(matches!(PilfflonkGlobalInfo::from_json_str(stark), Err(PilfflonkError::Json(_))));
     }
 

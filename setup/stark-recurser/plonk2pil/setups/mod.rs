@@ -1,6 +1,6 @@
 //! Plonk-to-PIL setup generators, split by hash family.
 //!
-//! Each family lives in its own folder (now only [`blake3`]: Poseidon is deprecated) and exposes the
+//! Each family lives in its own folder (now only [`blake3`]) and exposes the
 //! same surface (an aggregation and a compressor setup, a `PilTemplateParams` struct and a
 //! `gen_pil_str` helper). Dispatch happens in [`super::packers`]; a new family adds a folder and
 //! its arms there.
@@ -41,10 +41,8 @@ mod tests {
 
     /// Every named argument the generator emits must be a parameter the airtemplate declares.
     ///
-    /// This is not hypothetical: the blake3 aggregator draft referenced an `nPoseidonRows` that no
-    /// signature declared, so it could never have compiled, and renaming `nSelectVal1` to
-    /// `nSelectValArity4` had to move the .pil parameter and the generated text in lockstep. Both
-    /// classes of drift are invisible until `compile-pil` runs on a real r1cs.
+    /// An undeclared argument, or a rename on one side only, is invisible until `compile-pil` runs on
+    /// a real r1cs.
     fn assert_no_drift(file: &str, template: &str, pil: &str) {
         let declared: HashSet<String> = airtemplate_params(file, template).into_iter().collect();
         let emitted = generated_call_args(pil);
