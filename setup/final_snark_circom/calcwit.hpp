@@ -17,7 +17,7 @@ u64 fnv1a(std::string s);
 // The memory a witness solves in, which the next witness of the same circuit reuses (main.cpp keeps
 // it between calls). signalValues needs no clearing: which signals a solve writes does not depend on
 // its inputs (circom assigns no signal under a condition or bound it does not know at compile time),
-// so one no solve writes keeps the zero it was allocated with. A solve that completes leaves no
+// so every solve writes all the signals the one before wrote. A solve that completes leaves no
 // component holding memory but main, whose arrays release frees.
 struct Circom_Buffers {
   FrElement *signalValues = nullptr;

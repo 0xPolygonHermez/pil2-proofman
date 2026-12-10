@@ -1,5 +1,7 @@
 #include "main.hpp"
 
+#include <filesystem>
+
 // Threads of the witness's copy out: past these the copy is bound by memory, not the reductions.
 constexpr uint64_t COPY_OUT_THREADS = 16;
 
@@ -293,6 +295,12 @@ void freeCircuit(Circom_Circuit *circuit)
 
 namespace {
 
+// The same file under two paths (relative, through links); false if either is not there.
+bool sameFile(const std::string &a, const std::string &b) {
+  std::error_code ec;
+  return std::filesystem::equivalent(a, b, ec);
+}
+
 // What the library keeps between witnesses, as the Goldilocks witness libraries do: the circuit of
 // its .dat, loaded once, and the buffers of the last witness (~400 MB for the blake3 wrap), so that
 // a witness neither loads the .dat nor faults in and frees its buffers. One library computes one
@@ -324,7 +332,7 @@ public:
     if (circuit == nullptr) {
       circuit = loadCircuit(dat);
       datFile = dat;
-    } else if (dat != datFile) {
+    } else if (dat != datFile && !sameFile(dat, datFile)) {
       std::cerr << "getWitness: the library computes with \"" << datFile << "\", not \"" << dat << "\"" << std::endl;
       return nullptr;
     }
