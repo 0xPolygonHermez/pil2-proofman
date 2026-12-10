@@ -15,9 +15,6 @@ pub enum GateRole {
     SelectValArity2,
     Blake3Node,
     Blake3Compress,
-    /// circom's `PoseidonT(t)`: the original Poseidon over BN128, with every round's state as an
-    /// output of the gate. The gate of the final SNARK wrap ([`BN128_WRAP_FAMILY`]).
-    PoseidonT,
     /// circom's `Num2Bytes(nBits)`: its input `in` as `⌈nBits/16⌉` chunks of 16 bits, `out`, least
     /// significant first, so that `in < 2^(16·⌈nBits/16⌉)`. The range check of the final SNARK
     /// wraps, of any hash, which look every chunk up in a table of `[0, 2^16)`.
@@ -28,19 +25,10 @@ pub enum GateRole {
 /// per-family function below answers for. All of them are over Goldilocks.
 pub const FAMILIES: &[&str] = &["Poseidon1", "Poseidon2", "blake3"];
 
-/// The family of the final SNARK wrap's AIR, which plonk2pil sets up over BN128 for pilfflonk. Its
-/// hash gate is circom's `PoseidonT`: the original Poseidon (the C++'s `PoseidonBN128`) over BN128.
-///
-/// Its name is its hash's, as the STARK families' are, and its field's: the original Poseidon over
-/// Goldilocks is `Poseidon1`. It is not one of [`FAMILIES`]: no STARK hashes with it, so the
-/// per-family functions here refuse it as unknown. It owns its gates in `GATES`, `PoseidonT` and
-/// the range check `Num2Bytes`, which is how an r1cs is told to be the wrap's.
-pub const BN128_WRAP_FAMILY: &str = "PoseidonBN128";
-
-/// The family of the final SNARK wrap's AIR of a blake3 proving key, over BN128: its hash gates
-/// are blake3's (`Blake3Node`, `Blake3Compress`), and its range check `Num2Bytes`, as the
-/// [`BN128_WRAP_FAMILY`]'s. Not one of [`FAMILIES`], as that one.
-pub const BLAKE3_BN128_WRAP_FAMILY: &str = "blake3BN128";
+/// The family of the final SNARK wrap's AIR, which plonk2pil sets up over BN128 for pilfflonk: its
+/// hash gates are blake3's (`Blake3Node`, `Blake3Compress`), and its range check `Num2Bytes`. Not
+/// one of [`FAMILIES`]: no STARK hashes with it, so the per-family functions here refuse it.
+pub const BLAKE3_WRAP_FAMILY: &str = "blake3Wrap";
 
 /// The family a caller gets when it does not choose one: every `--hash` default, every `Default`
 /// impl that carries a family, and the read-back value for a `globalInfo.json` with no `hash`.
@@ -354,15 +342,6 @@ pub fn recursive_grinding_bits(family: &str) -> usize {
     }
 }
 
-/// Whether the family's final SNARK wraps a BN128 recursivef: the poseidon families', which any final
-/// SNARK (PLONK, FFLONK, pilfflonk) takes. blake3's recursivef is a Goldilocks STARK of the key
-/// (setup-recursivef), whose verifier only the pilfflonk wrap has.
-pub fn has_bn128_recursivef(family: &str) -> bool {
-    // Listed rather than `!= "blake3"`: this is a guard, so an unrecognised family has to fail
-    // closed. The `!=` form its neighbours use is fine for a preference, not for a refusal.
-    matches!(family, "Poseidon1" | "Poseidon2")
-}
-
 /// Fiat-Shamir transcript arity: the transcript squeezes through the same
 /// sponge/compression as the trees, so it shares the Merkle arity.
 pub fn transcript_arity(family: &str) -> u64 {
@@ -434,9 +413,7 @@ const GATES: &[(&str, GateRole, Option<&str>)] = &[
     ("SelectValueArity2", GateRole::SelectValArity2, None),
     ("Blake3Node", GateRole::Blake3Node, Some("blake3")),
     ("Blake3Compress", GateRole::Blake3Compress, Some("blake3")),
-    // `PoseidonT(t)`: circom mints one gate id per width t, as for FFT4's parameters.
-    ("PoseidonT", GateRole::PoseidonT, Some(BN128_WRAP_FAMILY)),
-    // `Num2Bytes(nBits)`: one gate id per nBits, as for PoseidonT. Of no family: the wraps of every
+    // `Num2Bytes(nBits)`: one gate id per nBits, as for FFT4's parameters. Of no family: the wraps of every
     // hash range-check with it.
     ("Num2Bytes", GateRole::RangeCheck, None),
 ];
@@ -688,17 +665,12 @@ mod tests {
         }
     }
 
-    /// The wrap's hash gate is its family's, and its range check of no family; the wrap families
-    /// are no STARK's: a `--hash`, a proof or a globalInfo naming one is refused as any unknown
-    /// family is.
+    /// The wrap's range check is of no family, and the wrap family is no STARK's: a `--hash`, a
+    /// proof or a globalInfo naming it is refused as any unknown family is.
     #[test]
-    fn the_gates_of_the_bn128_wrap_are_of_its_family_which_is_no_stark_family() {
-        assert_eq!(lookup_gate("PoseidonT"), Some((GateRole::PoseidonT, Some(BN128_WRAP_FAMILY))));
+    fn the_range_check_of_the_bn128_wrap_is_of_no_family_and_the_wrap_is_no_stark_family() {
         assert_eq!(lookup_gate("Num2Bytes"), Some((GateRole::RangeCheck, None)));
-        for family in [BN128_WRAP_FAMILY, BLAKE3_BN128_WRAP_FAMILY] {
-            assert!(!is_known_family(family));
-            assert!(!has_bn128_recursivef(family));
-        }
+        assert!(!is_known_family(BLAKE3_WRAP_FAMILY));
     }
 
     #[test]
@@ -765,16 +737,6 @@ mod tests {
     fn transcript_sizes_match_the_native_transcript() {
         assert_eq!((transcript_pending_size(4), transcript_out_size(4)), (12, 16));
         assert_eq!((transcript_pending_size(2), transcript_out_size(2)), (4, 8));
-    }
-
-    /// The BN128 recursivef is poseidon-only; blake3's is a Goldilocks STARK of its key.
-    #[test]
-    fn only_the_poseidon_families_have_a_bn128_recursivef() {
-        assert!(!super::has_bn128_recursivef("blake3"));
-        assert!(super::has_bn128_recursivef("Poseidon1"));
-        assert!(super::has_bn128_recursivef("Poseidon2"));
-        // A guard fails closed: a family this build does not know cannot be wrapped either.
-        assert!(!super::has_bn128_recursivef("Keccak"));
     }
 
     #[test]

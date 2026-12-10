@@ -2,7 +2,6 @@ use borsh::{BorshSerialize, BorshDeserialize};
 use proofman_fields::PrimeField64;
 use std::fmt;
 use proofman_starks_lib_c::*;
-use std::path::Path;
 use std::fs::File;
 use std::io::Write;
 
@@ -11,7 +10,6 @@ use proofman_common::{
     SetupsVadcop,
 };
 use proofman_common::exec_format::{EXEC_FORMAT_VERSION, EXEC_HEADER_WORDS, EXEC_MAGIC};
-use proofman_common::final_witness::FinalWitnessLibrary;
 
 use std::os::raw::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -963,9 +961,8 @@ pub fn generate_vadcop_final_proof<F: PrimeField64>(
 
 /// The recursivef of a blake3 key (setup-recursivef), after its vadcop_final: a Goldilocks STARK
 /// proved as the compressed final is, on the run's own buffers. Its circuit takes the vadcop_final's
-/// root as an input, which it makes a public, then the vadcop_final proof's publics and proof, the
-/// zkin the poseidon families' BN128 recursivef takes too (`generate_recursivef_proof`): `verkey`, or
-/// the vadcop_final's own, as the root.
+/// root as an input, which it makes a public, then the vadcop_final proof's publics and proof:
+/// `verkey`, or the vadcop_final's own, as the root.
 #[allow(clippy::too_many_arguments)]
 pub fn generate_recursivef_gl_proof<F: PrimeField64>(
     pctx: &ProofCtx<F>,
@@ -1143,116 +1140,6 @@ pub fn generate_vadcop_final_compressed_proof<F: PrimeField64>(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn generate_recursivef_proof<F: PrimeField64>(
-    setup: &Setup<F>,
-    memory_handler_recursive_witness: &MemoryHandlerRecursive<F>,
-    vadcop_proof: &[u64],
-    prover_buffer: &[F],
-    const_pols: &[F],
-    const_tree: &[F],
-    vadcop_final_verkey: &[u64],
-    prover_buffer_size: usize,
-    d_buffers_recursivef: *mut c_void,
-) -> ProofmanResult<RecursivefProof> {
-    timer_start_info!(GENERATE_RECURSIVEF);
-    let p_setup: *mut c_void = (&setup.p_setup).into();
-
-    // Cast pointers to usize to make them Send-safe for threading
-    let p_setup_addr = p_setup as usize;
-    let const_tree_ptr_addr = const_tree.as_ptr() as usize;
-    let d_buffers_addr = d_buffers_recursivef as usize;
-
-    // JoinOnDrop so an early `?` below joins this loader instead of detaching it.
-    let load_fixed_pols_handle = JoinOnDrop::new(std::thread::spawn(move || {
-        timer_start_debug!(LOAD_FIXED_POLS_RECURSIVEF);
-        load_fixed_pols_recursivef_c(
-            p_setup_addr as *mut c_void,
-            const_tree_ptr_addr as *mut c_void,
-            d_buffers_addr as *mut c_void,
-        );
-        timer_stop_and_log_debug!(LOAD_FIXED_POLS_RECURSIVEF);
-    }));
-
-    let proof = &vadcop_proof[1..];
-    let mut updated_proof: Vec<u64> = vec![0; proof.len() + 4];
-
-    updated_proof[..4].copy_from_slice(&vadcop_final_verkey[..4]);
-
-    updated_proof[4..].copy_from_slice(proof);
-
-    timer_start_debug!(GENERATE_RECURSIVEF_WITNESS);
-    // Fused: getWitnessTrace produces the committed-pol trace + publics directly.
-    let (trace, publics) = generate_witness::<F>(
-        setup,
-        memory_handler_recursive_witness,
-        0,
-        &updated_proof,
-        // Full width, NOT the compact stride: RecursiveF has no device gate-band expander, so
-        // `expand_gate_bands_c` runs host-side over the whole trace.
-        setup.n_cols,
-        memory_handler_recursive_witness.witness_threads(),
-    )?;
-    timer_stop_and_log_debug!(GENERATE_RECURSIVEF_WITNESS);
-    // Release-on-drop lease: returns to the pool on every exit path (see generate_recursive_proof).
-    let mut trace = memory_handler_recursive_witness.adopt_trace(trace);
-
-    // Host-side unconditionally: gen_recursive_proof_final_c has no device expander, and
-    // RecursiveF is a bn128 circuit whose exec carries no bands, so this is a no-op there.
-    {
-        let exec = setup.exec_data.as_ref().expect("exec_data missing on RecursiveF setup");
-        expand_gate_bands_c(
-            trace.as_mut_ptr() as *mut u8,
-            exec.as_ptr() as *mut u64,
-            setup.stark_info.map_sections_n["cm1"],
-            exec.len() as u64,
-            1 << setup.stark_info.stark_struct.n_bits,
-        );
-    }
-
-    timer_start_debug!(GENERATE_RECURSIVEF_PROOF);
-    // prove
-    let p_prove = gen_recursive_proof_final_c(
-        p_setup,
-        trace.as_mut_ptr() as *mut u8,
-        prover_buffer.as_ptr() as *mut u8,
-        const_pols.as_ptr() as *mut u8,
-        const_tree.as_ptr() as *mut u8,
-        publics.as_ptr() as *mut u8,
-        "",
-        0,
-        0,
-        0,
-        prover_buffer_size as u64,
-        d_buffers_recursivef as *mut u8,
-    );
-    // `trace` (a lease) is pooled on drop at scope exit; the proof waited on the copy event, so it's safe.
-    timer_stop_and_log_debug!(GENERATE_RECURSIVEF_PROOF);
-
-    // Join the background thread (should be done by now since proof waited for copy event)
-    if let Err(e) = load_fixed_pols_handle.join_now() {
-        tracing::warn!("Fixed pols loading thread panicked: {:?}", e);
-    }
-
-    timer_stop_and_log_info!(GENERATE_RECURSIVEF);
-
-    Ok(RecursivefProof(p_prove))
-}
-
-pub struct RecursivefProof(*mut c_void);
-
-impl RecursivefProof {
-    pub fn as_ptr(&self) -> *mut c_void {
-        self.0
-    }
-}
-
-impl Drop for RecursivefProof {
-    fn drop(&mut self) {
-        free_recursivef_proof_c(self.0);
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
 pub fn generate_recurser_aggregator_proof<F: PrimeField64>(
     setup: &Setup<F>,
     memory_handler_recursive_witness: &MemoryHandlerRecursive<F>,
@@ -1389,59 +1276,6 @@ pub fn generate_recurser_aggregator_proof<F: PrimeField64>(
 
     timer_stop_and_log_info!(GENERATE_RECURSER_AGGREGATOR);
     Ok(final_proof)
-}
-
-pub fn generate_snark_proof(
-    snark_prover: *mut c_void,
-    setup_path: &Path,
-    proof: *mut c_void,
-    prealloc_handle: std::thread::JoinHandle<()>,
-    d_buffers_recursivef: *mut c_void,
-) -> ProofmanResult<(Vec<u8>, Vec<u8>)> {
-    // Wait for GPU pre-allocation on every way out of the witness, an error or a panic included: it
-    // uses the prover and the recursivef's device buffers, which the caller frees or reuses once
-    // this returns.
-    let prealloc_handle = JoinOnDrop::new(prealloc_handle);
-    let witness = generate_witness_final_snark(proof, setup_path);
-    prealloc_handle.join_now().unwrap();
-    let witness = witness?;
-
-    timer_start_info!(CALCULATE_FINAL_PROOF);
-
-    let mut snark_publics: Vec<u8> = vec![0; 32];
-    let snark_publics_ptr = snark_publics.as_mut_ptr();
-
-    let mut snark_proof: Vec<u8> = vec![0; 24 * 32];
-    let snark_proof_ptr = snark_proof.as_mut_ptr();
-
-    tracing::trace!("··· Generating final snark proof");
-    gen_final_snark_proof_c(
-        snark_prover,
-        witness.as_ptr() as *mut u8,
-        snark_proof_ptr,
-        snark_publics_ptr,
-        d_buffers_recursivef,
-    );
-    timer_stop_and_log_info!(CALCULATE_FINAL_PROOF);
-    tracing::trace!("··· Final Snark Proof generated.");
-
-    Ok((snark_proof, snark_publics))
-}
-
-// `proof` must be the recursivef proof, a nlohmann::json (`FinalWitnessLibrary::witness`). The
-// signature is the one this function always had: the pointer used to reach `getWitness` through a
-// symbol of the library, which clippy does not follow.
-#[allow(clippy::not_unsafe_ptr_arg_deref)]
-pub fn generate_witness_final_snark(proof: *mut c_void, setup_path: &Path) -> ProofmanResult<Vec<u8>> {
-    let (library, dat) = FinalWitnessLibrary::paths(setup_path);
-    let library = FinalWitnessLibrary::load(&library, &dat)?;
-
-    timer_start_info!(CALCULATE_FINAL_WITNESS);
-    // SAFETY: `proof` is the recursivef proof, the nlohmann::json `gen_recursive_proof_final_c` returns.
-    let witness = unsafe { library.witness(proof) }?;
-    timer_stop_and_log_info!(CALCULATE_FINAL_WITNESS);
-
-    Ok(witness)
 }
 
 /// Exec header for [`recursion_trace_stride`]. Empty when a setup carries no exec file, which
@@ -1965,31 +1799,5 @@ mod recursivef_gl_zkin_tests {
                 "{refused}"
             );
         }
-    }
-}
-
-#[cfg(test)]
-mod snark_proof_tests {
-    use super::generate_snark_proof;
-    use std::path::Path;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
-
-    /// A final witness that cannot be computed (here, no witness library) is reported once the
-    /// GPU pre-allocation thread is done, not while it still writes the prover.
-    #[test]
-    fn the_preallocation_is_joined_when_the_final_witness_fails() {
-        let preallocated = Arc::new(AtomicBool::new(false));
-        let prealloc_handle = {
-            let preallocated = preallocated.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(200));
-                preallocated.store(true, Ordering::SeqCst);
-            })
-        };
-        let missing = Path::new("/nonexistent/provingKeySnark/final/final");
-        let null = std::ptr::null_mut();
-        assert!(generate_snark_proof(null, missing, null, prealloc_handle, null).is_err());
-        assert!(preallocated.load(Ordering::SeqCst), "returned before the pre-allocation ended");
     }
 }

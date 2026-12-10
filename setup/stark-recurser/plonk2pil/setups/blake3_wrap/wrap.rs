@@ -1,4 +1,4 @@
-//! The final SNARK wrap's setup of a blake3 proving key, over BN128 (`pil/blake3_bn128/wrap.pil`).
+//! The final SNARK wrap's setup of a blake3 proving key, over BN128 (`pil/blake3_wrap/wrap.pil`).
 //!
 //! The rows, in order: a block of [`BLAKE3_WRAP_BLOCK_ROWS`] rows per BLAKE3 compression, in
 //! [`Blake3Blocks`]' order (Node, then chunk and parent by flags); the band rows past them that its
@@ -10,10 +10,10 @@
 //! | chunk  | a0 = in[8+t]                           | a3..a10 = cv, a11, a12 | a0, a1 = out[2k], out[2k+1]; a2, a3 = cv[2k-8], cv[2k-7] for k >= 4 |
 //! | parent | a0 = in[2t], a1 = in[2t+1]             | a11 = blockLen, a12    | a0, a1 = out[2k], out[2k+1]                  |
 //!
-//! Each block is a gate band of the exec ([`GateBandKind::Blake3Bn128WrapNode`] and the others, its
+//! Each block is a gate band of the exec ([`GateBandKind::Blake3WrapNode`] and the others, its
 //! flags the payload), whose other columns the wrap's witness rebuilds. The band: range-check rows,
 //! three `Num2Bytes` uses of the same number of chunks (weights in `C`), each a gate band
-//! ([`GateBandKind::Blake3Bn128WrapRangeCheck`]) for the witness to count; then PLONK rows, six
+//! ([`GateBandKind::Blake3WrapRangeCheck`]) for the witness to count; then PLONK rows, six
 //! constraints of one coefficient set. Every selector is a fixed column of this setup.
 
 use std::collections::{BTreeMap, HashMap};
@@ -23,8 +23,9 @@ use proofman_common::exec_format::{
     BLAKE3_IV, BLAKE3_SIGMA, BLAKE3_WRAP_RANGE_CHECK_CELLS, BLAKE3_WRAP_BLOCK_ROWS, BLAKE3_WRAP_RANGE_CHECK_SLOTS,
     RANGE_CHECK_CHUNK_BITS,
 };
-use proofman_common::hash_family::{lookup_gate, GateRole, BLAKE3_BN128_WRAP_FAMILY};
-use proofman_fields::{Bn128, Field, PrimeField, QuotientMap};
+use proofman_common::hash_family::{lookup_gate, GateRole, BLAKE3_WRAP_FAMILY};
+use proofman_fields::{Field, PrimeField, QuotientMap};
+use proofman_fields::Bn128 as Fr;
 
 use super::{gen_pil_str, PilTemplateParams};
 use crate::plonk2pil::merge_copies::{apply_remap_to_s_map, r1cs2plonk_merged, verify_merge_soundness};
@@ -60,21 +61,21 @@ const _: () = assert!(BLAKE3_WRAP_RANGE_CHECK_SLOTS * BLAKE3_WRAP_RANGE_CHECK_CE
 /// The fixed columns of the AIR this setup computes, by name.
 struct Fixed {
     n: usize,
-    pols: BTreeMap<(&'static str, usize), Vec<Bn128>>,
+    pols: BTreeMap<(&'static str, usize), Vec<Fr>>,
 }
 
 impl Fixed {
-    fn set(&mut self, name: &'static str, index: usize, row: usize, value: Bn128) {
+    fn set(&mut self, name: &'static str, index: usize, row: usize, value: Fr) {
         let n = self.n;
-        self.pols.entry((name, index)).or_insert_with(|| vec![Bn128::ZERO; n])[row] = value;
+        self.pols.entry((name, index)).or_insert_with(|| vec![Fr::ZERO; n])[row] = value;
     }
 
     fn one(&mut self, name: &'static str, index: usize, row: usize) {
-        self.set(name, index, row, Bn128::ONE);
+        self.set(name, index, row, Fr::ONE);
     }
 
     /// Every column of `names`, all-zero ones included, as the PIL declares them.
-    fn into_pols(mut self, airgroup: &str, names: &[(&'static str, usize)]) -> Vec<FixedPol<Bn128>> {
+    fn into_pols(mut self, airgroup: &str, names: &[(&'static str, usize)]) -> Vec<FixedPol<Fr>> {
         let n = self.n;
         names
             .iter()
@@ -82,7 +83,7 @@ impl Fixed {
             .map(|(name, index)| FixedPol {
                 name: format!("{airgroup}.{name}"),
                 index,
-                values: self.pols.remove(&(name, index)).unwrap_or_else(|| vec![Bn128::ZERO; n]),
+                values: self.pols.remove(&(name, index)).unwrap_or_else(|| vec![Fr::ZERO; n]),
             })
             .collect()
     }
@@ -91,7 +92,7 @@ impl Fixed {
 /// The wrap's AIR for `r1cs` (see the module), or an error naming what it cannot place: a custom
 /// gate other than blake3's and `Num2Bytes` of up to [`MAX_RANGE_CHECK_BITS`] bits, or more rows than
 /// BN128 has domains for.
-pub fn wrap(r1cs: &R1csFile<Bn128>, options: &PlonkOptions) -> Result<SetupResult<Bn128>> {
+pub fn wrap(r1cs: &R1csFile<Fr>, options: &PlonkOptions) -> Result<SetupResult<Fr>> {
     let range_checks = range_check_uses(r1cs)?;
     let cgi = get_custom_gates_info(r1cs);
     let (plonk_constraints, plonk_additions, copy_merge) = r1cs2plonk_merged(r1cs, options.merge_copies);
@@ -116,9 +117,9 @@ pub fn wrap(r1cs: &R1csFile<Bn128>, options: &PlonkOptions) -> Result<SetupResul
     let n_bits_natural = (n_used.next_power_of_two().trailing_zeros() as usize).max(17);
     let n_bits = n_bits_natural.max(options.min_n_bits.unwrap_or(0));
     ensure!(
-        n_bits <= Bn128::TWO_ADICITY,
+        n_bits <= Fr::TWO_ADICITY,
         "plonk2pil: the wrap needs 2^{n_bits} rows ({n_used} used), and BN128 has domains of at most 2^{}",
-        Bn128::TWO_ADICITY
+        Fr::TWO_ADICITY
     );
     let n = 1usize << n_bits;
     tracing::info!(
@@ -134,8 +135,7 @@ pub fn wrap(r1cs: &R1csFile<Bn128>, options: &PlonkOptions) -> Result<SetupResul
     let mut s_map: Vec<Vec<u32>> = (0..BAND_COLS).map(|_| vec![0u32; n]).collect();
     let mut fixed = Fixed { n, pols: BTreeMap::new() };
     let mut gate_bands = Vec::with_capacity(n_blocks + n_range_rows);
-    let band_kind =
-        [GateBandKind::Blake3Bn128WrapNode, GateBandKind::Blake3Bn128WrapChunk, GateBandKind::Blake3Bn128WrapParent];
+    let band_kind = [GateBandKind::Blake3WrapNode, GateBandKind::Blake3WrapChunk, GateBandKind::Blake3WrapParent];
 
     // ── The blocks ────────────────────────────────────────────────────────────
     for (b, &(kind, flags, cgu)) in blocks.iter().enumerate() {
@@ -181,16 +181,16 @@ pub fn wrap(r1cs: &R1csFile<Bn128>, options: &PlonkOptions) -> Result<SetupResul
             fixed.one("BLOCKLEN_ROW", 0, base + 2);
         }
         fixed.one(["INIT_NODE", "INIT_CHUNK", "INIT_PARENT"][kind as usize], 0, base);
-        fixed.set("FLAGS", 0, base, Bn128::from_int(flags));
+        fixed.set("FLAGS", 0, base, Fr::from_int(flags));
 
         for t in 0..56 {
             let (r, g) = (t / 8, t % 8);
             let row = base + t;
             fixed.one("G", g, row);
-            let key = |w: usize| Bn128::from_int((16 * b + BLAKE3_SIGMA[r][w]) as u64);
+            let key = |w: usize| Fr::from_int((16 * b + BLAKE3_SIGMA[r][w]) as u64);
             fixed.set("MSG_KEY_X", 0, row, key(2 * g));
             fixed.set("MSG_KEY_Y", 0, row, key(2 * g + 1));
-            fixed.set("MSG_MUL", 0, row, if r == 0 { Bn128::from_int(6u64) } else { Bn128::NEG_ONE });
+            fixed.set("MSG_MUL", 0, row, if r == 0 { Fr::from_int(6u64) } else { Fr::NEG_ONE });
         }
         for t in 56..63 {
             fixed.one("HOLD", 0, base + t);
@@ -212,7 +212,7 @@ pub fn wrap(r1cs: &R1csFile<Bn128>, options: &PlonkOptions) -> Result<SetupResul
                     fixed.one("FF_CV", 0, row);
                 } else {
                     for h in 0..2 {
-                        fixed.set("FF_IV", h, row, Bn128::from_int(u64::from(BLAKE3_IV[2 * k - 8 + h])));
+                        fixed.set("FF_IV", h, row, Fr::from_int(u64::from(BLAKE3_IV[2 * k - 8 + h])));
                     }
                 }
             }
@@ -222,12 +222,12 @@ pub fn wrap(r1cs: &R1csFile<Bn128>, options: &PlonkOptions) -> Result<SetupResul
 
     // ── The band: range checks, then PLONK ───────────────────────────────────
     let mut rows = band_rows.iter().copied();
-    let chunk_size = Bn128::from_int(1u64 << RANGE_CHECK_CHUNK_BITS);
+    let chunk_size = Fr::from_int(1u64 << RANGE_CHECK_CHUNK_BITS);
     for (&n_chunks, uses) in &range_checks {
         for row_uses in uses.chunks(BLAKE3_WRAP_RANGE_CHECK_SLOTS) {
             let row = rows.next().expect("the band rows were counted");
             fixed.one("RANGE_CHECK", 0, row);
-            let mut weight = Bn128::ONE;
+            let mut weight = Fr::ONE;
             for k in 0..n_chunks {
                 fixed.set("C", k, row, weight);
                 weight *= chunk_size;
@@ -242,14 +242,14 @@ pub fn wrap(r1cs: &R1csFile<Bn128>, options: &PlonkOptions) -> Result<SetupResul
             }
             gate_bands.push(GateBand {
                 row: row as u32,
-                kind: GateBandKind::Blake3Bn128WrapRangeCheck,
+                kind: GateBandKind::Blake3WrapRangeCheck,
                 payload: n_chunks as u64,
             });
         }
     }
     // One coefficient set a row, as the blake3 recursion airs: a row of fewer than six constraints
     // repeats its last one.
-    let mut by_key: HashMap<String, Vec<&PlonkConstraint<Bn128>>> = HashMap::new();
+    let mut by_key: HashMap<String, Vec<&PlonkConstraint<Fr>>> = HashMap::new();
     for c in &plonk_constraints {
         by_key.entry(ckey(c)).or_default().push(c);
     }
@@ -279,10 +279,10 @@ pub fn wrap(r1cs: &R1csFile<Bn128>, options: &PlonkOptions) -> Result<SetupResul
     }
     apply_remap_to_s_map(&mut s_map, &copy_merge.remap);
     verify_merge_soundness(&s_map, &copy_merge.merged_reps, &copy_merge.remap, BAND_COLS);
-    let sv = build_s_polynomials::<Bn128>(BAND_COLS, n, n_bits, n_used, &s_map);
+    let sv = build_s_polynomials::<Fr>(BAND_COLS, n, n_bits, n_used, &s_map);
 
     let airgroup_name = options.airgroup_name.clone().unwrap_or_else(|| AIRGROUP_NAME.to_string());
-    let mut fixed_pols = build_fixed_pols::<Bn128>(&airgroup_name, &[], &sv);
+    let mut fixed_pols = build_fixed_pols::<Fr>(&airgroup_name, &[], &sv);
     let mut names = vec![
         ("C", 5),
         ("PLONK", 1),
@@ -311,7 +311,7 @@ pub fn wrap(r1cs: &R1csFile<Bn128>, options: &PlonkOptions) -> Result<SetupResul
     fixed_pols.extend(fixed.into_pols(&airgroup_name, &names));
 
     let pil_str = gen_pil_str(&PilTemplateParams {
-        template_file: "blake3_bn128/wrap",
+        template_file: "blake3_wrap/wrap",
         template_name: "Wrap",
         namespace_name: &airgroup_name,
         n_bits,
@@ -337,7 +337,7 @@ pub fn wrap(r1cs: &R1csFile<Bn128>, options: &PlonkOptions) -> Result<SetupResul
 /// The `Num2Bytes` uses of `r1cs` by their number of chunks, in the r1cs's order, or why the wrap
 /// cannot place a gate of it: one that is not blake3's nor a `Num2Bytes` of 1 to
 /// [`MAX_RANGE_CHECK_BITS`] bits, or a use of other than its `in` and chunks.
-fn range_check_uses(r1cs: &R1csFile<Bn128>) -> Result<BTreeMap<usize, Vec<&CustomGateUse>>> {
+fn range_check_uses(r1cs: &R1csFile<Fr>) -> Result<BTreeMap<usize, Vec<&CustomGateUse>>> {
     let mut chunks_of = HashMap::new();
     for (id, gate) in r1cs.custom_gates.iter().enumerate() {
         let parameter = match gate.parameters.as_slice() {
@@ -350,7 +350,7 @@ fn range_check_uses(r1cs: &R1csFile<Bn128>) -> Result<BTreeMap<usize, Vec<&Custo
                 chunks_of.insert(id as u32, n_bits.div_ceil(RANGE_CHECK_CHUNK_BITS as usize));
             }
             _ => bail!(
-                "plonk2pil: the {BLAKE3_BN128_WRAP_FAMILY} wrap places Blake3Node, Blake3Compress and \
+                "plonk2pil: the {BLAKE3_WRAP_FAMILY} wrap places Blake3Node, Blake3Compress and \
                  Num2Bytes(nBits), 0 < nBits <= {MAX_RANGE_CHECK_BITS}, only, and custom gate {id} is {} with \
                  parameters {:?}",
                 gate.template_name,

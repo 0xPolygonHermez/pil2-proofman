@@ -38,7 +38,7 @@ __host__ __device__ __forceinline__ Layout resolveLayout(uint64_t nBits, uint64_
 
 // Storage layout of the fixed/preprocessed sections (const pols, const tree, custom commits). Single
 // source of truth so every producer and consumer agrees. ColMajor like the committed sections.
-// CAUTION: the on-disk GPU cache files bake this layout (.consttree_gpu, RecursiveF .const_gpu, the
+// CAUTION: the on-disk GPU cache files bake this layout (.consttree_gpu, the
 // zisk ROM custom-commit cache) and their validity checks are size/root based, which cannot detect a
 // layout change -- if this function ever changes, those caches must be deleted so they regenerate.
 __host__ __device__ __forceinline__ Layout fixedLayout() {

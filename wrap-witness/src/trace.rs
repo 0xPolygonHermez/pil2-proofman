@@ -5,7 +5,7 @@
 
 use proofman_common::exec_format::ExecFile;
 use proofman_common::ProofmanError;
-use proofman_fields::Bn128;
+use proofman_fields::Bn128 as Fr;
 use proofman_pilfflonk::FrBytes;
 use rayon::prelude::*;
 
@@ -14,12 +14,6 @@ use crate::error::{WrapWitnessError, WrapWitnessResult};
 /// Bytes of a value.
 pub(crate) const VALUE_BYTES: usize = 32;
 
-/// The value at `cell` of `trace` if it is below `2^64`.
-pub(crate) fn word(trace: &[u8], cell: usize) -> Option<u64> {
-    let bytes = &trace[cell * VALUE_BYTES..(cell + 1) * VALUE_BYTES];
-    bytes[8..].iter().all(|&b| b == 0).then(|| u64::from_le_bytes(bytes[..8].try_into().expect("8 bytes")))
-}
-
 /// Writes `v` at `cell` of `trace`.
 pub(crate) fn put_word(trace: &mut [u8], cell: usize, v: u64) {
     let bytes = &mut trace[cell * VALUE_BYTES..(cell + 1) * VALUE_BYTES];
@@ -27,18 +21,11 @@ pub(crate) fn put_word(trace: &mut [u8], cell: usize, v: u64) {
     bytes[8..].fill(0);
 }
 
-/// The value at `cell` of `trace`, for a message: its decimal.
-pub(crate) fn show(trace: &[u8], cell: usize) -> String {
-    let mut bytes = [0u8; VALUE_BYTES];
-    bytes.copy_from_slice(&trace[cell * VALUE_BYTES..(cell + 1) * VALUE_BYTES]);
-    Bn128::from_le_bytes(bytes).map_or_else(|| "a value not below r".to_string(), |v| v.to_string())
-}
-
 /// The publics and the trace, `n_rows x n_cols` row after row, of `wires`, the circom witness's
 /// bytes (each below `r`): what `ExecFile::committed_pols` computes over `Fr`, with its checks
 /// ([`ExecFile::check_witness`]).
 pub(crate) fn trace_of(
-    exec: &ExecFile<Bn128>,
+    exec: &ExecFile<Fr>,
     mut wires: Vec<u8>,
     n_publics: usize,
     n_rows: usize,
@@ -74,7 +61,7 @@ pub(crate) fn trace_of(
         let w = w as usize;
         let mut bytes = [0u8; VALUE_BYTES];
         bytes.copy_from_slice(&wires[w * VALUE_BYTES..(w + 1) * VALUE_BYTES]);
-        Bn128::from_le_bytes(bytes).expect("every wire is below r")
+        Fr::from_le_bytes(bytes).expect("every wire is below r")
     };
     for adds in &by_level {
         let sums: Vec<(u32, [u8; VALUE_BYTES])> = adds
@@ -111,7 +98,7 @@ pub(crate) fn trace_of(
 /// Each addition's level, one past the deepest addition it reads (0 if it reads only the circom
 /// witness's `n_witness` wires), and the number of levels; or why an addition reads a wire not
 /// defined before it.
-pub(crate) fn addition_levels(exec: &ExecFile<Bn128>, n_witness: usize) -> WrapWitnessResult<(Vec<u32>, u32)> {
+pub(crate) fn addition_levels(exec: &ExecFile<Fr>, n_witness: usize) -> WrapWitnessResult<(Vec<u32>, u32)> {
     let mut level = vec![0u32; exec.additions.len()];
     let mut n_levels = 0u32;
     for (i, addition) in exec.additions.iter().enumerate() {

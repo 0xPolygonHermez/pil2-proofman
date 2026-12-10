@@ -207,8 +207,7 @@ struct SetupSnarkArgs {
     #[arg(long)]
     powers_of_tau: Option<String>,
 
-    /// Final SNARK type: pilfflonk (default), plonk or fflonk. PLONK and FFLONK take a key of a
-    /// poseidon family only (setup --hash Poseidon1 or Poseidon2)
+    /// Final SNARK type: pilfflonk, the only one (PLONK and FFLONK are no longer supported)
     #[arg(long, default_value = "pilfflonk")]
     final_snark: String,
 

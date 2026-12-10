@@ -72,11 +72,6 @@ pub const DEFAULT_N_PRINT_CONSTRAINTS: usize = 10;
 /// graphs and per-stream device buffers (measured ~0.3 GB at 712 tx, rounded up).
 const PHASE_A_ALIAS_HEADROOM_MB: u64 = 512;
 
-/// Unified-buffer floor (bytes) for final-snark runs: the snark prover borrows the buffer
-/// whole and carves ~27.97 GiB (2^24 plonk key), regardless of what the streams need.
-/// Padded from the layout's unused slack only, so it never eats into the reserve.
-const GPU_UNIFIED_BUFFER_MIN_SNARK_BYTES: u64 = 30_386_893_620;
-
 #[derive(Clone)]
 pub struct ProofOptions {
     pub verify_constraints: bool,
@@ -263,9 +258,7 @@ impl ProofmanOptions {
     }
 
     /// Declare that this run will produce final SNARKs with the key at `proving_key_snark`, whose
-    /// recursivef a blake3 key's run proves. Gates the unified-buffer snark floor
-    /// (GPU_UNIFIED_BUFFER_MIN_SNARK_BYTES): runs without a wrapper never borrow the buffer at that
-    /// size, so they skip the padding and keep the layout slack free.
+    /// recursivef a blake3 key's run proves.
     pub fn final_snark(&mut self, proving_key_snark: impl Into<PathBuf>) {
         self.final_snark = Some(proving_key_snark.into());
     }
@@ -419,12 +412,6 @@ pub const MAX_INSTANCES: u64 = 1 << 17;
 const UBL_AUX_ALIGN_BYTES: u64 = 1 << 20;
 /// Streams stay 1 MiB-sized when the mops floor grows them (words).
 const MIB_WORDS: usize = (1 << 20) / 8;
-
-/// Pad (elements) that brings the buffer to `floor_bytes`, aligning auxBase exactly as `ubl::plan` does.
-fn snark_pad_elems(below_aux_bytes: u64, above_aux_elems: u64, floor_bytes: u64) -> u64 {
-    let end = below_aux_bytes.next_multiple_of(UBL_AUX_ALIGN_BYTES) + above_aux_elems * 8;
-    floor_bytes.saturating_sub(end).div_ceil(8)
-}
 
 /// The phase-B basic stream's size: at least the mops floor, at most all the slack.
 fn phase_b_target(current: usize, unused: usize, mops_floor: usize, headroom_extra: usize, align: usize) -> usize {
@@ -1457,7 +1444,6 @@ impl<F: PrimeField64> ProofCtx<F> {
         gpu: bool,
         max_number_streams_gpu: usize,
         max_number_recursive_streams_gpu: usize,
-        final_snark: bool,
         // One witness prefetch unit (words), half the largest basic trace (0 = no zone).
         prefetch_unit_words: u64,
         // Late region (bytes), and the streaming-commit slots (count, bytes each).
@@ -1807,46 +1793,12 @@ impl<F: PrimeField64> ProofCtx<F> {
             self.global_info.transcript_arity as u64,
         );
 
-        // Pad the unified buffer up to the snark floor (see GPU_UNIFIED_BUFFER_MIN_SNARK_BYTES),
-        // taking only the layout's unused slack. Runs without a wrapper skip it, and so do blake3
-        // keys': their final SNARK carves no BN128 recursivef nor rapidsnark prover.
-        let unified_buffer_pad_area: u64 = if gpu && final_snark && self.global_info.hash != "blake3" {
-            let below_aux_bytes = (total_const_area + prefetch_region_area) * 8 + late_region_bytes;
-            let above_aux_elems = aux_trace_sizes.iter().sum::<u64>()
-                + if self.phase_b {
-                    0
-                } else {
-                    n_recursive_streams_per_gpu as u64 * max_prover_recursive2_buffer_size as u64
-                }
-                + total_const_area_aggregation;
-            let need = snark_pad_elems(below_aux_bytes, above_aux_elems, GPU_UNIFIED_BUFFER_MIN_SNARK_BYTES);
-            let pad = need.min(layout.unused as u64);
-            if pad > 0 {
-                tracing::info!(
-                    "Padding the unified buffer by {} to reach the {} snark floor",
-                    format_bytes(pad as f64 * 8.0),
-                    format_bytes(GPU_UNIFIED_BUFFER_MIN_SNARK_BYTES as f64),
-                );
-                if need > layout.unused as u64 {
-                    tracing::warn!(
-                        "Snark floor not reachable: layout slack is {} short; the final snark \
-                         prover will not fit the unified buffer",
-                        format_bytes((need - layout.unused as u64) as f64 * 8.0),
-                    );
-                }
-            }
-            pad
-        } else {
-            0
-        };
-
         self.aggregation_const_words = total_const_area_aggregation;
         alloc_device_large_buffers_c(
             d_buffers.get_ptr(),
             recursive_stream_size as u64,
             total_const_area,
             total_const_area_aggregation,
-            unified_buffer_pad_area,
             prefetch_region_area,
             phase_a_alias_offset as u64,
             late_region_bytes,
@@ -1928,21 +1880,6 @@ mod tests {
     use proofman_fields::Goldilocks;
 
     type Pctx = super::ProofCtx<Goldilocks>;
-
-    /// The padded buffer reaches the floor whatever alignment auxBase gets.
-    #[test]
-    fn snark_pad_matches_the_aux_alignment() {
-        const MIB: u64 = 1 << 20;
-        let end = |below: u64, above: u64, pad: u64| below.next_multiple_of(MIB) + (above + pad) * 8;
-        for below in [MIB, MIB + 8, 2 * MIB - 8] {
-            let floor = 64 * MIB + 4;
-            let pad = super::snark_pad_elems(below, 1000, floor);
-            assert!(end(below, 1000, pad) >= floor);
-            assert!(end(below, 1000, pad) < floor + 8);
-        }
-        // Already past the floor: no pad.
-        assert_eq!(super::snark_pad_elems(64 * MIB, 0, 32 * MIB), 0);
-    }
 
     /// At arity 2 a leaf pays for a whole recursive2 proof, at arity 3 for half of one
     #[test]

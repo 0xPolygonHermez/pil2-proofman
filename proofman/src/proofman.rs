@@ -2685,10 +2685,9 @@ where
         prune_compressed_proof(proof, &setup.stark_info, &setup.get_vk(), &self.pctx.global_info.hash)
     }
 
-    /// The final SNARK of `vadcop_final_proof`, the wrap of `snark_wrapper`, as the proving key's hash
-    /// has it: a poseidon key's wrapper proves its recursivef itself; a blake3 key's recursivef is a
-    /// Goldilocks STARK this run proves ([`generate_recursivef_proof`](Self::generate_recursivef_proof))
-    /// before the wrapper's SNARK. `verkey_override`, the verkey the recursivef checks the proof
+    /// The final SNARK of `vadcop_final_proof`, the wrap of `snark_wrapper`, of a blake3 key (the only
+    /// ones with one): its recursivef, a Goldilocks STARK this run proves
+    /// ([`generate_recursivef_proof`](Self::generate_recursivef_proof)), and the wrapper's SNARK of it. `verkey_override`, the verkey the recursivef checks the proof
     /// against and the root of the SNARK's public digest, is the vadcop_final's by default. It holds
     /// this ProofMan's `computing` and the process-wide [`PROVING`] throughout: the wrap writes the
     /// unified buffer, so no job or reset of any ProofMan runs meanwhile.
@@ -2700,15 +2699,12 @@ where
     ) -> ProofmanResult<SnarkProof> {
         // `computing` and PROVING across both steps: the SNARK writes this run's buffers too.
         let (_computing, _proving) = self.acquire_computing("generate_final_snark_proof");
-        if self.setups.setup_recursivef.is_none() && self.pctx.global_info.hash == "blake3" {
-            return Err(ProofmanError::InvalidConfiguration(
-                "a blake3 key's final SNARK needs its recursivef: a ProofMan made with options.final_snark, of a \
-                 provingKeySnark/ with setup-recursivef"
-                    .to_string(),
-            ));
-        }
         if self.setups.setup_recursivef.is_none() {
-            return snark_wrapper.generate_final_snark_proof(vadcop_final_proof, verkey_override);
+            return Err(ProofmanError::InvalidConfiguration(format!(
+                "the final SNARK needs the recursivef of a blake3 key: a ProofMan made with options.final_snark, of \
+                 a provingKeySnark/ with setup-recursivef (this key's hash is {})",
+                self.pctx.global_info.hash
+            )));
         }
         self.check_wrapper_recursivef(snark_wrapper)?;
         snark_wrapper.prefetch_key();
@@ -2722,12 +2718,13 @@ where
         let Some(setup) = self.setups.setup_recursivef.as_ref() else {
             return Ok(());
         };
+        let wrapped = snark_wrapper.recursivef();
         let stem = setup.setup_path.display().to_string();
         let own = |ext: &str| -> Option<serde_json::Value> {
             std::fs::read_to_string(format!("{stem}.{ext}.json")).ok().and_then(|text| serde_json::from_str(&text).ok())
         };
-        match (own("starkinfo"), own("verkey"), snark_wrapper.blake3_recursivef()) {
-            (Some(starkinfo), Some(verkey), Some(wrapped)) if (&starkinfo, &verkey) == wrapped => Ok(()),
+        match (own("starkinfo"), own("verkey")) {
+            (Some(starkinfo), Some(verkey)) if (&starkinfo, &verkey) == wrapped => Ok(()),
             _ => Err(ProofmanError::InvalidSetup(format!(
                 "the final SNARK's key is not of the recursivef this run proves ({stem}): the ProofMan and the \
                  SnarkWrapper take another provingKeySnark/, or setup-snark was not rerun after setup-recursivef"
@@ -6513,7 +6510,6 @@ where
             options.gpu,
             options.max_number_streams,
             options.max_number_recursive_streams,
-            options.final_snark.is_some(),
             unit_words,
             late_region_bytes,
             // Verify-constraints and debug-info commit nothing, so they carve no slots.

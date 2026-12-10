@@ -1,9 +1,9 @@
-//! PoseidonBN128-family Plonk-to-PIL setup: the final SNARK wrap's AIR, over BN128, for pilfflonk
-//! ([`proofman_common::hash_family::BN128_WRAP_FAMILY`]). One setup, [`wrap`], in layout L1 with
-//! range checks: `pil/poseidon_bn128/wrap.pil`. Its pilfflonk setup takes the knobs
-//! [`wrap::MAX_CONSTRAINT_DEGREE`] (the PIL's, by default) and [`wrap::EXTRA_MULS`].
+//! blake3Wrap-family Plonk-to-PIL setup: the final SNARK wrap's AIR of a blake3 proving key, over
+//! BN128, for pilfflonk ([`proofman_common::hash_family::BLAKE3_WRAP_FAMILY`]). One setup,
+//! [`wrap`], `pil/blake3_wrap/wrap.pil`: 64-row blocks whose columns are opened at their row (the
+//! state at the next too), PLONK gates and range checks on the rows the blocks leave free. Its
+//! pilfflonk setup takes the knobs [`wrap::MAX_CONSTRAINT_DEGREE`] and [`wrap::EXTRA_MULS`].
 
-pub mod constants;
 pub mod wrap;
 
 pub struct PilTemplateParams<'a> {
@@ -12,8 +12,6 @@ pub struct PilTemplateParams<'a> {
     pub namespace_name: &'a str,
     pub n_bits: usize,
     pub n_publics: u32,
-    /// The range-check rows, one per `Num2Bytes` use: with none, the AIR has no range check.
-    pub n_range_checks: usize,
     pub max_constraint_degree: usize,
 }
 
@@ -24,14 +22,13 @@ pub fn gen_pil_str(p: &PilTemplateParams<'_>) -> String {
          set_max_constraint_degree({md});\n\n\
          public publics[{np}];\n\n\
          airgroup {ns}  {{\n    \
-         {tn} (N: 2**{nb}, nPublics: {np}, nRangeChecks: {nrc}) alias {ns};\n\
+         {tn} (N: 2**{nb}, nPublics: {np}) alias {ns};\n\
          }}",
         tf = p.template_file,
         tn = p.template_name,
         ns = p.namespace_name,
         nb = p.n_bits,
         np = p.n_publics,
-        nrc = p.n_range_checks,
         md = p.max_constraint_degree,
     )
 }

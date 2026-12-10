@@ -7,10 +7,10 @@ use anyhow::{bail, Context, Result};
 use serde_json::Value;
 
 use crate::output::witness_gen::WitnessTracker;
-use crate::proving_key::snark_setup::{gen_snark_setup, FinalSnark, SnarkSetupConfig};
+use crate::proving_key::snark_setup::{gen_snark_setup, SnarkSetupConfig};
 use crate::commands::recursive_setup::{resolve_circom_exec, resolve_path_env};
 use crate::commands::setup_recursivef::{
-    run_setup_recursivef, RecursivefGeometry, SetupRecursivefOptions, RECURSIVEF_LANES,
+    refuse_unless_blake3, run_setup_recursivef, RecursivefGeometry, SetupRecursivefOptions, RECURSIVEF_LANES,
 };
 
 /// Options for the setup-snark subcommand.
@@ -19,7 +19,7 @@ pub struct SetupSnarkOptions {
     pub build_dir: String,
     /// Powers-of-tau (.ptau) file path.
     pub powers_of_tau: Option<String>,
-    /// SNARK type: "pilfflonk" (the CLI's default), "plonk" or "fflonk".
+    /// SNARK type: "pilfflonk", the only one (the CLI's default).
     pub final_snark: String,
     /// Optional path to publics hash info JSON.
     pub publics_info: Option<String>,
@@ -37,12 +37,16 @@ pub struct SetupSnarkOptions {
 
 /// Run the setup-snark pipeline.
 pub fn run_setup_snark(opts: &SetupSnarkOptions) -> Result<()> {
-    let final_snark = match opts.final_snark.as_str() {
-        "fflonk" => FinalSnark::Fflonk,
-        "plonk" => FinalSnark::Plonk,
-        "pilfflonk" => FinalSnark::Pilfflonk,
-        other => bail!("unknown --final-snark {other:?}: expected fflonk, plonk or pilfflonk"),
-    };
+    match opts.final_snark.as_str() {
+        "pilfflonk" => {}
+        "fflonk" | "plonk" => {
+            bail!(
+                "--final-snark {}: PLONK and FFLONK are no longer supported, pilfflonk is the final SNARK",
+                opts.final_snark
+            )
+        }
+        other => bail!("unknown --final-snark {other:?}: expected pilfflonk"),
+    }
     let build_dir = &opts.build_dir;
 
     // Read globalInfo to get the name.
@@ -59,27 +63,7 @@ pub fn run_setup_snark(opts: &SetupSnarkOptions) -> Result<()> {
         .and_then(|v| v.as_str())
         .with_context(|| format!("'hash' missing from {:?}; re-run the regular setup", global_info_path))?
         .to_string();
-    if !proofman_common::hash_family::is_known_family(&hash) {
-        bail!(
-            "unknown hash family {:?} in {:?}; known: {:?}",
-            hash,
-            global_info_path,
-            proofman_common::hash_family::FAMILIES
-        );
-    }
-    // Refuse before building anything. blake3 has its own way to a SNARK: its recursivef
-    // (setup-recursivef's, which setup-snark sets up if the key has none) verified by a circuit
-    // with blake3 custom gates, which only pilfflonk's wrap lays out; PLONK and FFLONK take an r1cs
-    // with no custom gates.
-    if !proofman_common::hash_family::has_bn128_recursivef(&hash) && final_snark != FinalSnark::Pilfflonk {
-        bail!(
-            "the {hash} proving key at {:?} wraps in a SNARK with --final-snark pilfflonk only (its \
-             circuit has blake3 custom gates), or re-run the regular setup with --hash Poseidon1 or \
-             Poseidon2 for PLONK or FFLONK.",
-            global_info_path
-        );
-    }
-
+    refuse_unless_blake3(&hash, &global_info_path)?;
     proofman_starks_lib_c::set_hash_family_c(&hash);
 
     tracing::info!("setup-snark: name='{}', hash='{}', build_dir='{}'", name, hash, build_dir);
@@ -97,16 +81,11 @@ pub fn run_setup_snark(opts: &SetupSnarkOptions) -> Result<()> {
         }
     }
 
-    if !proofman_common::hash_family::has_bn128_recursivef(&hash) {
-        set_up_recursivef_if_missing(opts, &hash)?;
-    }
+    set_up_recursivef_if_missing(opts, &hash)?;
 
     let const_root_json: Value = serde_json::from_str(&fs::read_to_string(&const_root_path)?)?;
     let const_root: [u64; 4] =
         parse_const_root(&const_root_json).context("Failed to parse vadcop_final.verkey.json")?;
-
-    let stark_info: Value = serde_json::from_str(&fs::read_to_string(&starkinfo_path)?)?;
-    let verifier_info: Value = serde_json::from_str(&fs::read_to_string(&verifier_info_path)?)?;
 
     // Read optional publics info.
     let publics_info: Option<Value> = if let Some(ref pi_path) = opts.publics_info {
@@ -118,8 +97,6 @@ pub fn run_setup_snark(opts: &SetupSnarkOptions) -> Result<()> {
     };
 
     // Resolve tool paths (same logic as recursive_setup).
-    let circuits_gl_path =
-        resolve_path_env("CIRCUITS_GL_PATH", "setup/stark-recurser/stark2circom/circom_verifier/circuits.gl");
     let recurser_circuits_path =
         resolve_path_env("RECURSER_CIRCUITS_PATH", "setup/stark-recurser/stark2circom/circom_verifier/helper_circuits");
     let std_pil_path = resolve_path_env("STD_PIL_PATH", "pil2-components/lib/std/pil");
@@ -147,16 +124,13 @@ pub fn run_setup_snark(opts: &SetupSnarkOptions) -> Result<()> {
         name: &name,
         hash: &hash,
         circom_exec: &circom_exec,
-        circuits_gl_path: &circuits_gl_path,
         circuits_bn128_path: &circuits_bn128_path,
         circomlib_path: &circomlib_path,
         recurser_circuits_path: &recurser_circuits_path,
         std_pil_path: &std_pil_path,
         recurser_pil_path: &recurser_pil_path,
-        circom_helpers_dir: &circom_helpers_dir,
         final_snark_circom_helpers_dir: &final_snark_circom_helpers_dir,
         powers_of_tau: opts.powers_of_tau.as_deref(),
-        final_snark,
         contract_version: &contract_version,
         publics_info,
         only_recursive_final: opts.only_recursive_final,
@@ -164,14 +138,13 @@ pub fn run_setup_snark(opts: &SetupSnarkOptions) -> Result<()> {
         exps_arch: &opts.exps_arch,
     };
 
-    gen_snark_setup(&snark_config, &witness_tracker, &const_root, &stark_info, &verifier_info)
-        .context("Final SNARK setup failed")?;
+    gen_snark_setup(&snark_config, &witness_tracker, &const_root).context("Final SNARK setup failed")?;
 
     tracing::info!("setup-snark completed successfully");
     Ok(())
 }
 
-/// The recursivef of a blake3 key, in `provingKeySnark/recursivef/`, which its final circuit
+/// The recursivef of the key, in `provingKeySnark/recursivef/`, which its final circuit
 /// verifies: reused if there is one (its `recursivef.starkinfo.json`, which proofman looks for),
 /// and otherwise set up by setup-recursivef's step at that command's defaults.
 fn set_up_recursivef_if_missing(opts: &SetupSnarkOptions, hash: &str) -> Result<()> {
@@ -209,13 +182,14 @@ pub(crate) fn parse_const_root(json: &Value) -> Result<[u64; 4]> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::path::Path;
 
-    use pil2_stark_recurser::plonk2pil::r1cs_types::read_r1cs_from_bytes;
+    use pil2_stark_recurser::plonk2pil::r1cs_types::{read_r1cs_from_bytes, CustomGateUse};
     use pilfflonk_setup::command::PROVING_KEY_DIR;
     use pilfflonk_setup::layout::max_degree;
     use pilfflonk_setup::solidity::VERIFIER_SOL_FILE;
-    use proofman_fields::Bn128;
+    use proofman_fields::Bn128 as Fr;
     use proofman_pilfflonk::global_info::{GLOBAL_CONSTRAINTS_FILE, GLOBAL_INFO_FILE};
     use proofman_pilfflonk::{AirFile, CalldataLayout, JsonFile, PilfflonkGlobalInfo, Vkey};
 
@@ -236,40 +210,39 @@ mod tests {
         }
     }
 
-    /// The command takes FFLONK, PLONK and pilfflonk, and refuses anything else before it reads the
-    /// build dir.
+    /// The command takes pilfflonk, and refuses anything else before it reads the build dir: PLONK
+    /// and FFLONK as gone, others as unknown.
     #[test]
-    fn takes_the_three_final_snarks_and_refuses_others_up_front() {
+    fn takes_pilfflonk_and_refuses_others_up_front() {
         let missing = "/nonexistent/setup-snark/build";
         let err = run_setup_snark(&options(missing, "groth16")).unwrap_err().to_string();
-        assert!(err.contains("unknown --final-snark \"groth16\": expected fflonk, plonk or pilfflonk"), "{err}");
-        // One it takes gets as far as the build dir.
-        for final_snark in ["fflonk", "plonk", "pilfflonk"] {
-            let err = run_setup_snark(&options(missing, final_snark)).unwrap_err().to_string();
-            assert!(err.contains("Global info file not found"), "{final_snark}: {err}");
+        assert!(err.contains("unknown --final-snark \"groth16\": expected pilfflonk"), "{err}");
+        for gone in ["fflonk", "plonk"] {
+            let err = run_setup_snark(&options(missing, gone)).unwrap_err().to_string();
+            assert!(err.contains("no longer supported"), "{gone}: {err}");
         }
+        // The one it takes gets as far as the build dir.
+        let err = run_setup_snark(&options(missing, "pilfflonk")).unwrap_err().to_string();
+        assert!(err.contains("Global info file not found"), "{err}");
     }
 
-    /// The powers `[τ^i]₁` of the ptau of [`pilfflonk_final_circuit`] by default: fibonacci-square's
-    /// final circuit is an AIR of 2^19 rows, whose layout needs `13·2^19 + 12` with range checks,
-    /// and this is `14·N`, as plonk2pil's wrap tests size theirs: the official ptau of power 22.
-    const TEST_PTAU_POWERS: usize = 14 << 19;
+    /// The powers `[τ^i]₁` of the ptau of [`pilfflonk_final_circuit`] by default: the official 2^24
+    /// one, the fewest the blake3 wrap's `--extra-muls` takes.
+    const TEST_PTAU_POWERS: usize = 1 << 24;
 
-    /// setup-snark for pilfflonk on the `vadcop_final` of a real program: the recursivef with custom
-    /// trees and `lastLevelVerification` 0, the final circuit with custom templates, which the
+    /// setup-snark for pilfflonk on the `vadcop_final` of a real blake3 program: its recursivef, the
+    /// final circuit with custom templates, which the
     /// committed circom compiles over BN128, the circuit's witness library, and the pilfflonk key of
     /// the AIR plonk2pil makes of it, every file of `provingKeySnark/final/` as `gen_pilfflonk_key`
     /// lays it out.
     ///
     /// `SETUP_SNARK_BUILD_DIR` names the build dir of a recursive setup (`proofman-setup setup -r`
-    /// with a poseidon family; fibonacci-square's takes some 11 minutes), and the test writes the
+    /// with `--hash blake3`), and the test writes the
     /// outputs of setup-snark into it, as `setup-snark -b` does. `SETUP_SNARK_PUBLICS_INFO`, if set,
     /// is the `--publics-info`. `SETUP_SNARK_POWERS_OF_TAU` is the `--powers-of-tau`, by default the
     /// official ptau of the tests of [`TEST_PTAU_POWERS`] powers (pilfflonk/docs/README.md#tests).
     /// The PIL of the AIR is compiled over BN128 with `PIL2C_EXEC`, which must have `--field`
-    /// (pilfflonk/docs/README.md#compile-pil). With fibonacci-square and the Hermez ptau of 2^24 on
-    /// 32 threads, that takes some 4 minutes and 3.5 GB, most of it the build of the final
-    /// circuit's witness library:
+    /// (pilfflonk/docs/README.md#compile-pil):
     ///
     /// ```text
     /// SETUP_SNARK_BUILD_DIR=<dir> SETUP_SNARK_PUBLICS_INFO=$PWD/examples/fibonacci-square/src/publics_info.json \
@@ -278,7 +251,7 @@ mod tests {
     ///     --lib pilfflonk_final_circuit -- --ignored --nocapture
     /// ```
     #[test]
-    #[ignore = "a recursivef and a final circuit of 2^19 rows, for SETUP_SNARK_BUILD_DIR"]
+    #[ignore = "a recursivef and a final circuit, for SETUP_SNARK_BUILD_DIR"]
     fn pilfflonk_final_circuit() {
         let Ok(build_dir) = std::env::var("SETUP_SNARK_BUILD_DIR") else {
             eprintln!("skipped: SETUP_SNARK_BUILD_DIR does not name a recursive setup's build dir");
@@ -299,35 +272,34 @@ mod tests {
         )
         .unwrap();
         assert_eq!(starkinfo["starkStruct"]["merkleTreeCustom"], true);
-        assert_eq!(starkinfo["starkStruct"]["lastLevelVerification"], 0);
 
         let circuit = fs::read_to_string(dir.join("circom/final.circom")).unwrap();
         let head: Vec<&str> = circuit.lines().take(2).collect();
         assert_eq!(head, ["pragma circom 2.1.0;", "pragma custom_templates;"]);
 
-        // read_r1cs_from_bytes refuses an r1cs that is not over BN128. Its custom gates are
-        // PoseidonT(5), for the hashes, and a Num2Bytes(nBits) per width up to 80 bits, for the
-        // range checks of the Goldilocks arithmetic.
-        let r1cs = read_r1cs_from_bytes::<Bn128>(&fs::read(dir.join("build/final.r1cs")).unwrap()).unwrap();
-        let widths = Bn128::from_decimal("1").unwrap()..=Bn128::from_decimal("80").unwrap();
+        // read_r1cs_from_bytes refuses an r1cs that is not over BN128. Its custom gates are blake3's,
+        // for the hashes, and a Num2Bytes(nBits) per width, for the range checks of the Goldilocks
+        // arithmetic.
+        let r1cs = read_r1cs_from_bytes::<Fr>(&fs::read(dir.join("build/final.r1cs")).unwrap()).unwrap();
         for gate in &r1cs.custom_gates {
-            match gate.template_name.as_str() {
-                "PoseidonT" => assert_eq!(gate.parameters, [Bn128::from_decimal("5").unwrap()]),
-                "Num2Bytes" => assert!(
-                    matches!(gate.parameters[..], [n_bits] if widths.contains(&n_bits)),
-                    "Num2Bytes{:?}",
-                    gate.parameters
-                ),
-                other => panic!("a custom gate {other}"),
-            }
+            assert!(
+                ["Blake3Node", "Blake3Compress", "Num2Bytes"].contains(&gate.template_name.as_str()),
+                "a custom gate {}",
+                gate.template_name
+            );
         }
-        let uses = |name: &str| {
-            r1cs.custom_gates_uses.iter().filter(|u| r1cs.custom_gates[u.id as usize].template_name == name).count()
-        };
-        let (hashes, range_checks) = (uses("PoseidonT"), uses("Num2Bytes"));
-        assert!(hashes > 0 && range_checks > 0, "{hashes} PoseidonT(5) uses, {range_checks} Num2Bytes uses");
+        let gate_of = |u: &CustomGateUse| &r1cs.custom_gates[u.id as usize];
+        let blocks = r1cs.custom_gates_uses.iter().filter(|u| gate_of(u).template_name != "Num2Bytes").count();
+        // The wrap puts three Num2Bytes of the same number of 16-bit chunks in a row.
+        let mut by_chunks = BTreeMap::<usize, usize>::new();
+        for u in r1cs.custom_gates_uses.iter().filter(|u| gate_of(u).template_name == "Num2Bytes") {
+            let bits: usize = Fr::to_string(&gate_of(u).parameters[0]).parse().unwrap();
+            *by_chunks.entry(bits.div_ceil(16)).or_default() += 1;
+        }
+        let range_rows: usize = by_chunks.values().map(|n| n.div_ceil(3)).sum();
+        assert!(blocks > 0 && range_rows > 0, "{blocks} blake3 blocks, {range_rows} range-check rows");
         eprintln!(
-            "final circuit: {} r1cs constraints, {hashes} PoseidonT(5) uses, {range_checks} Num2Bytes uses",
+            "final circuit: {} r1cs constraints, {blocks} blake3 blocks, {range_rows} range-check rows",
             r1cs.header.n_constraints
         );
 
@@ -363,13 +335,12 @@ mod tests {
         }
         assert!(!final_dir.join("final.zkey").exists(), "a rapidsnark zkey for pilfflonk");
 
-        // At the wrap family's knobs, the layout of an AIR with range checks.
+        // At the blake3 wrap's knobs.
         assert_set_up_at_the_family_knobs(&global_info);
         let vkey = Vkey::read(&global_info.vkey_path(&proving_key)).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(vkey.n_public, 1, "the final circuit's one public, its publics hash");
         let degree = max_degree(&vkey.layout);
-        assert_eq!(degree, 13 * (1 << vkey.power) + 12, "the largest degree of layout L1 with range checks");
-        assert_exec_gathers_the_air_columns(&final_dir.join("final.exec"), &proving_key, range_checks);
+        assert_exec_gathers_the_air_columns(&final_dir.join("final.exec"), &proving_key, blocks, range_rows);
 
         // The project's verifier extends the key's, from where it is, with a proof of its calldata.
         let words = CalldataLayout::of(&vkey).words();

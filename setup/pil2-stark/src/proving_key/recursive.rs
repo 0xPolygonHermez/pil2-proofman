@@ -1047,7 +1047,7 @@ fn resolve_pil2com_exec() -> Option<String> {
 /// Bootstrapping through `node_deps` rather than npm-installing this crate's
 /// directory directly is what makes this work for a published consumer: a
 /// registry checkout is read-only, and `node_deps` falls back to a user-cache
-/// root seeded from the embedded `package.json`. The snarkjs/circomlib
+/// root seeded from the embedded `package.json`. The circomlib
 /// bootstrap in [`ensure_node_module_subpath`] goes through the same helper.
 ///
 /// The result is memoized: a recursive setup calls this once per air (and again

@@ -7,13 +7,12 @@
 #include <cstring>
 #include "ntt_goldilocks.hpp"
 #include "merkleTreeGL.hpp"
-#include "merkleTreeBN128.hpp"
 
 template <typename ElementType>
 class FRI
 {
 public:
-    using MerkleTreeType = std::conditional_t<std::is_same<ElementType, Goldilocks::Element>::value, MerkleTreeGL, MerkleTreeBN128>;
+    using MerkleTreeType = MerkleTreeGL;
 
     static void fold(uint64_t step, Goldilocks::Element *pol, Goldilocks::Element *challenge, uint64_t nBitsExt, uint64_t prevBits, uint64_t currentBits);
     static void merkelize(uint64_t step, FRIProof<ElementType> &proof, Goldilocks::Element* pol, MerkleTreeType* treeFRI, uint64_t currentBits, uint64_t nextBits);

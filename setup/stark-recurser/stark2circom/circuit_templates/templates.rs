@@ -131,12 +131,6 @@ pub fn gen_recursion_final(
 /// takes, with the publics hash as its one public.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SnarkVerifier {
-    /// snarkjs's `FflonkVerifier`, in `FflonkVerifier.sol` beside the project's: a proof of 24
-    /// `bytes32`.
-    Fflonk,
-    /// snarkjs's `PlonkVerifier`, in `PlonkVerifier.sol` beside the project's: a proof of 24
-    /// `uint256`.
-    Plonk,
     /// pilfflonk's `PilfflonkVerifier`, the verifier of the final circuit's vkey
     /// (`pilfflonk.verifier.sol`): a proof of `words` `bytes32`, the vkey's calldata
     /// (pilfflonk/docs/formats.md#calldata), whose number depends on the vkey.
@@ -152,8 +146,6 @@ impl SnarkVerifier {
     /// The contract's name, without `Verifier`.
     fn name(&self) -> &'static str {
         match self {
-            SnarkVerifier::Fflonk => "Fflonk",
-            SnarkVerifier::Plonk => "Plonk",
             SnarkVerifier::Pilfflonk { .. } => "Pilfflonk",
         }
     }
@@ -161,8 +153,6 @@ impl SnarkVerifier {
     /// How the interface names the inherited verifier.
     fn label(&self) -> &'static str {
         match self {
-            SnarkVerifier::Fflonk => "FFLONK",
-            SnarkVerifier::Plonk => "PLONK",
             SnarkVerifier::Pilfflonk { .. } => "pilfflonk",
         }
     }
@@ -170,7 +160,6 @@ impl SnarkVerifier {
     /// The path the project's verifier imports the contract from.
     fn source(&self) -> String {
         match self {
-            SnarkVerifier::Fflonk | SnarkVerifier::Plonk => format!("./{}Verifier.sol", self.name()),
             SnarkVerifier::Pilfflonk { source, .. } => source.clone(),
         }
     }
@@ -178,8 +167,6 @@ impl SnarkVerifier {
     /// The statement that decodes `proofBytes` into `proofDecoded`, the `proof` of `verifyProof`.
     fn proof_decode(&self) -> String {
         let (word, words) = match self {
-            SnarkVerifier::Fflonk => ("bytes32", 24),
-            SnarkVerifier::Plonk => ("uint256", 24),
             SnarkVerifier::Pilfflonk { words, .. } => ("bytes32", *words),
         };
         format!("{word}[{words}] memory proofDecoded = abi.decode(proofBytes, ({word}[{words}]));")
@@ -705,7 +692,7 @@ mod tests {
     use std::process::Command;
 
     use super::*;
-    use crate::stark2circom::circom_verifier::{gen_stark_verifier_bn128, Pil2CircomOptions};
+    use crate::stark2circom::circom_verifier::{gen_stark_verifier_bn128_blake3, Pil2CircomOptions};
     use crate::plonk2pil::r1cs_types::read_r1cs_from_bytes;
     use proofman_fields::Bn128;
     use serde_json::json;
@@ -715,12 +702,12 @@ mod tests {
     fn recursivef_stark_info(merkle_tree_custom: bool) -> Value {
         json!({
             "starkStruct": {
-                "verificationHashType": "BN128",
+                "verificationHashType": "GL",
                 "numQueries": 4,
                 "nBits": 6,
                 "nBitsExt": 10,
                 "grindingBitsQueries": 0,
-                "merkleTreeArity": 4,
+                "merkleTreeArity": 2,
                 "merkleTreeCustom": merkle_tree_custom,
                 "lastLevelVerification": 0,
                 "hashCommits": false,
@@ -788,53 +775,20 @@ mod tests {
         gen_solidity("build", "v0", &[1, 2, 3, u64::MAX], Some(&publics), verifier)
     }
 
-    /// The lines of `verifier`'s project verifier that are not FFLONK's.
-    fn lines_unlike_fflonk(verifier: &SnarkVerifier) -> Vec<String> {
-        let fflonk = project_verifier(&SnarkVerifier::Fflonk);
-        let out = project_verifier(verifier);
-        assert_eq!(out.lines().count(), fflonk.lines().count(), "out:\n{out}");
-        out.lines()
-            .zip(fflonk.lines())
-            .filter(|(line, other)| line != other)
-            .map(|(line, _)| line.trim().to_string())
-            .collect()
-    }
-
-    /// snarkjs's verifiers are beside the project's, and take a proof of 24 words.
-    #[test]
-    fn the_snarkjs_verifiers_are_imported_from_beside_the_contract() {
-        let fflonk = project_verifier(&SnarkVerifier::Fflonk);
-        for line in [
-            "import {FflonkVerifier} from \"./FflonkVerifier.sol\";",
-            "contract BuildVerifier is FflonkVerifier, IBuildVerifier {",
-            "bytes32[24] memory proofDecoded = abi.decode(proofBytes, (bytes32[24]));",
-            "bool success = this.verifyProof(proofDecoded, [publicValuesDigest]);",
-        ] {
-            assert!(fflonk.contains(line), "{line} missing from:\n{fflonk}");
-        }
-        assert_eq!(
-            lines_unlike_fflonk(&SnarkVerifier::Plonk),
-            [
-                "import {PlonkVerifier} from \"./PlonkVerifier.sol\";",
-                "contract BuildVerifier is PlonkVerifier, IBuildVerifier {",
-                "uint256[24] memory proofDecoded = abi.decode(proofBytes, (uint256[24]));",
-            ]
-        );
-    }
-
     /// pilfflonk's verifier is imported from where the key has it, and takes a proof of the words of
-    /// the vkey's calldata; the rest of the contract is FFLONK's.
+    /// the vkey's calldata.
     #[test]
     fn the_pilfflonk_verifier_is_imported_from_its_source_with_a_proof_of_its_words() {
         let source = "./provingKey/final/pilfflonk/pilfflonk.verifier.sol".to_string();
-        assert_eq!(
-            lines_unlike_fflonk(&SnarkVerifier::Pilfflonk { source, words: 47 }),
-            [
-                "import {PilfflonkVerifier} from \"./provingKey/final/pilfflonk/pilfflonk.verifier.sol\";",
-                "contract BuildVerifier is PilfflonkVerifier, IBuildVerifier {",
-                "bytes32[47] memory proofDecoded = abi.decode(proofBytes, (bytes32[47]));",
-            ]
-        );
+        let out = project_verifier(&SnarkVerifier::Pilfflonk { source, words: 47 });
+        for line in [
+            "import {PilfflonkVerifier} from \"./provingKey/final/pilfflonk/pilfflonk.verifier.sol\";",
+            "contract BuildVerifier is PilfflonkVerifier, IBuildVerifier {",
+            "bytes32[47] memory proofDecoded = abi.decode(proofBytes, (bytes32[47]));",
+            "bool success = this.verifyProof(proofDecoded, [publicValuesDigest]);",
+        ] {
+            assert!(out.contains(line), "{line} missing from:\n{out}");
+        }
     }
 
     /// The include graph of the final circuit around a recursivef with custom trees, which circom
@@ -843,7 +797,7 @@ mod tests {
     /// final circuit's head (its pragmas, the verifier's include and the publics hash, with its own
     /// includes) and the verifier's (its pragmas and includes), as the templates render them, are
     /// compiled over the libraries of the snark setup, with a main that instantiates
-    /// `CustomPoseidon`, `LessThanGoldilocks` and two `RangeCheck`s, whose custom gates the r1cs
+    /// `LessThanGoldilocks` and two `RangeCheck`s, whose custom gates the r1cs
     /// has. The whole circuit, from a real recursivef, is compiled by setup-snark's
     /// `pilfflonk_final_circuit` test.
     ///
@@ -862,9 +816,9 @@ mod tests {
 
         let stark_info = recursivef_stark_info(true);
         let verifier_info = json!({ "qVerifier": { "code": [] }, "queryVerifier": { "code": [] } });
-        let opts = Pil2CircomOptions { skip_main: true, ..Pil2CircomOptions::default() };
+        let opts = Pil2CircomOptions { skip_main: true, hash: "blake3".into(), ..Pil2CircomOptions::default() };
         let root_c = ["1".to_string(), "0".to_string(), "0".to_string(), "0".to_string()];
-        let verifier = gen_stark_verifier_bn128(Some(&root_c), &stark_info, &verifier_info, &opts).unwrap();
+        let verifier = gen_stark_verifier_bn128_blake3(Some(&root_c), &stark_info, &verifier_info, &opts).unwrap();
         let verifier_head = &verifier[..verifier.find("\ntemplate ").expect("a template in the verifier")];
         let circuit = final_circuit(true);
         let circuit_head = &circuit[..circuit.find("template Main()").expect("the final circuit's Main")];
@@ -875,7 +829,6 @@ mod tests {
         fs::write(dir.join("recursivef.verifier.circom"), verifier_head).unwrap();
         const MAIN: &str = r#"template Main() {
     signal input in[4];
-    signal output hash[5] <== CustomPoseidon(4)(in, 0);
     signal output gl <== LessThanGoldilocks()(in[0]);
     RangeCheck(65)(in[1]);
     RangeCheck(154)(in[2]);
@@ -912,10 +865,7 @@ component main = Main();
         };
         let mut uses: Vec<String> = r1cs.custom_gates_uses.iter().map(|gate_use| gate(gate_use.id)).collect();
         uses.sort();
-        assert_eq!(
-            uses,
-            ["Num2Bytes(64)", "Num2Bytes(64)", "Num2Bytes(65)", "Num2Bytes(74)", "Num2Bytes(80)", "PoseidonT(5)"]
-        );
+        assert_eq!(uses, ["Num2Bytes(64)", "Num2Bytes(64)", "Num2Bytes(65)", "Num2Bytes(74)", "Num2Bytes(80)"]);
         let _ = fs::remove_dir_all(&dir);
     }
 }
@@ -1105,7 +1055,7 @@ mod solidity_version_tests {
             "customCommits": [], "evMap": [{}], "airValuesMap": [], "challengesMap": [],
             "starkStruct": {
                 "nBits": 10, "nBitsExt": 11, "merkleTreeArity": 2, "transcriptArity": 2,
-                "merkleTreeCustom": false, "verificationHashType": "BN128",
+                "merkleTreeCustom": false, "verificationHashType": "GL",
                 "lastLevelVerification": 4, "hashCommits": true,
                 "foldingFactors": [6], "logDegrees": [10, 4], "logDomainSizes": [11, 5],
                 "numQueries": 8, "grindingBitsQueries": 24
@@ -1140,6 +1090,10 @@ mod solidity_version_tests {
         assert!(!out.contains("rootC[i] - publics[5 + i]"), "{out}");
     }
 
+    fn pilfflonk() -> SnarkVerifier {
+        SnarkVerifier::Pilfflonk { source: "./pilfflonk.verifier.sol".into(), words: 47 }
+    }
+
     fn zisk_publics() -> Value {
         serde_json::json!({
             "nPublics": 68,
@@ -1153,26 +1107,23 @@ mod solidity_version_tests {
 
     #[test]
     fn the_verifier_returns_the_given_version() {
-        let sol = gen_solidity("zisk", "v9.9.9-test", &[1, 2, 3, 4], Some(&zisk_publics()), &SnarkVerifier::Plonk);
+        let sol = gen_solidity("zisk", "v9.9.9-test", &[1, 2, 3, 4], Some(&zisk_publics()), &pilfflonk());
         assert!(sol.contains(r#"return "v9.9.9-test";"#), "{sol}");
-        assert!(sol.contains("contract ZiskVerifier is PlonkVerifier, IZiskVerifier"));
+        assert!(sol.contains("contract ZiskVerifier is PilfflonkVerifier, IZiskVerifier"));
         assert!(sol.contains("must be a constant of the calling contract"));
     }
 
     /// The interface carries the key-binding rules a caller needs to verify safely.
     #[test]
     fn the_interface_documents_how_to_pin_the_keys() {
-        let isol = gen_iverifier("zisk", Some(&zisk_publics()), &SnarkVerifier::Plonk);
+        let isol = gen_iverifier("zisk", Some(&zisk_publics()), &pilfflonk());
         assert!(isol.contains("Both keys MUST be constants of the calling contract"), "{isol}");
         assert!(isol.contains("@param programVK"));
         assert!(isol.contains("@param rootCVadcopFinal"));
-        assert!(isol.contains("the inherited raw PLONK verifier"));
-
-        let fflonk = gen_iverifier("zisk", Some(&zisk_publics()), &SnarkVerifier::Fflonk);
-        assert!(fflonk.contains("the inherited raw FFLONK verifier"));
+        assert!(isol.contains("the inherited raw pilfflonk verifier"));
 
         // Without a program key there is one key to pin, and no programVK parameter.
-        let no_vk = gen_iverifier("zisk", None, &SnarkVerifier::Plonk);
+        let no_vk = gen_iverifier("zisk", None, &pilfflonk());
         assert!(no_vk.contains("The root MUST be a constant of the calling contract"), "{no_vk}");
         assert!(!no_vk.contains("programVK"));
     }

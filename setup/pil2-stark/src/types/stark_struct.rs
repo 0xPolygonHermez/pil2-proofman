@@ -500,9 +500,6 @@ pub fn stir_schedule_from_folds(
 /// the level count keeps what the proof carries per tree constant across arities.
 pub const LAST_LEVEL_NODES: usize = 16;
 
-/// BN128 has no `hash_family` entry, so it keeps the grinding `resolve` used to fill in.
-pub const BN128_DEFAULT_POW_BITS: usize = 16;
-
 /// Levels to skip so the kept level holds at most `LAST_LEVEL_NODES` nodes, capped at the tree's
 /// own height: every consumer subtracts this from an unsigned level count without a floor.
 pub fn default_last_level_verification(arity: usize, n_bits_ext: usize) -> usize {
@@ -574,7 +571,8 @@ fn optimal_fri_steps(n_bits_ext: usize, final_degree: usize, llv: usize, arity: 
 pub fn generate_stark_struct(settings: &StarkSettings, n_bits: usize, hash: &str) -> StarkStruct {
     let verification_hash_type = settings.verification_hash_type.clone().unwrap_or_else(|| "GL".to_string());
 
-    if !["GL", "BN128"].contains(&verification_hash_type.as_str()) {
+    // The BN128 recursivef is gone: every STARK is a Goldilocks one.
+    if verification_hash_type != "GL" {
         panic!("Invalid verificationHashType: {}", verification_hash_type);
     }
 
@@ -589,36 +587,30 @@ pub fn generate_stark_struct(settings: &StarkSettings, n_bits: usize, hash: &str
         }
     });
 
-    let (merkle_tree_arity, transcript_arity, merkle_tree_custom, hash_commits, last_level_verification, pow_bits) =
-        if verification_hash_type == "BN128" {
-            let mta = settings.merkle_tree_arity.unwrap_or(16);
-            let mtc = settings.merkle_tree_custom.unwrap_or(false);
-            let pb = settings.grinding_bits.unwrap_or(BN128_DEFAULT_POW_BITS);
-            let llv = settings.last_level_verification.unwrap_or(0);
-            (mta, mta, mtc, false, llv, pb)
-        } else {
-            let family_arity = proofman_common::hash_family::merkle_tree_arity(hash) as usize;
-            let mta = if proofman_common::hash_family::has_forced_tree_geometry(hash) {
-                if let Some(requested) = settings.merkle_tree_arity {
-                    if requested != family_arity {
-                        panic!("{hash} kernels only support merkle tree arity {family_arity}, settings request {requested}");
-                    }
+    let (merkle_tree_arity, transcript_arity, merkle_tree_custom, hash_commits, last_level_verification, pow_bits) = {
+        let family_arity = proofman_common::hash_family::merkle_tree_arity(hash) as usize;
+        let mta = if proofman_common::hash_family::has_forced_tree_geometry(hash) {
+            if let Some(requested) = settings.merkle_tree_arity {
+                if requested != family_arity {
+                    panic!(
+                        "{hash} kernels only support merkle tree arity {family_arity}, settings request {requested}"
+                    );
                 }
-                family_arity
-            } else {
-                settings.merkle_tree_arity.unwrap_or(family_arity)
-            };
-            // Grinding bits are what a family can afford to search for, not a constant: see
-            // hash_family::default_grinding_bits. They come straight off the query count.
-            let pb =
-                settings.grinding_bits.unwrap_or_else(|| proofman_common::hash_family::default_grinding_bits(hash));
-            // Same 16-node bottom level whatever the arity, so switching hash family does not
-            // silently change how deep every Merkle path is walked.
-            let llv = settings
-                .last_level_verification
-                .unwrap_or_else(|| default_last_level_verification(mta, n_bits + initial_blowup_factor));
-            (mta, proofman_common::hash_family::transcript_arity(hash) as usize, true, true, llv, pb)
+            }
+            family_arity
+        } else {
+            settings.merkle_tree_arity.unwrap_or(family_arity)
         };
+        // Grinding bits are what a family can afford to search for, not a constant: see
+        // hash_family::default_grinding_bits. They come straight off the query count.
+        let pb = settings.grinding_bits.unwrap_or_else(|| proofman_common::hash_family::default_grinding_bits(hash));
+        // Same 16-node bottom level whatever the arity, so switching hash family does not
+        // silently change how deep every Merkle path is walked.
+        let llv = settings
+            .last_level_verification
+            .unwrap_or_else(|| default_last_level_verification(mta, n_bits + initial_blowup_factor));
+        (mta, proofman_common::hash_family::transcript_arity(hash) as usize, true, true, llv, pb)
+    };
 
     let n_bits_ext = n_bits + initial_blowup_factor;
 
@@ -808,27 +800,10 @@ mod tests {
     }
 
     #[test]
-    fn test_generate_stark_struct_bn128() {
-        let settings = StarkSettings {
-            verification_hash_type: Some("BN128".to_string()),
-            initial_blowup_factor: Some(2),
-            initial_folding_factor: Some(4),
-            final_degree: Some(3),
-            ..Default::default()
-        };
-        let ss = generate_stark_struct(&settings, 16, "Poseidon1");
-
-        assert_eq!(ss.n_bits, 16);
-        assert_eq!(ss.n_bits_ext, 18);
-        assert_eq!(ss.verification_hash_type, "BN128");
-        assert_eq!(ss.merkle_tree_arity, 16);
-        assert_eq!(ss.transcript_arity, 16);
-        assert!(!ss.merkle_tree_custom);
-        assert!(!ss.hash_commits);
-        // BN128 has no hash_family entry, so it keeps the grinding `resolve` used to fill in.
-        assert_eq!(ss.low_degree_test.expect_fri("test").grinding_bits_queries, BN128_DEFAULT_POW_BITS);
-        assert_eq!(ss.last_level_verification, 0);
-        assert_eq!(ss.low_degree_test.expect_fri("test").log_domain_sizes[0], 18);
+    #[should_panic(expected = "Invalid verificationHashType: BN128")]
+    fn test_generate_stark_struct_refuses_bn128() {
+        let settings = StarkSettings { verification_hash_type: Some("BN128".to_string()), ..Default::default() };
+        generate_stark_struct(&settings, 16, "Poseidon1");
     }
 
     #[test]
@@ -867,7 +842,7 @@ mod tests {
         let ss = generate_stark_struct(&StarkSettings::default(), 20, "blake3");
         assert_eq!(ss.merkle_tree_arity, 2);
         assert_eq!(ss.transcript_arity, 2);
-        assert!(ss.merkle_tree_custom); // GL value; stored by GL trees/transcripts but only consumed on the BN128 path
+        assert!(ss.merkle_tree_custom);
     }
 
     #[test]

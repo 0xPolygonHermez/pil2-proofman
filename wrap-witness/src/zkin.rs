@@ -1,6 +1,6 @@
 //! A zkin, the input of the final circuit, as the `nlohmann::json` its witness calculator takes
 //! (`FinalWitnessLibrary::witness`): made by `src/zkin.cpp`, compiled against the nlohmann/json
-//! final.so is compiled against, as libstarks's recursivef proof is in the PLONK and FFLONK wraps.
+//! final.so is compiled against.
 
 use std::collections::BTreeMap;
 use std::ffi::c_void;
@@ -29,7 +29,7 @@ impl Zkin {
     /// Anything but a JSON object is refused here, where the error can say where: the calculator
     /// takes the object's keys, and would throw on another value. A key that is not an input of the
     /// circuit is not refused: the calculator stops the process on it (an `assert` of circom's
-    /// `getInputSignalHashPosition`), as it does in the PLONK and FFLONK wraps.
+    /// `getInputSignalHashPosition`).
     pub(crate) fn read(path: &Path) -> WrapWitnessResult<Self> {
         let text = fs::read(path).map_err(|source| WrapWitnessError::Io { path: path.to_path_buf(), source })?;
         serde_json::from_slice::<BTreeMap<String, IgnoredAny>>(&text)

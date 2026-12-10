@@ -15,7 +15,6 @@ static ubl::In zisk() {
     in.recursiveTotal = 0;             // phase B: halves alias the stream
     in.slots = 2 * 2433 * MiB;         // per-air slot, scratch included
     in.aggConst = 2668 * MiB;
-    in.snarkPad = 0;
     return in;
 }
 
@@ -30,7 +29,7 @@ TEST(UnifiedBufferLayout, regions_are_ordered_and_contiguous) {
     EXPECT_EQ(L.mopsBase, L.auxBase + in.slots);
     EXPECT_EQ(L.recursiveBase, L.auxBase + in.auxTotal);
     EXPECT_EQ(L.aggBase, L.recursiveBase + in.recursiveTotal);
-    EXPECT_EQ(L.end, L.aggBase + in.aggConst + in.snarkPad);
+    EXPECT_EQ(L.end, L.aggBase + in.aggConst);
 }
 
 TEST(UnifiedBufferLayout, slot_offsets_stay_inside_the_first_stream) {
@@ -65,11 +64,10 @@ TEST(UnifiedBufferLayout, multi_stream_recursive_layout_is_disjoint) {
     ubl::In in = zisk();
     in.auxTotal = 3 * 6 * GiB;          // three basic streams
     in.recursiveTotal = 2 * 7 * GiB;    // two dedicated recursive streams (no phase B)
-    in.snarkPad = 64 * MiB;
     const ubl::Layout L = ubl::plan(in);
     EXPECT_EQ(L.recursiveBase, L.auxBase + in.auxTotal);
     EXPECT_EQ(L.aggBase, L.recursiveBase + in.recursiveTotal);
-    EXPECT_EQ(L.end, L.aggBase + in.aggConst + in.snarkPad);
+    EXPECT_EQ(L.end, L.aggBase + in.aggConst);
 }
 
 TEST(UnifiedBufferLayout, no_aggregation_layout) {

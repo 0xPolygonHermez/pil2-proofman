@@ -232,7 +232,7 @@ void dumpRustFixture(const std::string &path, const StirParams &params, const st
     {
         uint64_t k = uint64_t(1) << params.logFoldingFactors[i];
         uint64_t logLeaves = params.logDomainSizes[i] - params.logFoldingFactors[i];
-        uint64_t nSiblings = merkleProofLevels(logLeaves, params.merkleTreeArity, params.lastLevelVerification, false);
+        uint64_t nSiblings = merkleProofLevels(logLeaves, params.merkleTreeArity, params.lastLevelVerification);
         uint64_t nSiblingsPerLevel = (params.merkleTreeArity - 1) * HASH_SIZE;
         for (uint64_t q = 0; q < params.numQueries[i]; q++)
         {

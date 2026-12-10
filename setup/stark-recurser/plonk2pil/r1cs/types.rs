@@ -152,18 +152,14 @@ pub enum GateBandKind {
     Blake3Node = 9,
     Blake3CompressChunk = 10,
     Blake3CompressParent = 11,
-    /// A `Num2Bytes` row of the BN128 wrap: nothing to rebuild, the map gathers it whole, and the
-    /// wrap's witness counts its chunks into the multiplicity column
-    /// ([`RANGE_CHECK_BAND_KIND`](proofman_common::exec_format::RANGE_CHECK_BAND_KIND)).
-    PoseidonBn128WrapRangeCheck = proofman_common::exec_format::RANGE_CHECK_BAND_KIND,
-    /// A range-check row of the blake3 BN128 wrap: three `Num2Bytes` uses of `payload` chunks,
+    /// A range-check row of the blake3 wrap: three `Num2Bytes` uses of `payload` chunks,
     /// which its witness counts into blake3's 16-bit table
     /// ([`BLAKE3_WRAP_RANGE_CHECK_BAND_KIND`](proofman_common::exec_format::BLAKE3_WRAP_RANGE_CHECK_BAND_KIND)).
-    Blake3Bn128WrapRangeCheck = proofman_common::exec_format::BLAKE3_WRAP_RANGE_CHECK_BAND_KIND,
-    /// A block of the blake3 BN128 wrap, of each kind, `payload` its flags.
-    Blake3Bn128WrapNode = proofman_common::exec_format::BLAKE3_WRAP_NODE_BAND_KIND,
-    Blake3Bn128WrapChunk = proofman_common::exec_format::BLAKE3_WRAP_CHUNK_BAND_KIND,
-    Blake3Bn128WrapParent = proofman_common::exec_format::BLAKE3_WRAP_PARENT_BAND_KIND,
+    Blake3WrapRangeCheck = proofman_common::exec_format::BLAKE3_WRAP_RANGE_CHECK_BAND_KIND,
+    /// A block of the blake3 wrap, of each kind, `payload` its flags.
+    Blake3WrapNode = proofman_common::exec_format::BLAKE3_WRAP_NODE_BAND_KIND,
+    Blake3WrapChunk = proofman_common::exec_format::BLAKE3_WRAP_CHUNK_BAND_KIND,
+    Blake3WrapParent = proofman_common::exec_format::BLAKE3_WRAP_PARENT_BAND_KIND,
 }
 
 /// Result returned by every setup function, over the field `F` of the r1cs.

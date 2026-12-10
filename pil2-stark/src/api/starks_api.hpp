@@ -95,7 +95,6 @@ extern "C" {
     // ========================================================================================
     void init_gpu_setup(uint64_t arity);
     void pack_const_pols(void *pStarkinfo, void *pConstPols, char *constFile);
-    void tile_const_pols(void *pStarkInfo, void *pConstPols, char *constFile, void *pConstTree, char *constTreeFile, void *unified_buffer_gpu);
     void prepare_blocks(uint64_t* pol, uint64_t N, uint64_t nCols, void *unified_buffer_gpu);
     bool load_const_tree(void *pStarkInfo, void *pConstTree, char *treeFilename, uint64_t constTreeSize, char *verkeyFilename);
     void load_const_pols(void *pConstPols, char *constFilename, uint64_t constSize);
@@ -103,10 +102,7 @@ extern "C" {
     uint64_t get_const_size(void *pStarkInfo);
     uint64_t calculate_words_per_row(void *pStarkinfo, char *constPolsPath);
     void calculate_const_tree(void *pStarkInfo, void *pConstPolsAddress, void *pConstTree, void *unified_buffer_gpu);
-    void calculate_const_tree_bn128(void *pStarkInfo, void *pConstPolsAddress, void *pConstTree);
     void write_const_tree(void *pStarkInfo, void *pConstTreeAddress, char *treeFilename);
-    void write_const_tree_bn128(void *pStarkInfo, void *pConstTreeAddress, char *treeFilename);
-    bool verify_root_bn128_from_tree(char *treeFilename, char *expectedRoot);
 
     // Expressions Bin
     // ========================================================================================
@@ -168,8 +164,6 @@ extern "C" {
     // Fills the interior cells the witness scatter (getWitnessTrace) leaves unmapped, from the boundary cells it
     // placed. No-op on an exec file written without a band section. Returns bands expanded.
     uint64_t expand_gate_bands(void *witness, uint64_t* execData, uint64_t nCols, uint64_t execWords, uint64_t N);
-    void *gen_recursive_proof_final(void *pSetupCtx, uint64_t airgroupId, uint64_t airId, uint64_t instanceId, void* witness, void* aux_trace, void *pConstPols, void *pConstTree, void* pPublicInputs, char* proof_file, uint64_t proverBufferSize, void* d_buffers);
-    void free_recursivef_proof(void *zkin);
     void get_stream_proofs(void *d_buffers_);
     void get_stream_proofs_non_blocking(void *d_buffers_);
     void get_stream_id_proof(void *d_buffers_, uint64_t streamId);
@@ -186,21 +180,6 @@ extern "C" {
     // Final proof
     // =================================================================================
 
-    uint64_t get_snark_protocol_id(void* snark_prover);
-    void *init_final_snark_prover(char* zkeyFile, void* d_buffers_recursivef);
-    void free_final_snark_prover(void *snark_prover);
-    void gen_final_snark_proof(void *snark_prover, void *circomWitnessFinal, uint8_t* proof, uint8_t* publicsSnark, void* d_buffers_recursivef);
-    void pre_allocate_final_snark_prover(void *snark_prover, void* unified_buffer_gpu, void* d_buffers_recursivef);
-    // The recursivef's device prover buffer (its aux trace) for a final SNARK prover that proves in it
-    // after the recursivef, as pre_allocate_final_snark_prover does PLONK's without a unified buffer:
-    // grown to `bytes` if it holds fewer and is its own. Writes its bytes to *out_bytes and returns it.
-    // NULL if it is not its own (carved from proofman's unified buffer) or there are no device buffers
-    // (*out_bytes 0), and if it cannot grow, with *out_bytes the most it could hold (the device's free
-    // memory and its own).
-    void *reserve_recursivef_aux_trace(void *d_buffers_recursivef, uint64_t bytes, uint64_t *out_bytes);
-    void free_json_string(char* json_str);
-    void snark_proof_bytes_to_json(uint8_t* proof_bytes,uint64_t proof_size,uint8_t* public_bytes,uint64_t public_size,int protocol_id,char** proof_json_out,char** publics_json_out);
-
     // Util calls
     // =================================================================================
     void setLogLevel(uint64_t level);
@@ -208,7 +187,6 @@ extern "C" {
     // Stark Verify
     // =================================================================================
     bool stark_verify(uint64_t *jProof, void *pStarkInfo, void *pExpressionsBin, char *verkey, void *pPublics, void *pProofValues, void *challenges);
-    bool stark_verify_bn128(void *jProof, void *pStarkInfo, void *pExpressionsBin, char *verkey, void *pPublics);
     bool stark_verify_from_file(char *proof, void *pStarkInfo, void *pExpressionsBin, char *verkey, void *pPublics, void *pProofValues, void *challenges);
 
     // Fixed cols
@@ -244,14 +222,12 @@ extern "C" {
     void use_packed_trace(void *d_buffers, bool packed);
     void register_instruction_table(void *d_buffers, uint64_t airgroupId, uint64_t airId, uint64_t *table, uint64_t num_entries, uint64_t words_per_entry);
     void free_device_buffers(void *d_buffers);
-    void *gen_device_buffers_recursivef(void *pSetupCtx_, uint64_t proverBufferSize, void *d_commit_buffers, char* verkey);
-    void free_device_buffers_recursivef(void *d_buffers);
     void upload_custom_commit_packed(uint64_t airgroupId, uint64_t airId, char *proofType, char *customFile, uint64_t wordsPerRow, void *pSetupCtx_, void *d_buffers_, bool onlyFirstGPU);
     void reserve_custom_commit_slot(uint64_t airgroupId, uint64_t airId, char *proofType, uint64_t offset, uint64_t reservedWords, void *d_buffers_, bool onlyFirstGPU);
     void load_device_const_pols(uint64_t airgroupId, uint64_t airId, uint64_t initial_offset, void *d_buffers, char *constFilename, uint64_t constSize, char* proofType, bool onlyFirstGPU, bool alreadyLoaded);
     void load_device_setup(uint64_t airgroupId, uint64_t airId, char *proofType, void *pSetupCtx_, void *d_buffers_, void *verkeyRoot_,  void *packedInfo, uint64_t *execData, uint64_t execWords);
     uint64_t gen_device_streams(void *d_buffers_, uint64_t n_streams, uint64_t n_recursive_streams, const uint64_t *auxTraceSizes, uint64_t maxSizeProverBufferAggregation, uint64_t maxProofSize, uint64_t merkleTreeArity);
-    void alloc_device_large_buffers(void *d_buffers_, uint64_t auxTraceRecursiveArea, uint64_t totalConstPols, uint64_t totalConstPolsAggregation, uint64_t unifiedBufferPadArea, uint64_t prefetchRegionArea, uint64_t phaseAAliasOffset, uint64_t lateRegionBytes, uint64_t nSlots, uint64_t slotBytes, uint64_t headroomBytes);
+    void alloc_device_large_buffers(void *d_buffers_, uint64_t auxTraceRecursiveArea, uint64_t totalConstPols, uint64_t totalConstPolsAggregation, uint64_t prefetchRegionArea, uint64_t phaseAAliasOffset, uint64_t lateRegionBytes, uint64_t nSlots, uint64_t slotBytes, uint64_t headroomBytes);
     void reset_device_streams(void *d_buffers_);
     uint64_t check_device_memory(uint32_t node_rank, uint32_t node_size);
     uint64_t get_num_gpus();
@@ -289,8 +265,6 @@ extern "C" {
     void load_host_const_pols(uint64_t airgroupId, uint64_t airId, char *proofType, int64_t key, char *constFilename, uint64_t constSize, void *d_buffers_);
     int64_t commit_witness_streaming(void *d_buffers_, uint64_t slotIdx, uint64_t instanceId, uint64_t airgroupId, uint64_t airId, void *packed, uint64_t nBits, uint64_t nBitsExt, uint64_t nCols, uint64_t wordsPerRow, void *colWidths, void *root, void *params_);
     void stream_commit_pause();
-    void *get_unified_buffer_gpu_for_recursivef(void *d_buffers_, void *d_buffers_recursivef_);
-    void load_fixed_pols_recursivef(void *pSetupCtx_, void *pConstTree, void *d_buffers_);
     
     typedef void (*ProofDoneCallback)(uint64_t instanceId, const char* proofType);
     
@@ -307,9 +281,6 @@ extern "C" {
 
     // SNARK setup (fflonk / plonk)
     // =================================================================================
-    int fflonk_setup_c(const char *r1cs_file, const char *ptau_file, const char *zkey_file);
-    int plonk_setup_c(const char *r1cs_file, const char *ptau_file, const char *zkey_file);
-    int plonk_circuit_stats_c(const char *r1cs_file, uint64_t *n_constraints, uint64_t *n_additions);
 
     // MPI calls
     // =================================================================================

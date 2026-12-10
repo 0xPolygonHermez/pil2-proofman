@@ -47,9 +47,7 @@
 #include "stir_math.hpp"
 #include "proof_stark.hpp"
 #include "merkleTreeGL.hpp"
-#include "merkleTreeBN128.hpp"
 #include "transcriptGL.hpp"
-#include "transcriptBN128.hpp"
 
 // Parameters of one STIR execution, as recorded in the stark info's `StirStruct` plus the
 // solved security parameters.
@@ -95,8 +93,8 @@ template <typename ElementType>
 class STIR
 {
 public:
-    using MerkleTreeType = std::conditional_t<std::is_same<ElementType, Goldilocks::Element>::value, MerkleTreeGL, MerkleTreeBN128>;
-    using TranscriptType = std::conditional_t<std::is_same<ElementType, Goldilocks::Element>::value, TranscriptGL, TranscriptBN128>;
+    using MerkleTreeType = MerkleTreeGL;
+    using TranscriptType = TranscriptGL;
     using Grinding = std::function<void(uint64_t &nonce, const uint64_t *challenge, uint32_t grindingBits)>;
 
     // Verifier-side hooks, so this file stays independent of the hash family and of the STARK.
@@ -123,7 +121,7 @@ public:
     {
         StirProof<ElementType> proof;
         proof.init(params.numQueries, params.numOodSamples, params.logDegrees[params.M()], params.merkleTreeArity,
-                   params.lastLevelVerification, std::is_same<ElementType, Goldilocks::Element>::value ? HASH_SIZE : 1);
+                   params.lastLevelVerification, HASH_SIZE);
         return proof;
     }
 
@@ -368,7 +366,7 @@ bool STIR<ElementType>::verify(const StirProof<ElementType> &proof, const StirPa
     Parameters math{shift(), params.logFoldingFactors, params.logDegrees, params.logDomainSizes};
     math.validate();
 
-    const uint64_t nFieldElements = std::is_same<ElementType, Goldilocks::Element>::value ? HASH_SIZE : 1;
+    const uint64_t nFieldElements = HASH_SIZE;
     const uint64_t dFinal = uint64_t(1) << params.logDegrees[M];
 
     // ctx[i] is iteration i's (G_i, Ans_i, r_comb^i): what turns an opened value of the committed

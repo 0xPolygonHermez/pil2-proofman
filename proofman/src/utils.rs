@@ -18,12 +18,8 @@ use proofman_starks_lib_c::{
     reserve_custom_commit_slot_c,
 };
 use proofman_starks_lib_c::{get_layout_offset_c, get_unified_buffer_gpu_c, invalidate_stream_contexts_c, LayoutBoundary};
-use proofman_starks_lib_c::verify_root_bn128_from_tree_c;
 use proofman_starks_lib_c::pack_const_pols_c;
-use proofman_starks_lib_c::{
-    calculate_const_tree_c, calculate_const_tree_bn128_c, write_const_tree_c, write_const_tree_bn128_c,
-    prepare_blocks_c, tile_const_pols_c, load_const_pols_c,
-};
+use proofman_starks_lib_c::{calculate_const_tree_c, write_const_tree_c, prepare_blocks_c, load_const_pols_c};
 use proofman_util::create_buffer_fast;
 use proofman_common::{GpuWitnessAirs, PackedInfo, VerboseMode, GlobalInfo};
 
@@ -299,31 +295,16 @@ pub fn needs_const_tree_regeneration<F: PrimeField64>(setup: &Setup<F>) -> Proof
     let mut buffer = [0u8; 32];
     file.read_exact(&mut buffer)?;
 
-    if !setup.is_bn128_recursivef() {
-        let verkey_path = setup.verkey_file.clone();
-        let mut contents = String::new();
-        let mut file = File::open(verkey_path).unwrap();
-        let _ = file.read_to_string(&mut contents).map_err(|err| format!("Failed to read verkey path file: {err}"));
-        let verkey_u64: Vec<u64> = serde_json::from_str(&contents).unwrap();
+    let verkey_path = setup.verkey_file.clone();
+    let mut contents = String::new();
+    let mut file = File::open(verkey_path).unwrap();
+    let _ = file.read_to_string(&mut contents).map_err(|err| format!("Failed to read verkey path file: {err}"));
+    let verkey_u64: Vec<u64> = serde_json::from_str(&contents).unwrap();
 
-        for (i, verkey_val) in verkey_u64.iter().enumerate() {
-            let byte_range = i * 8..(i + 1) * 8;
-            let value = u64::from_le_bytes(buffer[byte_range].try_into()?);
-            if value != *verkey_val {
-                return Ok(true);
-            }
-        }
-    } else {
-        let verkey_path = setup.verkey_file.clone();
-        let mut contents = String::new();
-        let mut file = File::open(verkey_path).unwrap();
-        let _ = file.read_to_string(&mut contents).map_err(|err| format!("Failed to read verkey path file: {err}"));
-
-        let verkey_str: String = serde_json::from_str(&contents)
-            .map_err(|err| ProofmanError::InvalidSetup(format!("Failed to parse verkey as string: {}", err)))?;
-
-        let is_valid = verify_root_bn128_from_tree_c(const_pols_tree_path, &verkey_str);
-        if !is_valid {
+    for (i, verkey_val) in verkey_u64.iter().enumerate() {
+        let byte_range = i * 8..(i + 1) * 8;
+        let value = u64::from_le_bytes(buffer[byte_range].try_into()?);
+        if value != *verkey_val {
             return Ok(true);
         }
     }
@@ -394,38 +375,20 @@ pub fn check_const_tree<F: PrimeField64>(setup: &Setup<F>, d_buffers: &Option<*m
                     let mut buffer = [0u8; 32];
                     file.read_exact(&mut buffer)?;
 
-                    if !setup.is_bn128_recursivef() {
-                        let verkey_path = setup.verkey_file.clone();
-                        let mut contents = String::new();
-                        let mut file = File::open(verkey_path).unwrap();
-                        let _ = file
-                            .read_to_string(&mut contents)
-                            .map_err(|err| format!("Failed to read verkey path file: {err}"));
-                        let verkey_u64: Vec<u64> = serde_json::from_str(&contents).unwrap();
+                    let verkey_path = setup.verkey_file.clone();
+                    let mut contents = String::new();
+                    let mut file = File::open(verkey_path).unwrap();
+                    let _ = file
+                        .read_to_string(&mut contents)
+                        .map_err(|err| format!("Failed to read verkey path file: {err}"));
+                    let verkey_u64: Vec<u64> = serde_json::from_str(&contents).unwrap();
 
-                        for (i, verkey_val) in verkey_u64.iter().enumerate() {
-                            let byte_range = i * 8..(i + 1) * 8;
-                            let value = u64::from_le_bytes(buffer[byte_range].try_into()?);
-                            if value != *verkey_val {
-                                validation_failed = true;
-                                break;
-                            }
-                        }
-                    } else {
-                        let verkey_path = setup.verkey_file.clone();
-                        let mut contents = String::new();
-                        let mut file = File::open(verkey_path).unwrap();
-                        let _ = file
-                            .read_to_string(&mut contents)
-                            .map_err(|err| format!("Failed to read verkey path file: {err}"));
-
-                        let verkey_str: String = serde_json::from_str(&contents).map_err(|err| {
-                            ProofmanError::InvalidSetup(format!("Failed to parse verkey as string: {}", err))
-                        })?;
-
-                        let is_valid = verify_root_bn128_from_tree_c(const_pols_tree_path, &verkey_str);
-                        if !is_valid {
+                    for (i, verkey_val) in verkey_u64.iter().enumerate() {
+                        let byte_range = i * 8..(i + 1) * 8;
+                        let value = u64::from_le_bytes(buffer[byte_range].try_into()?);
+                        if value != *verkey_val {
                             validation_failed = true;
+                            break;
                         }
                     }
 
@@ -450,17 +413,6 @@ pub fn check_const_tree<F: PrimeField64>(setup: &Setup<F>, d_buffers: &Option<*m
         needs_regeneration = true;
     }
 
-    if setup.gpu && setup.is_bn128_recursivef() && !needs_regeneration {
-        let expected_const_gpu_size = setup.const_pols_size * 8;
-        let const_gpu_valid = PathBuf::from(&setup.const_pols_path).exists()
-            && fs::metadata(&setup.const_pols_path)
-                .map(|m| m.len() as usize == expected_const_gpu_size)
-                .unwrap_or(false);
-        if !const_gpu_valid {
-            needs_regeneration = true;
-        }
-    }
-
     // Regenerate the const tree if needed
     if needs_regeneration {
         let const_pols_size = (setup.stark_info.n_constants * (1 << setup.stark_info.stark_struct.n_bits)) as usize;
@@ -476,49 +428,28 @@ pub fn check_const_tree<F: PrimeField64>(setup: &Setup<F>, d_buffers: &Option<*m
             None => std::ptr::null_mut(),
         };
 
-        if setup.stark_info.stark_struct.verification_hash_type == "GL" {
-            if setup.gpu {
-                prepare_blocks_c(
-                    const_pols.as_mut_ptr() as *mut u64,
-                    1 << setup.stark_info.stark_struct.n_bits,
-                    setup.stark_info.n_constants,
-                    unified_buffer_gpu,
-                );
-                calculate_const_tree_c(
-                    p_stark_info,
-                    const_pols.as_ptr() as *mut u8,
-                    const_tree.as_ptr() as *mut u8,
-                    unified_buffer_gpu,
-                );
-                write_const_tree_c(p_stark_info, const_tree.as_ptr() as *mut u8, const_pols_tree_path.as_str());
-            } else {
-                calculate_const_tree_c(
-                    p_stark_info,
-                    const_pols.as_ptr() as *mut u8,
-                    const_tree.as_ptr() as *mut u8,
-                    unified_buffer_gpu,
-                );
-                write_const_tree_c(p_stark_info, const_tree.as_ptr() as *mut u8, const_pols_tree_path.as_str());
-            }
+        if setup.gpu {
+            prepare_blocks_c(
+                const_pols.as_mut_ptr() as *mut u64,
+                1 << setup.stark_info.stark_struct.n_bits,
+                setup.stark_info.n_constants,
+                unified_buffer_gpu,
+            );
+            calculate_const_tree_c(
+                p_stark_info,
+                const_pols.as_ptr() as *mut u8,
+                const_tree.as_ptr() as *mut u8,
+                unified_buffer_gpu,
+            );
+            write_const_tree_c(p_stark_info, const_tree.as_ptr() as *mut u8, const_pols_tree_path.as_str());
         } else {
-            // BN128 case (RecursiveF)
-            calculate_const_tree_bn128_c(p_stark_info, const_pols.as_ptr() as *mut u8, const_tree.as_ptr() as *mut u8);
-
-            // For RecursiveF, we need to write to CPU path first
-            let const_pols_tree_path_cpu = setup.setup_path.display().to_string() + ".consttree";
-            write_const_tree_bn128_c(p_stark_info, const_tree.as_ptr() as *mut u8, const_pols_tree_path_cpu.as_str());
-
-            // For GPU, use tile_const_pols_c to create both GPU const pols and GPU const tree
-            if setup.gpu {
-                tile_const_pols_c(
-                    p_stark_info,
-                    const_pols.as_ptr() as *mut u8,
-                    setup.const_pols_path.as_str(),
-                    const_tree.as_ptr() as *mut u8,
-                    const_pols_tree_path.as_str(),
-                    unified_buffer_gpu,
-                );
-            }
+            calculate_const_tree_c(
+                p_stark_info,
+                const_pols.as_ptr() as *mut u8,
+                const_tree.as_ptr() as *mut u8,
+                unified_buffer_gpu,
+            );
+            write_const_tree_c(p_stark_info, const_tree.as_ptr() as *mut u8, const_pols_tree_path.as_str());
         }
 
         // The scratch overwrote aux, where streams keep their cached const pols/trees.

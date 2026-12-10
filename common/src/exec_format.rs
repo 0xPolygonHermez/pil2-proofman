@@ -16,9 +16,8 @@
 //! - the gate bands: [`GATE_BAND_FORMAT_VERSION`], the band count, a per-air aux word, then
 //!   `(row, kind, payload)` per band.
 //!
-//! A band of the STARK's kinds is rows whose interior its trace expander rebuilds; the pilfflonk
-//! wrap's kind, [`RANGE_CHECK_BAND_KIND`], is a row the map gathers whole, which the wrap's witness
-//! counts into a column the map does not have.
+//! A band of the STARK's kinds is rows whose interior its trace expander rebuilds; the blake3
+//! wrap's kinds are rebuilt by the wrap's witness.
 //!
 //! The two versions differ in the width of a coefficient, and in what the header records:
 //! - version 2, [`EXEC_FORMAT_VERSION`], is Goldilocks': one word per coefficient, implied. Every
@@ -75,21 +74,7 @@ pub const GATE_BAND_HEADER_WORDS: usize = 3;
 /// Words of one band: `row`, `kind`, `payload`.
 pub const GATE_BAND_WORDS: usize = 3;
 
-/// The band kind of a range-check row of the pilfflonk wrap (plonk2pil's
-/// `GateBandKind::PoseidonBn128WrapRangeCheck`): a use of circom's `Num2Bytes(nBits)`, its `in` at
-/// column 0 and its `⌈nBits/16⌉` chunks from column 1 ([`RANGE_CHECK_CHUNK_COLS`]), the other
-/// chunk cells empty. `payload` is its number of chunks, and the section's aux word the stage-1
-/// column of the multiplicity, `RANGE_MUL`, which no map entry fills.
-///
-/// It has no interior to rebuild: the map gathers the whole row. The band says which rows look
-/// their chunk cells up in the AIR's table, every one of them, so that the wrap's witness can count
-/// how many times each value of the table is looked up.
-///
-/// A new kind and not a new layout, so [`GATE_BAND_FORMAT_VERSION`] stays 2: the section's words
-/// are as they were, and a reader of the section that does not know a kind refuses its band, as
-/// `is_known_kind` does in pil2-stark's gate_bands.hpp, and the wrap's witness does. Only the wrap
-/// writes it, in exec files of version 3, which the C++ readers refuse whole.
-pub const RANGE_CHECK_BAND_KIND: u64 = 12;
+// Kind 12 was the retired Poseidon-BN128 wrap's range-check row: do not reuse it.
 
 /// The chunk cells of a range-check row, `a[1..=5]`: up to 5 chunks, `nBits ≤ 80`.
 pub const RANGE_CHECK_CHUNK_COLS: std::ops::Range<usize> = 1..6;
@@ -97,29 +82,28 @@ pub const RANGE_CHECK_CHUNK_COLS: std::ops::Range<usize> = 1..6;
 /// Bits of a chunk: the range checks' table is `[0, 2^16)`.
 pub const RANGE_CHECK_CHUNK_BITS: u32 = 16;
 
-/// The gate band of a range-check row of the blake3 BN128 wrap's AIR: [`BLAKE3_WRAP_RANGE_CHECK_SLOTS`]
-/// `Num2Bytes` uses of `payload` chunks, use `s` on columns `6s..6s+5` as a range-check row of the
-/// PoseidonBN128 wrap holds one on `0..5`. Its chunk cells are looked up in the 16-bit table of the
+/// The gate band of a range-check row of the blake3 wrap's AIR: [`BLAKE3_WRAP_RANGE_CHECK_SLOTS`]
+/// `Num2Bytes` uses of `payload` chunks, use `s` on columns `6s..6s+5` (`in`, then its chunks). Its chunk cells are looked up in the 16-bit table of the
 /// AIR's blake3 lanes, whose multiplicity the wrap's witness counts them into.
 pub const BLAKE3_WRAP_RANGE_CHECK_BAND_KIND: u64 = 13;
 
-/// The `Num2Bytes` uses of a range-check row of the blake3 BN128 wrap.
+/// The `Num2Bytes` uses of a range-check row of the blake3 wrap.
 pub const BLAKE3_WRAP_RANGE_CHECK_SLOTS: usize = 3;
 
-/// The gate bands of the blake3 BN128 wrap's blocks, of [`BLAKE3_WRAP_BLOCK_ROWS`] rows from the
+/// The gate bands of the blake3 wrap's blocks, of [`BLAKE3_WRAP_BLOCK_ROWS`] rows from the
 /// band's row: a `Blake3Node`, a `Blake3Compress` chunk and parent, `payload` their flags. The
 /// wrap's witness rebuilds every column of the block but the band's from its input cells.
 pub const BLAKE3_WRAP_NODE_BAND_KIND: u64 = 14;
 pub const BLAKE3_WRAP_CHUNK_BAND_KIND: u64 = 15;
 pub const BLAKE3_WRAP_PARENT_BAND_KIND: u64 = 16;
 
-/// Rows of a block of the blake3 BN128 wrap: 56 G steps, then 8 of feedforward.
+/// Rows of a block of the blake3 wrap: 56 G steps, then 8 of feedforward.
 pub const BLAKE3_WRAP_BLOCK_ROWS: usize = 64;
 
-/// Cells of a range-check use of the blake3 BN128 wrap: `in` and its chunks.
+/// Cells of a range-check use of the blake3 wrap: `in` and its chunks.
 pub const BLAKE3_WRAP_RANGE_CHECK_CELLS: usize = 1 + RANGE_CHECK_CHUNK_COLS.end - RANGE_CHECK_CHUNK_COLS.start;
 
-/// BLAKE3's IV and message schedule, as the blake3 BN128 wrap's blocks use them.
+/// BLAKE3's IV and message schedule, as the blake3 wrap's blocks use them.
 pub const BLAKE3_IV: [u32; 8] =
     [0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A, 0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19];
 pub const BLAKE3_SIGMA: [[usize; 16]; 7] = [
@@ -132,7 +116,7 @@ pub const BLAKE3_SIGMA: [[usize; 16]; 7] = [
     [11, 15, 5, 0, 1, 9, 8, 6, 14, 10, 2, 12, 3, 4, 7, 13],
 ];
 
-/// The stage-1 columns of the blake3 BN128 wrap's AIR (plonk2pil's `pil/blake3_bn128/wrap.pil`), in
+/// The stage-1 columns of the blake3 wrap's AIR (plonk2pil's `pil/blake3_wrap/wrap.pil`), in
 /// its order; pil2-stark's `pilfflonk_wrap_exec.cu` has a copy.
 pub mod blake3_wrap_cols {
     pub const A: usize = 0;
@@ -195,28 +179,35 @@ impl ExecField for Goldilocks {
     }
 }
 
-impl ExecField for Bn128 {
-    const NAME: &'static str = "BN128";
-    const EXEC_VERSION: u64 = EXEC_FORMAT_VERSION_WIDE;
-    const COEF_WORDS: usize = 4;
+/// The scalar fields of the pairing curves, four 64-bit words each.
+macro_rules! wide_exec_field {
+    ($field:ty, $name:literal) => {
+        impl ExecField for $field {
+            const NAME: &'static str = $name;
+            const EXEC_VERSION: u64 = EXEC_FORMAT_VERSION_WIDE;
+            const COEF_WORDS: usize = 4;
 
-    fn write_exec_words(&self, out: &mut [u64]) {
-        let mut words = [0u64; 4];
-        for (word, bytes) in words.iter_mut().zip(self.to_le_bytes().as_chunks::<8>().0) {
-            *word = u64::from_le_bytes(*bytes);
-        }
-        out.copy_from_slice(&words);
-    }
+            fn write_exec_words(&self, out: &mut [u64]) {
+                let mut words = [0u64; 4];
+                for (word, bytes) in words.iter_mut().zip(self.to_le_bytes().as_chunks::<8>().0) {
+                    *word = u64::from_le_bytes(*bytes);
+                }
+                out.copy_from_slice(&words);
+            }
 
-    fn read_exec_words(words: &[u64]) -> Option<Self> {
-        let words: &[u64; 4] = words.try_into().ok()?;
-        let mut bytes = [0u8; 32];
-        for (chunk, word) in bytes.as_chunks_mut::<8>().0.iter_mut().zip(words) {
-            *chunk = word.to_le_bytes();
+            fn read_exec_words(words: &[u64]) -> Option<Self> {
+                let words: &[u64; 4] = words.try_into().ok()?;
+                let mut bytes = [0u8; 32];
+                for (chunk, word) in bytes.as_chunks_mut::<8>().0.iter_mut().zip(words) {
+                    *chunk = word.to_le_bytes();
+                }
+                Self::from_le_bytes(bytes)
+            }
         }
-        Self::from_le_bytes(bytes)
-    }
+    };
 }
+
+wide_exec_field!(Bn128, "BN128");
 
 /// What an exec file's header says: its version, the width of a coefficient, in version 3 the
 /// r1cs's wire count, and the extents of what follows, and from them where each part lies.
@@ -391,8 +382,7 @@ pub struct ExecAddition<F> {
 }
 
 /// A gate band, as written: rows whose interior a trace expander rebuilds from the boundary rather
-/// than the map gathering it, or a range-check row of the pilfflonk wrap
-/// ([`RANGE_CHECK_BAND_KIND`]). `kind` is plonk2pil's `GateBandKind` discriminant.
+/// than the map gathering it. `kind` is plonk2pil's `GateBandKind` discriminant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExecGateBand {
     pub row: u64,

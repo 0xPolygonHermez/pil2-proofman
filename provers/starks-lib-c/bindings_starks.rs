@@ -11,24 +11,6 @@ extern "C" {
         out_root: *mut u64,
     ) -> ::std::os::raw::c_int;
 
-    pub fn fflonk_setup_c(
-        r1cs_file: *const ::std::os::raw::c_char,
-        ptau_file: *const ::std::os::raw::c_char,
-        zkey_file: *const ::std::os::raw::c_char,
-    ) -> ::std::os::raw::c_int;
-
-    pub fn plonk_setup_c(
-        r1cs_file: *const ::std::os::raw::c_char,
-        ptau_file: *const ::std::os::raw::c_char,
-        zkey_file: *const ::std::os::raw::c_char,
-    ) -> ::std::os::raw::c_int;
-
-    pub fn plonk_circuit_stats_c(
-        r1cs_file: *const ::std::os::raw::c_char,
-        n_constraints: *mut u64,
-        n_additions: *mut u64,
-    ) -> ::std::os::raw::c_int;
-
     // SetupCtx
     // ========================================================================================
     pub fn n_hints_by_name(
@@ -111,14 +93,7 @@ extern "C" {
         constFile: *mut ::std::os::raw::c_char,
     );
 
-    pub fn tile_const_pols(
-        pStarkInfo: *mut ::std::os::raw::c_void,
-        pConstPols: *mut ::std::os::raw::c_void,
-        constFile: *mut ::std::os::raw::c_char,
-        pConstTree: *mut ::std::os::raw::c_void,
-        constTreeFile: *mut ::std::os::raw::c_char,
-        unified_buffer_gpu: *mut ::std::os::raw::c_void,
-    ); 
+ 
 
     pub fn prepare_blocks(pol: *mut u64, N: u64, nCols: u64, unified_buffer_gpu: *mut ::std::os::raw::c_void);
 
@@ -129,28 +104,12 @@ extern "C" {
         unified_buffer_gpu: *mut ::std::os::raw::c_void,
     );
 
-    pub fn calculate_const_tree_bn128(
-        pStarkInfo: *mut ::std::os::raw::c_void,
-        pConstPolsAddress: *mut ::std::os::raw::c_void,
-        pConstTree: *mut ::std::os::raw::c_void,
-    );
     
     pub fn write_const_tree(
         pStarkInfo: *mut ::std::os::raw::c_void,
         pConstTreeAddress: *mut ::std::os::raw::c_void,
         treeFilename: *mut ::std::os::raw::c_char,
     );
-
-    pub fn write_const_tree_bn128(
-        pStarkInfo: *mut ::std::os::raw::c_void,
-        pConstTreeAddress: *mut ::std::os::raw::c_void,
-        treeFilename: *mut ::std::os::raw::c_char,
-    );
-
-    pub fn verify_root_bn128_from_tree(
-        treeFilename: *mut ::std::os::raw::c_char,
-        expectedRoot: *mut ::std::os::raw::c_char,
-    ) -> bool;
 
     // Expressions Bin
     // ========================================================================================
@@ -485,21 +444,6 @@ extern "C" {
         N: u64,
     ) -> u64;
     
-    pub fn gen_recursive_proof_final(
-        pSetupCtx: *mut ::std::os::raw::c_void,
-        airgroupId: u64,
-        airId: u64,
-        instanceId: u64,
-        witness: *mut ::std::os::raw::c_void,
-        aux_trace: *mut ::std::os::raw::c_void,
-        pConstPols: *mut ::std::os::raw::c_void,
-        pConstTree: *mut ::std::os::raw::c_void,
-        pPublicInputs: *mut ::std::os::raw::c_void,
-        proof_file: *mut ::std::os::raw::c_char,
-        prover_buffer_size: u64,
-        d_buffers: *mut ::std::os::raw::c_void,
-    ) -> *mut ::std::os::raw::c_void;
-
     // Stream Management
     // ========================================================================================
     pub fn get_stream_proofs(d_buffers_: *mut ::std::os::raw::c_void);
@@ -520,42 +464,6 @@ extern "C" {
     // Final proof
     // ========================================================================================
 
-    pub fn init_final_snark_prover(zkeyFile: *mut ::std::os::raw::c_char, d_buffers_recursivef: *mut ::std::os::raw::c_void) -> *mut ::std::os::raw::c_void;
-
-    pub fn get_snark_protocol_id(prover: *mut ::std::os::raw::c_void) -> u64;
-
-    pub fn free_final_snark_prover(prover: *mut ::std::os::raw::c_void);
-
-    pub fn gen_final_snark_proof(
-        proverSnark: *mut ::std::os::raw::c_void,
-        circomWitnessFinal: *mut ::std::os::raw::c_void,
-        proof: *mut u8,
-        publicsSnark: *mut u8,
-        d_buffers_recursivef: *mut ::std::os::raw::c_void,
-    );
-
-    pub fn pre_allocate_final_snark_prover(prover: *mut ::std::os::raw::c_void, unified_buffer_gpu: *mut ::std::os::raw::c_void, d_buffers_recursivef: *mut ::std::os::raw::c_void);
-
-    pub fn reserve_recursivef_aux_trace(
-        d_buffers_recursivef: *mut ::std::os::raw::c_void,
-        bytes: u64,
-        out_bytes: *mut u64,
-    ) -> *mut ::std::os::raw::c_void;
-
-    pub fn free_json_string(json_str: *mut ::std::os::raw::c_char);
-
-    pub fn free_recursivef_proof(zkin: *mut ::std::os::raw::c_void);
-
-    pub fn snark_proof_bytes_to_json(
-        proof_bytes: *const u8,
-        proof_size: u64,
-        public_bytes: *const u8,
-        public_size: u64,
-        protocol_id: ::std::os::raw::c_int,
-        proof_json_out: *mut *mut ::std::os::raw::c_char,
-        publics_json_out: *mut *mut ::std::os::raw::c_char,
-    );
-
     // Utilities
     // ========================================================================================
     pub fn setLogLevel(level: u64);
@@ -572,13 +480,6 @@ extern "C" {
         challenges: *mut ::std::os::raw::c_void,
     ) -> bool;
     
-    pub fn stark_verify_bn128(
-        jProof: *mut ::std::os::raw::c_void,
-        pStarkInfo: *mut ::std::os::raw::c_void,
-        pExpressionsBin: *mut ::std::os::raw::c_void,
-        verkey: *mut ::std::os::raw::c_char,
-        pPublics: *mut ::std::os::raw::c_void,
-    ) -> bool;
     
     pub fn stark_verify_from_file(
         proof: *mut ::std::os::raw::c_char,
@@ -617,13 +518,6 @@ extern "C" {
         max_n_bits_ext: u32,
     ) -> *mut ::std::os::raw::c_void;
 
-    pub fn gen_device_buffers_recursivef(
-        pSetupCtx_: *mut ::std::os::raw::c_void,
-        proverBufferSize: u64,
-        d_commit_buffers: *mut ::std::os::raw::c_void,
-        verkey: *mut ::std::os::raw::c_char,
-    ) -> *mut ::std::os::raw::c_void;
-
     pub fn use_packed_trace(
         d_commit_buffers: *mut ::std::os::raw::c_void,
         packed_trace: bool,
@@ -638,7 +532,6 @@ extern "C" {
         words_per_entry: u64,
     );
 
-    pub fn free_device_buffers_recursivef(d_buffers: *mut ::std::os::raw::c_void);
     
     pub fn free_device_buffers(d_buffers: *mut ::std::os::raw::c_void);
     
@@ -702,7 +595,6 @@ extern "C" {
         auxTraceRecursiveArea: u64,
         totalConstPols: u64,
         totalConstPolsAggregation: u64,
-        unifiedBufferPadArea: u64,
         prefetchRegionArea: u64,
         phaseAAliasOffset: u64,
         lateRegionBytes: u64,
@@ -792,10 +684,6 @@ extern "C" {
         params: *mut ::std::os::raw::c_void,
     ) -> i64;
     pub fn stream_commit_pause();
-    pub fn get_unified_buffer_gpu_for_recursivef(d_buffers: *mut ::std::os::raw::c_void, d_buffers_recursivef: *mut ::std::os::raw::c_void) -> *mut ::std::os::raw::c_void;
-
-    pub fn load_fixed_pols_recursivef(pSetupCtx: *mut ::std::os::raw::c_void, pConstTree: *mut ::std::os::raw::c_void, d_buffers: *mut ::std::os::raw::c_void);
-
     // Callback Management
     // ========================================================================================
     pub fn register_proof_done_callback(cb: ProofDoneCallback);
