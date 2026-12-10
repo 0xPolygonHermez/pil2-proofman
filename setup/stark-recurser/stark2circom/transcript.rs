@@ -200,7 +200,7 @@ impl Blake3 {
 // Engine dispatch
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// One variant per setup hash family (see `proofman_common::hash_family::SETUP_FAMILIES`).
+/// One variant per setup hash family (see `proofman_common::hash_family::SUPPORTED_FAMILIES`).
 enum Engine {
     Blake3(Blake3),
 }

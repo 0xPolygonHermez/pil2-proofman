@@ -45,7 +45,7 @@ pub(crate) fn run_recursive_setup(
 
     // The recursion circuits carry an in-circuit verifier only for the setup families; anything
     // else would fail deep inside circom with an unrelated-looking missing template.
-    if let Some(refusal) = proofman_common::hash_family::setup_family_refusal(&opts.hash) {
+    if let Some(refusal) = proofman_common::hash_family::family_refusal(&opts.hash) {
         anyhow::bail!("Recursive setup: --hash {}: {refusal}", opts.hash);
     }
 

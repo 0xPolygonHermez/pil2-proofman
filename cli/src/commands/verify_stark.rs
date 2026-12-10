@@ -58,6 +58,9 @@ impl VerifyStark {
                 format!("proof declares hash family {:?}; known: {:?}", proof.hash, hash_family::FAMILIES).into()
             );
         }
+        if let Some(refusal) = hash_family::family_refusal(&proof.hash) {
+            return Err(format!("proof: {refusal}").into());
+        }
         proofman_starks_lib_c::set_hash_family_c(&proof.hash);
 
         // The C++ verifier reads the flat proof.

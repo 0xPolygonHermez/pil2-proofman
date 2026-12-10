@@ -91,7 +91,7 @@ fn build_tera_context(
     let pow_bits = ss["grindingBitsQueries"].as_u64().unwrap_or(0);
     let q_deg = si["qDeg"].as_u64().unwrap_or(1) as usize;
     let split_linear_hash = ss["splitLinearHash"].as_bool().unwrap_or(false);
-    if let Some(refusal) = proofman_common::hash_family::setup_family_refusal(&opts.hash) {
+    if let Some(refusal) = proofman_common::hash_family::family_refusal(&opts.hash) {
         bail!("gen_stark_verifier_gl: {refusal}");
     }
     if split_linear_hash && opts.hash == "blake3" {

@@ -36,7 +36,7 @@ pub fn run_setup_compressed_final(opts: &SetupCompressedFinalOptions) -> Result<
         .and_then(|v| v.as_str())
         .with_context(|| format!("'hash' missing from {:?}; re-run `setup --recursive`", global_info_path))?
         .to_string();
-    if let Some(refusal) = proofman_common::hash_family::setup_family_refusal(&hash) {
+    if let Some(refusal) = proofman_common::hash_family::family_refusal(&hash) {
         bail!("the key of {global_info_path:?}: {refusal}");
     }
     // Register the hash family with the linked starks library before any

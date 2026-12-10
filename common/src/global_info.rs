@@ -175,6 +175,9 @@ impl GlobalInfo {
                 hash_family::FAMILIES
             )));
         }
+        if let Some(refusal) = hash_family::family_refusal(&global_info.hash) {
+            return Err(ProofmanError::InvalidConfiguration(format!("proving key {}: {refusal}", file_path.display())));
+        }
 
         // Every proving key loads through here, so this catches an arity this build has no
         // aggregation path for before any consumer chunks proofs or derives MPI tags from it.
@@ -379,11 +382,14 @@ mod aggregation_arity_tests {
         let msg = err.to_string();
         assert!(msg.contains("transcriptArity 4"), "unexpected error: {msg}");
 
-        // The same key, with the hash it was actually built with, loads.
+        // The same key, with the hash it was actually built with, is refused as deprecated.
         let mut json = json;
         json["hash"] = serde_json::json!("Poseidon1");
         std::fs::write(dir.join("pilout.globalInfo.json"), serde_json::to_string(&json).unwrap()).unwrap();
-        assert!(GlobalInfo::from_file(&dir.display().to_string()).is_ok());
+        let Err(err) = GlobalInfo::from_file(&dir.display().to_string()) else {
+            panic!("a Poseidon key must not load")
+        };
+        assert!(err.to_string().contains("deprecated"), "unexpected error: {err}");
 
         std::fs::remove_dir_all(&dir).ok();
     }

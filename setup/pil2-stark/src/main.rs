@@ -501,7 +501,7 @@ fn main() -> anyhow::Result<()> {
                 recursive_jobs
             );
 
-            if let Some(refusal) = proofman_common::hash_family::setup_family_refusal(&args.hash) {
+            if let Some(refusal) = proofman_common::hash_family::family_refusal(&args.hash) {
                 anyhow::bail!("--hash {}: {refusal}", args.hash);
             }
 
@@ -561,7 +561,7 @@ fn main() -> anyhow::Result<()> {
 
         Commands::Stats(args) => {
             tracing::info!("proofman-setup stats: starting");
-            if let Some(refusal) = proofman_common::hash_family::setup_family_refusal(&args.hash) {
+            if let Some(refusal) = proofman_common::hash_family::family_refusal(&args.hash) {
                 anyhow::bail!("--hash {}: {refusal}", args.hash);
             }
             let opts = StatsOptions {
@@ -689,7 +689,7 @@ fn main() -> anyhow::Result<()> {
             tracing::info!("  circom: {}", args.circom_path);
             tracing::info!("  name: {}", args.circom_name);
             tracing::info!("  type: {}", args.r#type);
-            if let Some(refusal) = proofman_common::hash_family::setup_family_refusal(&args.hash) {
+            if let Some(refusal) = proofman_common::hash_family::family_refusal(&args.hash) {
                 anyhow::bail!("--hash {}: {refusal}", args.hash);
             }
             let build_dir = args.build_dir.clone();
