@@ -74,6 +74,7 @@ impl FinalWitnessLibrary {
         // SAFETY: initWitness(datFile) only reads the path.
         if let Ok(init_witness) = unsafe { library.get::<InitWitnessFunc>(b"initWitness\0") } {
             if unsafe { init_witness(dat_c.as_ptr()) } != 0 {
+                // initWitness undid its join, and no Self exists yet: Drop's freeWitness does not run.
                 return Err(ProofmanError::InvalidSetup(format!(
                     "the final witness library cannot load the circuit of {}",
                     dat.display()
