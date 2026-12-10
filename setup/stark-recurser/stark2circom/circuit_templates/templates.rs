@@ -93,7 +93,10 @@ pub fn gen_recursion_final(
     publics: Option<&Value>,
     _opts: &CircomGenOptions,
 ) -> Result<String> {
-    let def_opts = StarkInputOptions { add_publics: true, is_final: true, parallel: false, shared_publics: false };
+    // The verifier runs on a thread of its own while Main goes on to the publics hash, which needs
+    // only the publics: a witness's two longest parts overlap. Only the witness code changes, not
+    // the constraints.
+    let def_opts = StarkInputOptions { add_publics: true, is_final: true, parallel: true, shared_publics: false };
     let stark_signals = define_stark_inputs(stark_info, "", &def_opts);
     let stark_assign = assign_stark_inputs("sV", "", stark_info, &def_opts, &EnableInput::None);
 
