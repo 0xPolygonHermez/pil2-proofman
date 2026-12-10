@@ -43,13 +43,15 @@ pub const MAX_RANGE_CHECK_BITS: usize = (BLAKE3_WRAP_RANGE_CHECK_CELLS - 1) * RA
 /// The rows of a block the band has: those of the G steps after round 0.
 const BAND_IN_BLOCK: std::ops::Range<usize> = 8..56;
 
-/// `set_max_constraint_degree` of the PIL: the adds' checks reach 4, and the std groups its buses'
-/// terms to it.
-pub const MAX_CONSTRAINT_DEGREE: usize = 5;
+/// `set_max_constraint_degree` of the PIL, which the std groups its buses' terms to: 4, below the 5 of
+/// the canonical split under the node selector (`sel * lo * (d * d_inv - 1)`), so that the quotient is
+/// of degree 3 with 2 im pols (at 5: degree 4 and none).
+pub const MAX_CONSTRAINT_DEGREE: usize = 4;
 
-/// The `--extra-muls` its pilfflonk setup takes: the fewest a 2^24 ptau holds (3 needs 2^25 + 31
-/// powers). Measured on a blake3 key: 4 is 272,371 gas, 6 284,979, 8 299,364, at the same proof time.
-pub const EXTRA_MULS: u64 = 4;
+/// The `--extra-muls` its pilfflonk setup takes: the fewest a 2^24 ptau holds at degree 4 (with 4, the
+/// 64 fixed columns group into one commitment of 2^25 + 63 powers, 64 more than the ptau). At degree 5,
+/// 4 was 272,371 gas, 6 284,979, 8 299,364, at the same proof time.
+pub const EXTRA_MULS: u64 = 5;
 
 const AIRGROUP_NAME: &str = "Wrap";
 
