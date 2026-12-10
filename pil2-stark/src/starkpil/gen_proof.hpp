@@ -281,8 +281,11 @@ void genProof(SetupCtx& setupCtx, uint64_t airgroupId, uint64_t airId, uint64_t 
     {
     TimerStart(STARK_FRI_FOLDING);
         uint64_t nBitsExt =  setupCtx.starkInfo.starkStruct.logDomainSizes[0];
+        uint64_t nFinalCoefs = setupCtx.starkInfo.starkStruct.friFinalPolSize();
+        std::vector<Goldilocks::Element> finalPolCoefs(nFinalCoefs * FIELD_EXTENSION);
         // Commit f_0 (the DEEP polynomial), then for step = 1..M draw r^fold_{step-1}, fold f_{step-1}
-        // into f_step and commit it; f_M is sent in clear. A last squeeze seeds the query phase.
+        // into f_step and commit it; f_M is sent in clear, as its coefficients. A last squeeze seeds
+        // the query phase.
         for (uint64_t step = 0; step < setupCtx.starkInfo.starkStruct.logDomainSizes.size(); step++)
         {
             uint64_t currentBits = setupCtx.starkInfo.starkStruct.logDomainSizes[step];
@@ -298,14 +301,14 @@ void genProof(SetupCtx& setupCtx, uint64_t airgroupId, uint64_t airId, uint64_t 
             }
             else
             {
+                FRI<Goldilocks::Element>::finalPolCoefficients(finalPolCoefs.data(), deepPol, currentBits, nFinalCoefs, setupCtx.starkInfo.starkStruct.finalPolCoefs);
                 if(!setupCtx.starkInfo.starkStruct.hashCommits) {
-                    starks.addTranscriptGL(transcript, deepPol, (1 << setupCtx.starkInfo.starkStruct.logDomainSizes[step]) * FIELD_EXTENSION);
+                    starks.addTranscriptGL(transcript, finalPolCoefs.data(), nFinalCoefs * FIELD_EXTENSION);
                 } else {
                     Goldilocks::Element hash[HASH_SIZE];
-                    starks.calculateHash(hash, deepPol, (1 << setupCtx.starkInfo.starkStruct.logDomainSizes[step]) * FIELD_EXTENSION);
+                    starks.calculateHash(hash, finalPolCoefs.data(), nFinalCoefs * FIELD_EXTENSION);
                     starks.addTranscript(transcript, hash, HASH_SIZE);
-                } 
-                
+                }
             }
         }
         starks.getChallenge(transcript, *challenge);
@@ -329,7 +332,7 @@ void genProof(SetupCtx& setupCtx, uint64_t airgroupId, uint64_t airId, uint64_t 
             FRI<Goldilocks::Element>::proveFRIQueries(queriesL0, setupCtx.starkInfo.starkStruct.nQueries, step, setupCtx.starkInfo.starkStruct.logDomainSizes[step], proof, starks.treesFRI[step - 1]);
         }
 
-        FRI<Goldilocks::Element>::setFinalPol(proof, deepPol, setupCtx.starkInfo.starkStruct.logDomainSizes[setupCtx.starkInfo.starkStruct.logDomainSizes.size() - 1]);
+        proof.proof.fri.setPol(finalPolCoefs.data(), nFinalCoefs);
         TimerStopAndLog(STARK_FRI_QUERIES);
     }
 

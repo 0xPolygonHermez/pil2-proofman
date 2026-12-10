@@ -115,16 +115,50 @@ template Transcript() {
 {% endif %}}
 
 /*
-    Verify that FRI polynomials are built properly
+    The final polynomial, by its nCoefs coefficients over the final domain's subgroup, at the
+    query's point w^idx of that 2^nBits domain, idx = sum keys[i] 2^i.
 */
-template VerifyFRI(prevStepBits, currStepBits, nextStepBits, e0, e1) {
+template FinalPolValue(nBits, nCoefs) {
+    signal input {binary} keys[nBits];
+    signal input {maxNum} finalPol[nCoefs][3];
+    signal output {maxNum} out[3];
+
+    if (nCoefs == 1) {
+        out <== finalPol[0];
+    } else {
+        var q = 0xFFFFFFFFFFFFFFFF;
+        signal {maxNum} f[nBits];
+        f.maxNum = q;
+        signal {maxNum} pw[nBits];
+        pw.maxNum = q;
+        for (var i = 0; i < nBits; i++) {
+            f[i] <== keys[i] * (roots(nBits - i) - 1) + 1;
+            if (i == 0) {
+                pw[i] <== f[i];
+            } else {
+                pw[i] <== GLMul()(pw[i - 1], f[i]);
+            }
+        }
+        signal {maxNum} x[3];
+        x.maxNum = q;
+        x <== [pw[nBits - 1], 0, 0];
+        out <== EvalPol(nCoefs)(finalPol, x);
+    }
+}
+
+/*
+    Verify that FRI polynomials are built properly. On the last step (nFinalCoefs > 0) the next
+    values are the final polynomial's coefficients.
+*/
+template VerifyFRI(prevStepBits, currStepBits, nextStepBits, e0, e1, nFinalCoefs) {
     var nextStep = currStepBits - nextStepBits;
     var step = prevStepBits - currStepBits;
+    var nNext = nFinalCoefs > 0 ? nFinalCoefs : 1 << nextStep;
 
     signal input {binary} queriesL0[currStepBits];
     signal input {maxNum} challengeFRIStep[3];
     signal input {maxNum} s_vals_curr[1 << step][3];
-    signal input {maxNum} s_vals_next[1 << nextStep][3];
+    signal input {maxNum} s_vals_next[nNext][3];
     signal input {binary} enable;
 
     var q = 0xFFFFFFFFFFFFFFFF;
@@ -167,9 +201,15 @@ template VerifyFRI(prevStepBits, currStepBits, nextStepBits, e0, e1) {
     signal {maxNum} evalXprime[3] <== GLCMul()(challengeFRIStep, s_X);
     signal {maxNum} evalPol[3] <== EvalPol(1 << step)(coefs, evalXprime);
 
-    signal {binary} s_keys_lowValues[nextStep];
-    for(var i = 0; i < nextStep; i++) { s_keys_lowValues[i] <== queriesL0[i + nextStepBits]; }
-    signal {maxNum} lowValues[3] <== TreeSelector(nextStep, 3)(s_vals_next, s_keys_lowValues);
+    signal {maxNum} lowValues[3];
+    lowValues.maxNum = 0xFFFFFFFFFFFFFFFF;
+    if (nFinalCoefs > 0) {
+        lowValues <== FinalPolValue(currStepBits, nFinalCoefs)(queriesL0, s_vals_next);
+    } else {
+        signal {binary} s_keys_lowValues[nextStep];
+        for(var i = 0; i < nextStep; i++) { s_keys_lowValues[i] <== queriesL0[i + nextStepBits]; }
+        lowValues <== TreeSelector(nextStep, 3)(s_vals_next, s_keys_lowValues);
+    }
 
     signal {maxNum} vals[3] <== GLCSub()(evalPol, lowValues);
     signal {maxNum} normC[3] <== GLCNorm()(vals);
@@ -294,8 +334,9 @@ template CalculateFRIConstants() {
 /* 
     Verify that the DEEP polynomial is built properly
 */
-template parallel VerifyQuery(currStepBits, nextStepBits) {
+template parallel VerifyQuery(currStepBits, nextStepBits, nFinalCoefs) {
     var nextStep = currStepBits - nextStepBits;
+    var nNext = nFinalCoefs > 0 ? nFinalCoefs : 1 << nextStep;
     signal input {binary} queriesL0[{{ step0_bits }}];
     signal input {maxNum} challengeOut[3];
     signal input {maxNum} friConsts[{{ n_fri_consts }}][3];
@@ -304,7 +345,7 @@ template parallel VerifyQuery(currStepBits, nextStepBits) {
 {% endif %}{% endfor %}    signal input {maxNum} cm{{ q_stage }}[{{ q_stage_cm_section_len }}];
     signal input {maxNum} consts[{{ n_constants }}];
 {% for cc in custom_commits %}    signal input custom_{{ cc.name }}_0[{{ cc.section_len_0 }}];
-{% endfor %}    signal input {maxNum} s1_vals[1 << nextStep][3];
+{% endfor %}    signal input {maxNum} s1_vals[nNext][3];
     signal input {binary} enable;
 
     // Map the s0_vals so that they are converted either into single vars or arrays of 3 elements.
@@ -378,12 +419,17 @@ template parallel VerifyQuery(currStepBits, nextStepBits) {
     // Final Normalization
     signal queryVals[3] <== GLCNorm()({{ eval_q_last }});
 
-    signal {binary} s0_keys_lowValues[nextStep];
-    for(var i = 0; i < nextStep; i++) {
-        s0_keys_lowValues[i] <== queriesL0[i + nextStepBits];
+    signal {maxNum} lowValues[3];
+    lowValues.maxNum = 0xFFFFFFFFFFFFFFFF;
+    if (nFinalCoefs > 0) {
+        lowValues <== FinalPolValue(currStepBits, nFinalCoefs)(queriesL0, s1_vals);
+    } else {
+        signal {binary} s0_keys_lowValues[nextStep];
+        for(var i = 0; i < nextStep; i++) {
+            s0_keys_lowValues[i] <== queriesL0[i + nextStepBits];
+        }
+        lowValues <== TreeSelector(nextStep, 3)(s1_vals, s0_keys_lowValues);
     }
-
-    signal {maxNum} lowValues[3] <== TreeSelector(nextStep, 3)(s1_vals, s0_keys_lowValues);
 
     signal {maxNum} valsDiff[3] <== GLCSub()({{ eval_q_last }}, lowValues);
     signal {maxNum} normDiff[3] <== GLCNorm()(valsDiff);
@@ -414,7 +460,7 @@ template MapValues() {
 {% if pol.dim == 1 %}    cm{{ stage_pols.stage }}_{{ pol.stage_id }} <== GLCopy()(vals{{ stage_pols.stage }}[{{ pol.stage_pos }}]);
 {% else %}    cm{{ stage_pols.stage }}_{{ pol.stage_id }} <== [vals{{ stage_pols.stage }}[{{ pol.stage_pos }}],vals{{ stage_pols.stage }}[{{ pol.stage_pos + 1 }}] , vals{{ stage_pols.stage }}[{{ pol.stage_pos + 2 }}]];
 {% endif %}{% endfor %}{% endfor %}}
-
+{% if not final_pol_coefs %}
 template VerifyFinalPol() {
     signal input {maxNum} finalPol[{{ final_pol_size }}][3];
     signal input {binary} enable;
@@ -434,7 +480,7 @@ template VerifyFinalPol() {
         _ <== lastIFFT[k];
     }
 }
-
+{% endif %}
 template parallel VerifySingleQuery() {
     signal input {binary} queriesL0[{{ step0_bits }}];
     signal input {maxNum} challengeOut[3];
@@ -557,12 +603,12 @@ template parallel VerifySingleQuery() {
 {% endif %}{% endif %}{% endif %}{% endfor %}
 
     // Verify the DEEP polynomial query
-    VerifyQuery({{ step0_bits }}, {{ next_step0_bits }})(queriesL0, challengeOut, friConsts, evals, {{ query_vals_gl_joined }}, {{ next_vals_pol_0 }}, enable);
+    VerifyQuery({{ step0_bits }}, {{ next_step0_bits }}, {{ query_final_coefs }})(queriesL0, challengeOut, friConsts, evals, {{ query_vals_gl_joined }}, {{ next_vals_pol_0 }}, enable);
 
     // Verify FRI construction for each folding step
 {% for step in fri_steps_info %}{% if step.s > 0 %}    signal {binary} s{{ step.s }}_queriesL0[{{ step.n_bits }}];
     for(var i = 0; i < {{ step.n_bits }}; i++) { s{{ step.s }}_queriesL0[i] <== queriesL0[i]; }
-    VerifyFRI({{ step.prev_bits }}, {{ step.n_bits }}, {{ step.next_bits }}, {{ step.e0 }}, {{ step.e1 }})(s{{ step.s }}_queriesL0, rFold[{{ step.fold_idx }}], s{{ step.s }}_vals_p, {{ step.next_pol }}, enable);
+    VerifyFRI({{ step.prev_bits }}, {{ step.n_bits }}, {{ step.next_bits }}, {{ step.e0 }}, {{ step.e1 }}, {{ step.final_coefs }})(s{{ step.s }}_queriesL0, rFold[{{ step.fold_idx }}], s{{ step.s }}_vals_p, {{ step.next_pol }}, enable);
 {% endif %}{% endfor %}}
 
 template StarkVerifier() {
@@ -722,8 +768,8 @@ template StarkVerifier() {
 {% for cc in custom_commits %}    VerifyMerkleRoot({{ last_level_verification }}, {{ arity }}, {{ step0_bits_size }})(s0_last_levels_{{ cc.name }}_0, root_{{ cc.name }}_0, enabled);
 {% endfor %}{% for step in fri_steps_info %}{% if step.s > 0 %}    VerifyMerkleRoot({{ last_level_verification }}, {{ arity }}, {{ step.mt_size }})(s{{ step.s }}_{{ ll }}, s{{ step.s }}_root, enabled);
 {% endif %}{% endfor %}
-{% endif %}    VerifyFinalPol()(finalPolGL, enabled);
-}
+{% endif %}{% if not final_pol_coefs %}    VerifyFinalPol()(finalPolGL, enabled);
+{% endif %}}
 
 {% if not skip_main %}
 template Main() {

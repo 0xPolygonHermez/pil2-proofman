@@ -113,7 +113,7 @@ public:
                                  pol() {
         if (starkInfo.starkStruct.lowDegreeTest != LowDegreeTestKind::FRI) return;
 
-        pol.assign(1 << starkInfo.starkStruct.logDomainSizes[starkInfo.starkStruct.logDomainSizes.size() - 1], std::vector<Goldilocks::Element>(FIELD_EXTENSION, Goldilocks::zero()));
+        pol.assign(starkInfo.starkStruct.friFinalPolSize(), std::vector<Goldilocks::Element>(FIELD_EXTENSION, Goldilocks::zero()));
 
         uint64_t nQueries = starkInfo.starkStruct.nQueries;
         uint64_t nFieldElements = (starkInfo.starkStruct.verificationHashType == "GL") ? HASH_SIZE : 1;
@@ -140,8 +140,7 @@ public:
 //              each in k_i-cosets. Its polQueries are the t_i openings made by iteration i+1.
 //   betas[i−1] β_{i,1..s}, the out-of-domain answers of iteration i = 1..M−1.
 //   nonces[i−1] grinding nonce of iteration i's query message, i = 1..M.
-//   finalPol   p, the final polynomial in the clear, as its d_M coefficients (FRI sends its final
-//              polynomial as evaluations instead, so this is a shorter and degree-bounded form).
+//   finalPol   p, the final polynomial in the clear, as its d_M coefficients (as FRI's).
 template <typename ElementType>
 class StirProof
 {
@@ -500,7 +499,7 @@ public:
             }
         }
 
-        for (uint64_t i = 0; i < uint64_t (1 << (starkInfo.starkStruct.logDomainSizes[starkInfo.starkStruct.logDomainSizes.size() - 1])); i++)
+        for (uint64_t i = 0; i < starkInfo.starkStruct.friFinalPolSize(); i++)
         {
             for(uint64_t l = 0; l < FIELD_EXTENSION; l++) {
                 pointer[p++] = Goldilocks::toU64(fri.pol[i][l]);
@@ -769,7 +768,7 @@ public:
         
 
         j["finalPol"] = json::array();
-        for (uint64_t i = 0; i < uint64_t (1 << (starkInfo.starkStruct.logDomainSizes[starkInfo.starkStruct.logDomainSizes.size() - 1])); i++)
+        for (uint64_t i = 0; i < starkInfo.starkStruct.friFinalPolSize(); i++)
         {
             j["finalPol"][i] = json::array();
             for(uint64_t l = 0; l < FIELD_EXTENSION; l++) {

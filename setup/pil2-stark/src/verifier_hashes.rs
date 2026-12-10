@@ -256,7 +256,7 @@ pub fn geometry_for_family(
                 sec.grinding_bits_query as u64,
                 fri_struct.log_domain_sizes.iter().map(|&b| b as u64).collect::<Vec<_>>(),
                 vec![],
-                1u64 << fri_struct.log_domain_sizes.last().copied().unwrap_or(0),
+                1u64 << fri_struct.final_pol_bits(),
             )
         }
         LowDegreeTest::Stir(stir_struct) => {
@@ -338,7 +338,7 @@ pub fn geometry_from_stark_info(si: &proofman_common::StarkInfo) -> VerifierGeom
             fri.grinding_bits_queries,
             fri.log_domain_sizes.clone(),
             vec![],
-            1u64 << fri.log_domain_sizes.last().copied().unwrap_or(0).min(63),
+            1u64 << fri.final_pol_bits().min(63),
         ),
         Ldt::Stir(stir) => {
             let rounds: Vec<StirRoundGeometry> = (0..stir.num_iterations())
@@ -413,7 +413,7 @@ pub fn geometry_from_starkinfo(si: &serde_json::Value) -> anyhow::Result<Verifie
                 fri.grinding_bits_queries as u64,
                 fri.log_domain_sizes.iter().map(|&b| b as u64).collect::<Vec<_>>(),
                 vec![],
-                1u64 << fri.log_domain_sizes.last().copied().unwrap_or(0),
+                1u64 << fri.final_pol_bits(),
             )
         }
         LowDegreeTest::Stir(stir) => (

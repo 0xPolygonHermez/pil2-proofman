@@ -105,6 +105,10 @@ fn build_tera_context(
     }
     let hash_commits = ss["hashCommits"].as_bool().unwrap_or(false);
     let last_level_verification = ss["lastLevelVerification"].as_u64().unwrap_or(0);
+    // Only the recursivef sends FRI's final polynomial as coefficients, and the BN128 verifier verifies it.
+    if ss["finalPolCoefs"].as_bool().unwrap_or(false) {
+        bail!("gen_stark_verifier_gl: finalPolCoefs is the BN128 verifier's (the recursivef's), not the GL one's");
+    }
 
     // ── Low-degree test selection ─────────────────────────────────────────────
     // A STIR stark info is recognised by its marker; everything below that reads a

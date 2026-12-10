@@ -121,6 +121,18 @@ pub struct FriStruct {
     /// Grinding (proof-of-work) budget in bits on the query-phase challenge.
     #[serde(default, rename = "grindingBitsQueries")]
     pub grinding_bits_queries: u64,
+    /// The proof carries `f_M` as its `2^logDegrees.last()` coefficients (the recursivef's), not
+    /// its `2^logDomainSizes.last()` values.
+    #[serde(default, rename = "finalPolCoefs")]
+    pub final_pol_coefs: bool,
+}
+
+impl FriStruct {
+    /// log₂ of what the proof carries of `f_M`: its coefficients or its values.
+    pub fn final_pol_bits(&self) -> u64 {
+        let bits = if self.final_pol_coefs { &self.log_degrees } else { &self.log_domain_sizes };
+        bits.last().copied().unwrap_or(0)
+    }
 }
 
 /// Marker that identifies a STIR stark struct (`"lowDegreeTest": "STIR"`).
@@ -355,9 +367,11 @@ impl StarkInfo {
                 last_level_verification: ss.last_level_verification,
                 hash_commits: ss.hash_commits,
             }),
-            LowDegreeTest::Fri(fri) => {
-                LowDegreeLayout::Fri { steps: fri.log_domain_sizes.clone(), n_queries: fri.num_queries }
-            }
+            LowDegreeTest::Fri(fri) => LowDegreeLayout::Fri {
+                steps: fri.log_domain_sizes.clone(),
+                n_queries: fri.num_queries,
+                final_pol_bits: fri.final_pol_bits(),
+            },
         };
         ProofLayout {
             n_stages: self.n_stages,
