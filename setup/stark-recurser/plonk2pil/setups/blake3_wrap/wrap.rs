@@ -49,10 +49,26 @@ const BAND_IN_BLOCK: std::ops::Range<usize> = 8..56;
 /// of degree 3 with 2 im pols (at 5: degree 4 and none).
 pub const MAX_CONSTRAINT_DEGREE: usize = 4;
 
-/// The `--extra-muls` its pilfflonk setup takes: the fewest a 2^24 ptau holds at degree 4 (with 4, the
-/// 64 fixed columns group into one commitment of 2^25 + 63 powers, 64 more than the ptau). At degree 5,
-/// 4 was 272,371 gas, 6 284,979, 8 299,364, at the same proof time.
-pub const EXTRA_MULS: u64 = 5;
+/// The `--extra-muls` its pilfflonk setup takes: the fewest with the proof time of more (fflonk's
+/// grouping follows r − 1's factors, so it is per curve). BLS12-381, fibonacci wrap, 2^24 ptau:
+/// 5 → 298,840 gas, 4 → 291,369 (same 782 ms, same SRS), 3 → 282,541 (+15% time, +78% SRS).
+/// BN254 takes 5: at 4 its fixed columns make one commitment 64 powers past the official 2^24 ptau.
+pub const EXTRA_MULS: u64 = if str_eq(proofman_pilfflonk::curve::ID, "bn254") { 5 } else { 4 };
+
+const fn str_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
 
 const AIRGROUP_NAME: &str = "Wrap";
 
