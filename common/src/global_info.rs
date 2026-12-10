@@ -155,10 +155,8 @@ impl GlobalInfo {
         // Deserialize into GlobalInfo
         let global_info: GlobalInfo = serde_json::from_str(&updated_global_info_json)?;
         // Both fields postdate keys of hashes no longer supported; such a key has to be rebuilt.
-        for (field, absent) in
-            [("hash", global_info.hash.is_empty()), ("aggregationArity", global_info.aggregation_arity == 0)]
-        {
-            if absent {
+        for field in ["hash", "aggregationArity"] {
+            if global_info_value.get(field).is_none() {
                 return Err(ProofmanError::InvalidConfiguration(format!(
                     "proving key {} has no `{field}`: rebuild it with --hash {}",
                     file_path.display(),
@@ -362,6 +360,9 @@ mod aggregation_arity_tests {
             let err = load(&deprecated).unwrap_err().to_string();
             assert!(err.contains("deprecated"), "{err}");
         }
+        let mut zero = key.clone();
+        zero["aggregationArity"] = serde_json::json!(0);
+        assert!(load(&zero).unwrap_err().to_string().contains("aggregationArity 0"));
         let mut wrong_arity = key.clone();
         wrong_arity["transcriptArity"] = serde_json::json!(4);
         assert!(load(&wrong_arity).unwrap_err().to_string().contains("transcriptArity 4"));

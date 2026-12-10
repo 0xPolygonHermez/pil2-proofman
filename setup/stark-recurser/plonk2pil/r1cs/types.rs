@@ -136,7 +136,7 @@ pub struct GateBand {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u64)]
 pub enum GateBandKind {
-    // 1..=8 were the retired Poseidon kinds: never reuse them.
+    // 1..=8 and 12 (exec_format) were the retired Poseidon kinds: never reuse them.
     /// 56-row block hosting LANES permutations; the 65 columns per lane are the expander's.
     Blake3Node = 9,
     Blake3CompressChunk = 10,

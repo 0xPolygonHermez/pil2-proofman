@@ -273,10 +273,9 @@ proofman-cli prove-snark -p <vadcop_final_proof.bin> -k <provingKeySnark> -o <di
 proofman-cli verify-snark -p <dir>/snark_proof.bin -k <provingKeySnark>/final/provingKey/<name>/pilfflonk/pilfflonk.vkey.json
 ```
 
-The wrap of `setup-snark`'s pilfflonk, its default, beside the PLONK and FFLONK ones, which do not
-change. `prove-snark` takes the final SNARK from the files of `provingKeySnark/final/`: `final.zkey`
-is rapidsnark's, which names PLONK or FFLONK, and `provingKey/` a pilfflonk key, whose globalInfo says
-`"backend": "pilfflonk"`; with both or neither it stops, saying so. With pilfflonk it proves the
+The wrap of `setup-snark`'s pilfflonk. `prove-snark` takes the final SNARK from
+`provingKeySnark/final/provingKey/`, a pilfflonk key, whose globalInfo says `"backend": "pilfflonk"`;
+the `final.zkey` of an earlier PLONK or FFLONK setup is refused, saying so. It proves the
 recursivef, computes the wrap's witness from the recursivef proof in the same process
 (`pilfflonk-wrap-witness`, with `final.so`, `final.dat` and `final.exec`), and proves it, on the CPU
 or, with `--gpu`, as `pilfflonk prove --gpu` does. `snark_proof.bin` holds the proof's bytes and its
@@ -286,8 +285,7 @@ proof the verifier rejects, and bytes that are not those of a proof of the vkey 
 value outside its field, another number of publics), are an `InvalidProof`; a vkey that cannot be
 read, and a verifier that cannot run, an `InvalidConfiguration`.
 
-On the GPU, pilfflonk proves in the wrap's own device memory, where the PLONK prover carves its
-buffers (`pre_allocate_final_snark_prover`): a wrapper built on proofman's unified GPU buffer
+On the GPU, pilfflonk proves in the wrap's own device memory: a wrapper built on proofman's unified GPU buffer
 (`new_with_preallocated_buffers` with `d_buffers`) gives it that buffer, which must hold a proof's
 arena or the key is refused; `prove-snark`, which has none, gives it the recursivef's prover buffer,
 grown to the arena if it is smaller. The recursivef is done with either when pilfflonk proves. The

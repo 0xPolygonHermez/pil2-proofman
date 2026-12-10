@@ -1121,6 +1121,10 @@ mod tests {
     fn recursive_transcript_has_no_circuit_type() {
         let out = render(&basic_air_stark_info(), false);
         assert!(!out.contains("37, root2[0]"), "{out}");
+        // Nowhere else either: another circuitType renders the same verifier.
+        let mut other = basic_air_stark_info();
+        other["circuitType"] = json!(38);
+        assert_eq!(out, render(&other, false));
     }
 
     #[test]

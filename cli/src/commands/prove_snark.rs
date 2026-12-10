@@ -62,7 +62,7 @@ impl ProveSnarkCmd {
         options.final_snark(self.proving_key_snark.clone());
         options.verbose_mode(self.verbose.into());
         let proofman = ProofMan::<Goldilocks>::new(proving_key, options)?;
-        let (_, d_buffers, _) = proofman.get_preallocated_buffers();
+        let d_buffers = proofman.get_device_buffers_ptr();
         let wrapper = SnarkWrapper::<Goldilocks>::new_with_preallocated_buffers(
             &self.proving_key_snark,
             self.verbose.into(),

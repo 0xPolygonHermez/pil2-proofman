@@ -1047,10 +1047,6 @@ where
         self.pctx.get_device_buffers_ptr()
     }
 
-    pub fn get_preallocated_buffers(&self) -> (Arc<Vec<F>>, *mut c_void, Arc<AtomicBool>) {
-        (self.aux_trace.clone(), self.pctx.get_device_buffers_ptr(), self.pctx.reload_fixed_pols_gpu.clone())
-    }
-
     pub fn set_barrier(&self) {
         self.mpi_ctx.barrier();
     }

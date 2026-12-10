@@ -308,7 +308,6 @@ fn get_prover_memory(
     let n = 1u64 << stark_struct.n_bits;
     let n_ext = 1u64 << stark_struct.n_bits_ext;
     let arity = stark_struct.merkle_tree_arity as u64;
-    let is_gl = stark_struct.verification_hash_type == "GL";
     let ldt = &stark_struct.low_degree_test;
     // Queries into f0 (STIR's first round is the widest), and the low-degree test's committed oracles.
     let n_queries = match ldt {
@@ -320,7 +319,7 @@ fn get_prover_memory(
 
     // Commit trees drop their leaf level when the last levels and the build's scratch allow it
     let drop_leaf_level =
-        is_gl && n_ext > arity.pow(stark_struct.last_level_verification as u32) && n_ext >= arity * arity * arity;
+        n_ext > arity.pow(stark_struct.last_level_verification as u32) && n_ext >= arity * arity * arity;
     let num_nodes_commit = |height: u64| {
         let full = get_num_nodes_mt(height, stark_struct.merkle_tree_arity);
         if drop_leaf_level {
@@ -407,9 +406,7 @@ fn get_prover_memory(
     for &(log_height, width) in &ldt_trees {
         let height = 1u64 << log_height;
         total += height * width as u64;
-        if is_gl {
-            total += align(get_num_nodes_mt(height, stark_struct.merkle_tree_arity));
-        }
+        total += align(get_num_nodes_mt(height, stark_struct.merkle_tree_arity));
     }
     total = total.max(max_total);
 

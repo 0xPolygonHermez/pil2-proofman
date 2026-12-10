@@ -340,7 +340,7 @@ impl<F: PrimeField64> SnarkWrapper<F> {
         Self::new_with_preallocated_buffers(proving_key_path, verbose_mode, None, preload, gpu)
     }
 
-    /// With proofman's device buffer (`d_buffers`, of `ProofMan::get_preallocated_buffers`), which
+    /// With proofman's device buffer (`d_buffers`, of `ProofMan::get_device_buffers_ptr`), which
     /// must outlive the wrapper, idle while it loads and while each of its proofs runs; and with
     /// `preload`, the final SNARK's prover loaded now.
     pub fn new_with_preallocated_buffers(
@@ -414,6 +414,14 @@ pub fn check_setup_snark<F: PrimeField64>(
     let setup_recursivef_path =
         PathBuf::from(format!("{}/{}/{}", proving_key_snark_path.display(), "recursivef", "recursivef"));
 
+    // Before Setup::new: the C++ starkinfo loader exits the process on a non-GL one.
+    if !SnarkWrapper::<F>::is_blake3_key(proving_key_snark_path) {
+        return Err(ProofmanError::InvalidSetup(format!(
+            "{} is not a blake3 key's recursivef: the final SNARK wraps blake3 keys only",
+            setup_recursivef_path.display()
+        )));
+    }
+
     let setup_recursivef: Setup<F> = Setup::<F>::new(
         &setup_recursivef_path,
         0,
@@ -427,12 +435,6 @@ pub fn check_setup_snark<F: PrimeField64>(
         false,
     )?;
 
-    if setup_recursivef.stark_info.stark_struct.verification_hash_type != "GL" {
-        return Err(ProofmanError::InvalidSetup(format!(
-            "{} is not a blake3 key's recursivef: the final SNARK wraps blake3 keys only",
-            setup_recursivef_path.display()
-        )));
-    }
     calculate_fixed_tree(&setup_recursivef);
 
     Ok(())

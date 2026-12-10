@@ -321,12 +321,8 @@ fn const_tree_scratch<F: PrimeField64>(setup: &Setup<F>, d_buffers: *mut c_void)
     let ss = &setup.stark_info.stark_struct;
     let n_const = setup.stark_info.n_constants;
     let (n, n_ext) = (1u64 << ss.n_bits, 1u64 << ss.n_bits_ext);
-    // GL: prepare_blocks then calculate_const_tree; BN128: tile_const_pols.
-    let need = 8 * if ss.verification_hash_type == "GL" {
-        (2 * n * n_const).max(n_ext * n_const + setup.const_tree_size as u64)
-    } else {
-        2 * n_ext * n_const
-    };
+    // prepare_blocks then calculate_const_tree.
+    let need = 8 * (2 * n * n_const).max(n_ext * n_const + setup.const_tree_size as u64);
     let (aux, agg) = (
         get_layout_offset_c(d_buffers, LayoutBoundary::AuxBase),
         get_layout_offset_c(d_buffers, LayoutBoundary::AggBase),

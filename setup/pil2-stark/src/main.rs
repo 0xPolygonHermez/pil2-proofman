@@ -112,9 +112,8 @@ struct SetupArgs {
     #[arg(long, env = "RECURSIVE_N_BITS")]
     recursive_n_bits: Option<usize>,
 
-    /// Build the `vadcop_final_compressed` stage. Off by default for blake3, where it measured a 2%
-    /// smaller proof for a whole extra recursion layer. A key built without it can gain it later
-    /// with `setup-compressed-final`.
+    /// Build the `vadcop_final_compressed` stage: on by default, `--compressed-final false` skips it.
+    /// A key built without it can gain it later with `setup-compressed-final`.
     #[arg(long)]
     compressed_final: Option<bool>,
 

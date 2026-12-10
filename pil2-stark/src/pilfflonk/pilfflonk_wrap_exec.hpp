@@ -12,7 +12,7 @@
 
 extern "C" {
 
-// A block of the wrap (plonk2pil's setups/blake3_bn128/wrap.rs), at row 64·i for the i-th: its kind
+// A block of the wrap (plonk2pil's setups/blake3_wrap/wrap.rs), at row 64·i for the i-th: its kind
 // (0 Node, 1 chunk, 2 parent), flags, chaining value, sixteen message words, blockLen and counterLo,
 // a Node's `over` bits, and d_inv on its input rows, canonical (the host inverts them).
 struct pilfflonk_wrap_block {

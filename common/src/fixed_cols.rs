@@ -115,31 +115,29 @@ pub fn calculate_fixed_tree<F: PrimeField64>(setup: &Setup<F>) {
 
     if !valid_root {
         timer_start_info!(WRITING_CONST_TREE);
-        if setup.stark_info.stark_struct.verification_hash_type == "GL" {
-            if setup.gpu {
-                let mut const_pols_transposed = const_pols.clone();
-                prepare_blocks_c(
-                    const_pols_transposed.as_mut_ptr() as *mut u64,
-                    1 << setup.stark_info.stark_struct.n_bits,
-                    setup.stark_info.n_constants,
-                    std::ptr::null_mut(),
-                );
-                calculate_const_tree_c(
-                    p_stark_info,
-                    const_pols_transposed.as_ptr() as *mut u8,
-                    const_tree.as_ptr() as *mut u8,
-                    std::ptr::null_mut(),
-                );
-                write_const_tree_c(p_stark_info, const_tree.as_ptr() as *mut u8, const_pols_tree_path.as_str());
-            } else {
-                calculate_const_tree_c(
-                    p_stark_info,
-                    const_pols.as_ptr() as *mut u8,
-                    const_tree.as_ptr() as *mut u8,
-                    std::ptr::null_mut(),
-                );
-                write_const_tree_c(p_stark_info, const_tree.as_ptr() as *mut u8, const_pols_tree_path.as_str());
-            }
+        if setup.gpu {
+            let mut const_pols_transposed = const_pols.clone();
+            prepare_blocks_c(
+                const_pols_transposed.as_mut_ptr() as *mut u64,
+                1 << setup.stark_info.stark_struct.n_bits,
+                setup.stark_info.n_constants,
+                std::ptr::null_mut(),
+            );
+            calculate_const_tree_c(
+                p_stark_info,
+                const_pols_transposed.as_ptr() as *mut u8,
+                const_tree.as_ptr() as *mut u8,
+                std::ptr::null_mut(),
+            );
+            write_const_tree_c(p_stark_info, const_tree.as_ptr() as *mut u8, const_pols_tree_path.as_str());
+        } else {
+            calculate_const_tree_c(
+                p_stark_info,
+                const_pols.as_ptr() as *mut u8,
+                const_tree.as_ptr() as *mut u8,
+                std::ptr::null_mut(),
+            );
+            write_const_tree_c(p_stark_info, const_tree.as_ptr() as *mut u8, const_pols_tree_path.as_str());
         }
         timer_stop_and_log_info!(WRITING_CONST_TREE);
     }

@@ -407,9 +407,6 @@ void calculate_const_tree_cpu(void *pStarkInfo, void *pConstPolsAddress, void *p
     constTree.calculateConstTreeGL(*(StarkInfo *)pStarkInfo, (Goldilocks::Element *)pConstPolsAddress, pConstTreeAddress);
 };
 
-
-;
-
 void write_const_tree(void *pStarkInfo, void *pConstTreeAddress, char *treeFilename) {
     ConstTree constTree;
     constTree.writeConstTreeFileGL(*(StarkInfo *)pStarkInfo, pConstTreeAddress, treeFilename);

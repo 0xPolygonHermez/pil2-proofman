@@ -50,7 +50,7 @@ fn a_proof_after_the_wrap_verifies_and_wraps_again() {
     let proofman = ProofMan::<Goldilocks>::new(proving_key, options).unwrap();
     proofman.register_custom_commits(custom_commits).unwrap();
     // On proofman's buffers and preloaded, as `prove -s` and ZisK make it.
-    let (_, d_buffers, _) = proofman.get_preallocated_buffers();
+    let d_buffers = proofman.get_device_buffers_ptr();
     let wrapper = SnarkWrapper::<Goldilocks>::new_with_preallocated_buffers(
         &proving_key_snark,
         VerboseMode::Info,
