@@ -86,10 +86,10 @@ cargo run --bin proofman-setup -- setup-snark \
 
 By default the final SNARK is pilfflonk, which wraps the blake3 key's recursivef
 (`provingKeySnark/recursivef/`): `setup-snark` sets that up first, as `setup-recursivef` does, if there
-is none. The ptau needs 15,204,438 powers `[τ^i]₁`: the official
-`powersOfTau28_hez_final_23.ptau` or a larger one (`pilfflonk/tests/download-ptau.sh 23` downloads
-it). The wrap's AIR is compiled over BN128 by a pil2-compiler that has `--field`, as
-`setup/pil2-stark`'s does.
+is none. The ptau needs 15,204,438 powers `[τ^i]₁`: a BLS12-381 ptau of power 23 or more (on a
+`bn254` build, the official `powersOfTau28_hez_final_23.ptau`, which `pilfflonk/tests/download-ptau.sh
+23` downloads). The wrap's AIR is compiled over the curve's `Fr` by a pil2-compiler that has
+`--field` (`PIL2C_EXEC`), as `setup/pil2-stark`'s does.
 
 If only wants to generate the recursive final for debugging purposes, run:
 
@@ -191,7 +191,7 @@ In order to generate a proof in the GPU, the following commands need to be execu
 
 Note that `gen-custom-commits-fixed` must be invoked with `--gpu` so the resulting `rom_gpu.bin` is laid out for the GPU Merkle hasher; the file produced without `--gpu` is the CPU layout and is not interchangeable.
 
-STIR works on the GPU too: run the setup with `-s ./examples/fibonacci-square/src/config.stir.json --recursive-n-bits 18` (this example's recursive2 needs 2^18 rows under STIR), then prove with `--gpu` as below. The BN128 final layer (`setup-snark` / `prove-snark`) stays FRI.
+STIR works on the GPU too: run the setup with `-s ./examples/fibonacci-square/src/config.stir.json --recursive-n-bits 18` (this example's recursive2 needs 2^18 rows under STIR), then prove with `--gpu` as below. The final SNARK (`setup-snark` / `prove-snark`) wraps the recursivef, which stays FRI.
 
 ```bash
 cargo build --workspace \

@@ -1,6 +1,6 @@
 //! The witness library of the final SNARK circuit: the `final.so` (`final.dylib` on macOS) that
 //! setup-snark builds from the circuit's circom C++ and `setup/final_snark_circom/`, with its
-//! `final.dat`. Its `getWitness` computes the circuit's witness over BN128's `Fr` from a zkin, a
+//! `final.dat`. Its `getWitness` computes the circuit's witness over the curve's `Fr` from a zkin, a
 //! `nlohmann::json`. The pilfflonk wrap's witness (`pilfflonk-wrap-witness`) hands it the recursivef
 //! proof, or a zkin read from a file.
 

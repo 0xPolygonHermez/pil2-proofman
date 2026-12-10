@@ -1,4 +1,4 @@
-// Witness of the `extern_c` custom gates of the BN128 final circuits, whose circom bodies are dead
+// Witness of the `extern_c` custom gates of the final circuits (over the curve's Fr), whose circom bodies are dead
 // under it: Num2Bytes (circuits.bn128/custom/rangecheck.circom) and, of a blake3 key, the Blake3
 // gates (circuits.gl/hash/blake3/blake3.circom), as setup/circom/blake3_gate.cpp is for the
 // Goldilocks recursion, over circom's FrElement.
