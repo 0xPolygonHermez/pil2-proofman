@@ -693,6 +693,7 @@ private function piop_gprod_air() {
                     // -------------- with degree(expr) <= MAX_CONSTRAINT_DEGREE-3 and degree(expr') <= MAX_CONSTRAINT_DEGREE-1
                     //     expr'  
                     numerator = prev_im;
+                    denominator = 1;  // prev_im carries the whole chain; a stale den-side im would count twice
                 } else {
                     // We define an intermediate im such that
                     //  1        expr1'·...·exprN'  
@@ -771,6 +772,7 @@ private function piop_gprod_air() {
                     // -------------- with degree(expr'),degree(expr) <= MAX_CONSTRAINT_DEGREE-2
                     //  prev_im·expr   
                     denominator = prev_im;
+                    numerator = 1;
                 }
             }
 
