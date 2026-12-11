@@ -39,7 +39,7 @@ fn stir() -> ProofLayout {
 }
 
 fn fri() -> ProofLayout {
-    layout(LowDegreeLayout::Fri { steps: vec![23, 19, 15, 11, 8], n_queries: 41 })
+    layout(LowDegreeLayout::Fri { steps: vec![23, 19, 15, 11, 8], n_queries: 41, final_pol_bits: 8 })
 }
 
 fn wire(name: &str) -> Vec<u64> {

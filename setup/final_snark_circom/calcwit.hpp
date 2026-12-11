@@ -14,6 +14,18 @@
 
 u64 fnv1a(std::string s);
 
+// The memory a witness solves in, which the next witness of the same circuit reuses (main.cpp keeps
+// it between calls). signalValues needs no clearing: which signals a solve writes does not depend on
+// its inputs (circom assigns no signal under a condition or bound it does not know at compile time),
+// so every solve writes all the signals the one before wrote. A solve that completes leaves no
+// component holding memory but main, whose arrays release frees.
+struct Circom_Buffers {
+  FrElement *signalValues = nullptr;
+  Circom_Component *componentMemory = nullptr;
+};
+
+void freeBuffers(Circom_Buffers buffers);
+
 class Circom_CalcWit {
 
   bool *inputSignalAssigned;
@@ -40,8 +52,12 @@ public:
   std::atomic<bool> errorOccurred{false};
 
   // Functions called by the circuit
-  Circom_CalcWit(Circom_Circuit *aCircuit, uint numTh = NMUTEXES);
+  // Solves in `buffers`, or in new ones where they are null.
+  Circom_CalcWit(Circom_Circuit *aCircuit, uint numTh = NMUTEXES, Circom_Buffers buffers = {});
   ~Circom_CalcWit();
+
+  // Hands the buffers back once the solve completed, for another witness: the ctx no longer owns them.
+  Circom_Buffers release();
 
   // Public functions
   void setInputSignal(u64 h, uint i, FrElement &val);

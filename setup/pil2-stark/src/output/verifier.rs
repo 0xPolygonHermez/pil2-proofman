@@ -48,6 +48,14 @@ fn prepare_verifier_rust(
     vadcop_final_proof: bool,
     hash_id: &str,
 ) -> Result<String> {
+    // The Rust verifier checks f_M's values; only the recursivef carries its coefficients.
+    if let LowDegreeTest::Fri(fri) = &stark_info.stark_struct.low_degree_test {
+        if fri.final_pol_coefs {
+            anyhow::bail!(
+                "the Rust verifier reads FRI's final polynomial as values, and this stark info has finalPolCoefs"
+            );
+        }
+    }
     // Leaf + compression hashes follow the Merkle tree arity; the transcript hash
     // follows the (fixed, arity-4) transcript arity; grinding is a fixed-width hash.
     let merkle_arity = stark_info.stark_struct.merkle_tree_arity;
@@ -186,7 +194,7 @@ fn prepare_verifier_rust(
     // verifier_info function
     lines.push("#[rustfmt::skip]".to_string());
     match (&stark_info.stark_struct.low_degree_test, &layout.ldt) {
-        (LowDegreeTest::Fri(fri), LowDegreeLayout::Fri { steps, n_queries }) => {
+        (LowDegreeTest::Fri(fri), LowDegreeLayout::Fri { steps, n_queries, .. }) => {
             lines.push("fn verifier_info() -> VerifierInfo {".to_string());
             lines.push("    VerifierInfo {".to_string());
             lines.push(format!("        n_stages: {},", stark_info.n_stages));

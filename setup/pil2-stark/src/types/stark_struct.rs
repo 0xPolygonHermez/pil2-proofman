@@ -17,6 +17,9 @@ pub struct StarkSettings {
     pub last_level_verification: Option<usize>,
     #[serde(default)]
     pub hash_commits: Option<bool>,
+    /// FRI only: send the final polynomial as its coefficients (see [`FriStruct::final_pol_coefs`]).
+    #[serde(default)]
+    pub final_pol_coefs: Option<bool>,
     #[serde(default)]
     pub low_degree_test: Option<LowDegreeTestKind>,
     #[serde(default)]
@@ -308,6 +311,10 @@ pub struct FriStruct {
     /// Grinding bits on the query message.
     #[serde(default)]
     pub grinding_bits_queries: usize,
+    /// The proof carries `f_M` as its `2^logDegrees.last()` coefficients, not its values: the
+    /// recursivef's (setup-recursivef). Written only when set, so other stark infos are unchanged.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub final_pol_coefs: bool,
 }
 
 /// Marker that makes a STIR stark struct self-describing in JSON
@@ -338,6 +345,14 @@ pub struct StirStruct {
     /// Grinding bits on iteration `i`'s query message (length `M`).
     #[serde(default)]
     pub grinding_bits_queries: Vec<usize>,
+}
+
+impl FriStruct {
+    /// log₂ of what the proof carries of `f_M`: its coefficients or its values.
+    pub fn final_pol_bits(&self) -> usize {
+        let bits = if self.final_pol_coefs { &self.log_degrees } else { &self.log_domain_sizes };
+        bits.last().copied().unwrap_or(0)
+    }
 }
 
 impl StirStruct {
@@ -379,7 +394,14 @@ pub fn generate_fri_schedule(
     }
     let log_domain_sizes = log_degrees.iter().map(|d| d + log_inv_rate).collect();
 
-    FriStruct { folding_factors, log_degrees, log_domain_sizes, num_queries: 0, grinding_bits_queries: grinding_bits }
+    FriStruct {
+        folding_factors,
+        log_degrees,
+        log_domain_sizes,
+        num_queries: 0,
+        grinding_bits_queries: grinding_bits,
+        final_pol_coefs: false,
+    }
 }
 
 /// A FRI schedule given as its committed domain sizes (log2, strictly decreasing, the first one
@@ -397,7 +419,14 @@ pub fn fri_schedule_from_domain_sizes(
     );
     let folding_factors = log_domain_sizes.windows(2).map(|w| w[0] - w[1]).collect();
     let log_degrees = log_domain_sizes.iter().map(|l| l - log_inv_rate).collect();
-    FriStruct { folding_factors, log_degrees, log_domain_sizes, num_queries: 0, grinding_bits_queries: grinding_bits }
+    FriStruct {
+        folding_factors,
+        log_degrees,
+        log_domain_sizes,
+        num_queries: 0,
+        grinding_bits_queries: grinding_bits,
+        final_pol_coefs: false,
+    }
 }
 
 /// The STIR folding schedule for a polynomial of degree bound `2^{log_degree}`
@@ -601,7 +630,7 @@ pub fn generate_stark_struct(settings: &StarkSettings, n_bits: usize, hash: &str
                 "grindingBitsQueries is per-iteration and STIR-only; FRI has a single query phase, use grindingBits"
             );
             let final_degree = final_degree.min(n_bits);
-            if let Some(folds) = &settings.folding_factors {
+            let schedule = if let Some(folds) = &settings.folding_factors {
                 let mut steps = vec![n_bits_ext];
                 for &k in folds {
                     let last = *steps.last().unwrap();
@@ -611,7 +640,7 @@ pub fn generate_stark_struct(settings: &StarkSettings, n_bits: usize, hash: &str
                     );
                     steps.push(last - k);
                 }
-                LowDegreeTest::Fri(fri_schedule_from_domain_sizes(steps, initial_blowup_factor, pow_bits))
+                fri_schedule_from_domain_sizes(steps, initial_blowup_factor, pow_bits)
             } else if proofman_common::hash_family::uses_optimal_fri_schedule(hash) {
                 // The solved schedule walks committed DOMAIN sizes down to a terminal domain; the
                 // final polynomial's degree bound is that terminal minus the (constant) log rate.
@@ -622,16 +651,25 @@ pub fn generate_stark_struct(settings: &StarkSettings, n_bits: usize, hash: &str
                     merkle_tree_arity,
                     hash,
                 );
-                LowDegreeTest::Fri(fri_schedule_from_domain_sizes(steps, initial_blowup_factor, pow_bits))
+                fri_schedule_from_domain_sizes(steps, initial_blowup_factor, pow_bits)
             } else {
-                LowDegreeTest::Fri(generate_fri_schedule(
-                    n_bits,
-                    n_bits_ext,
-                    initial_folding_factor,
-                    final_degree,
-                    pow_bits,
-                ))
+                generate_fri_schedule(n_bits, n_bits_ext, initial_folding_factor, final_degree, pow_bits)
+            };
+            let mut schedule = schedule;
+            schedule.final_pol_coefs = settings.final_pol_coefs.unwrap_or(false);
+            if schedule.final_pol_coefs {
+                // The bounds StarkInfo::load puts on f_M, which the GPU turns into its coefficients in
+                // one block: a final domain of at most 2^16, and at most 2^10 coefficients.
+                let (last_domain, last_degree) = (
+                    schedule.log_domain_sizes[schedule.log_domain_sizes.len() - 1],
+                    schedule.log_degrees[schedule.log_degrees.len() - 1],
+                );
+                assert!(
+                    last_domain <= 16 && last_degree <= 10,
+                    "the FRI schedule ends on a 2^{last_domain} domain with 2^{last_degree} final coefficients: at most 2^16 and 2^10"
+                );
             }
+            LowDegreeTest::Fri(schedule)
         }
         LowDegreeTestKind::Stir => {
             let mut schedule = match &settings.folding_factors {

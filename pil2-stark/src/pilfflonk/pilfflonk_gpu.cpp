@@ -11,6 +11,7 @@
 
 #include "pilfflonk_error.hpp"
 #include "pilfflonk_kernels.hpp"
+#include "../bn128/src/msm/msm_window.hpp"
 
 namespace PilFflonk {
 
@@ -35,7 +36,8 @@ G1Point msmOnDevice(const void *points, const void *scalars, uint64_t n) {
     } jacobian;
     const DeviceScope device;
     gpu_plonk_cuda_device_sync();
-    msm_bn128_gpu_dev_ptr(&jacobian, points, scalars, n, true);
+    // The faster window (msm_window_points), whose temporaries spparkMsmBytes budgets.
+    msm_bn128_gpu_dev_ptr_window(&jacobian, points, scalars, n, true, msm_window_points(n));
     // ffiasm's extended Jacobian point: (x, y, zz, zzz) is (x/zz, y/zzz), zz = Z² and zzz = Z³.
     G1Point result;
     result.x = jacobian.X;

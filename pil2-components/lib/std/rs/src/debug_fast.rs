@@ -1,5 +1,3 @@
-use std::collections::{HashSet, HashMap};
-
 use colored::Colorize;
 use proofman_fields::PrimeField64;
 use proofman_common::{ProofCtx, ProofmanResult};
@@ -49,24 +47,14 @@ impl IntoIterator for DebugDataFast {
     }
 }
 
-pub type DebugDataFastGlobal = HashMap<u64, HashSet<u64>>;
-
-#[allow(clippy::too_many_arguments)]
 #[inline(always)]
 pub fn update_debug_data_fast(
     debug_data_fast: &mut DebugDataFast,
-    debug_data_fast_global: &mut DebugDataFastGlobal,
     opid: u64,
     hash: u64,
     is_proves: bool,
     times: u64,
-    is_global: bool,
 ) -> ProofmanResult<()> {
-    // Skip duplicate global values
-    if is_global && !debug_data_fast_global.entry(opid).or_default().insert(hash) {
-        return Ok(());
-    }
-
     let contribution = (hash as u128).wrapping_mul(times as u128) as i128;
     let bus = debug_data_fast.get_or_insert(opid);
 

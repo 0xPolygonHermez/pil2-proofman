@@ -2,6 +2,8 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 
+use rayon::prelude::*;
+
 use proofman_fields::PrimeField64;
 use proofman_starks_lib_c::{expressions_bin_new_c, expressions_bin_free_c};
 
@@ -540,11 +542,23 @@ impl<F: PrimeField64> SetupRepository<F> {
 
         // Initialize Hashmap for each airgroup_id, air_id
 
-        for (airgroup_id, air_group) in global_info.airs.iter().enumerate() {
-            for (air_id, _) in air_group.iter().enumerate() {
-                let setup_path = global_info.get_air_setup_path(airgroup_id, air_id, setup_type);
-                let setup = Setup::new(
-                    &setup_path,
+        // Recursive2 has one setup per airgroup.
+        let airs: Vec<(usize, usize)> = global_info
+            .airs
+            .iter()
+            .enumerate()
+            .flat_map(|(airgroup_id, air_group)| {
+                let n = if setup_type == &ProofType::Recursive2 { air_group.len().min(1) } else { air_group.len() };
+                (0..n).map(move |air_id| (airgroup_id, air_id))
+            })
+            .collect();
+        // Each air loads its own files (a recursion air: circom library, .dat, .exec), so in parallel.
+        // Collecting into a Result stops scheduling airs at the first error, as the serial loop did.
+        let loaded: Vec<Setup<F>> = airs
+            .par_iter()
+            .map(|&(airgroup_id, air_id)| {
+                Setup::new(
+                    &global_info.get_air_setup_path(airgroup_id, air_id, setup_type),
                     airgroup_id,
                     air_id,
                     &global_info.airs[airgroup_id][air_id],
@@ -554,40 +568,40 @@ impl<F: PrimeField64> SetupRepository<F> {
                     Some(&global_info.get_air_setup_path(airgroup_id, 0, &ProofType::Recursive2)),
                     custom_commits_fixed,
                     self_contained,
-                )?;
-                if setup_type != &ProofType::Compressor || global_info.get_air_has_compressor(airgroup_id, air_id) {
-                    let n = 1 << setup.stark_info.stark_struct.n_bits;
-                    let n_bits_ext = setup.stark_info.stark_struct.n_bits_ext;
-                    if max_const_tree_size < setup.const_tree_size {
-                        max_const_tree_size = setup.const_tree_size;
-                    }
-                    if max_const_size < setup.const_pols_size {
-                        max_const_size = setup.const_pols_size;
-                    }
-                    if max_prover_buffer_size < setup.prover_buffer_size {
-                        max_prover_buffer_size = setup.prover_buffer_size;
-                    }
-                    prover_buffer_sizes.push(((airgroup_id, air_id), setup.prover_buffer_size as usize));
-                    if setup.gpu {
-                        sized_airs.push((airgroup_id, air_id));
-                        if !setup.verkey.is_empty() {
-                            groups.entry(setup.get_vk()).or_insert((airgroup_id, air_id));
-                        }
-                    }
-                    max_pinned_proof_size = max_pinned_proof_size.max(setup.pinned_proof_size);
-                    max_n_bits_ext = max_n_bits_ext.max(n_bits_ext);
-                    // Basic airs never land a compact witness (no exec map; their trace goes straight
-                    // into cm1), so their repository reports 0 rather than a meaningless full width.
-                    if setup_type != &ProofType::Basic {
-                        max_compact_trace_size =
-                            max_compact_trace_size.max((recursion_staging_cols(&setup, gpu) * n) as usize);
+                )
+            })
+            .collect::<ProofmanResult<_>>()?;
+
+        for (&(airgroup_id, air_id), setup) in airs.iter().zip(loaded) {
+            if setup_type != &ProofType::Compressor || global_info.get_air_has_compressor(airgroup_id, air_id) {
+                let n = 1 << setup.stark_info.stark_struct.n_bits;
+                let n_bits_ext = setup.stark_info.stark_struct.n_bits_ext;
+                if max_const_tree_size < setup.const_tree_size {
+                    max_const_tree_size = setup.const_tree_size;
+                }
+                if max_const_size < setup.const_pols_size {
+                    max_const_size = setup.const_pols_size;
+                }
+                if max_prover_buffer_size < setup.prover_buffer_size {
+                    max_prover_buffer_size = setup.prover_buffer_size;
+                }
+                prover_buffer_sizes.push(((airgroup_id, air_id), setup.prover_buffer_size as usize));
+                if setup.gpu {
+                    sized_airs.push((airgroup_id, air_id));
+                    if !setup.verkey.is_empty() {
+                        groups.entry(setup.get_vk()).or_insert((airgroup_id, air_id));
                     }
                 }
-                setups.insert((airgroup_id, air_id), setup);
-                if setup_type == &ProofType::Recursive2 {
-                    break;
+                max_pinned_proof_size = max_pinned_proof_size.max(setup.pinned_proof_size);
+                max_n_bits_ext = max_n_bits_ext.max(n_bits_ext);
+                // Basic airs never land a compact witness (no exec map; their trace goes straight
+                // into cm1), so their repository reports 0 rather than a meaningless full width.
+                if setup_type != &ProofType::Basic {
+                    max_compact_trace_size =
+                        max_compact_trace_size.max((recursion_staging_cols(&setup, gpu) * n) as usize);
                 }
             }
+            setups.insert((airgroup_id, air_id), setup);
         }
 
         // Second pass: the group owner is only settled once every member has been seen. Sizes

@@ -63,6 +63,29 @@ __global__ void blindQBoundaries(Element *base, uint64_t slot, uint64_t qStride,
     }
 }
 
+// splitmix64's finalizer: a nonlinear bijection of 64-bit words.
+__device__ __forceinline__ uint64_t mix64(uint64_t x) {
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
+    return x ^ (x >> 31);
+}
+
+// Σ mix64(w_i ^ i·φ) mod 2^64 over the n words: one word's change always changes the sum, and the mix
+// leaves no linear relation for changes of several to cancel in (not against an adversary, who cannot
+// write the device's memory). Every thread of a warp reaches the shuffle.
+__global__ void imageSum(unsigned long long *sum, const uint64_t *words, uint64_t n) {
+    uint64_t acc = 0;
+    for (uint64_t i = uint64_t(blockIdx.x) * blockDim.x + threadIdx.x; i < n; i += uint64_t(gridDim.x) * blockDim.x) {
+        acc += mix64(words[i] ^ (i * 0x9E3779B97F4A7C15ull));
+    }
+    for (int offset = 16; offset > 0; offset /= 2) {
+        acc += __shfl_down_sync(0xffffffffu, acc, offset);
+    }
+    if ((threadIdx.x & 31) == 0) {
+        atomicAdd(sum, static_cast<unsigned long long>(acc));
+    }
+}
+
 // Each row of blocks one polynomial; each thread the highest non-zero index of its coefficients, the
 // largest of a warp's then folded into counts with atomicMax. Every thread of a warp reaches the
 // shuffle.
@@ -145,6 +168,18 @@ extern "C" void pilfflonk_gpu_count_coefficients(uint64_t *counts, const void *b
     const dim3 grid(static_cast<uint32_t>(perRow), static_cast<uint32_t>(rows));
     countCoefficients<<<grid, THREADS>>>(reinterpret_cast<unsigned long long *>(counts),
                                          static_cast<const Element *>(base), offsets, nPolys, length);
+    CHECKCUDAERR(cudaGetLastError());
+}
+
+extern "C" void pilfflonk_gpu_image_sum(uint64_t *sum, const void *words, uint64_t n, void *stream) {
+    const cudaStream_t s = static_cast<cudaStream_t>(stream);
+    CHECKCUDAERR(cudaMemsetAsync(sum, 0, sizeof(uint64_t), s));
+    if (n == 0) {
+        return;
+    }
+    const uint64_t blocks = std::min<uint64_t>(blocksFor(n), 4096);
+    imageSum<<<static_cast<uint32_t>(blocks), THREADS, 0, s>>>(reinterpret_cast<unsigned long long *>(sum),
+                                                               static_cast<const uint64_t *>(words), n);
     CHECKCUDAERR(cudaGetLastError());
 }
 

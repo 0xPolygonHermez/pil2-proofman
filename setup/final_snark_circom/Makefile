@@ -25,7 +25,7 @@ DEPS_WITNESS_LIB := $(OBJS_WITNESS_LIB:.o=.d)
 
 $(WITNESS_DIR)/$(WITNESS_FILE): $(OBJS_WITNESS_LIB)
 	$(MKDIR_P) $(WITNESS_DIR)
-	$(CXX) $(CXXFLAGS_EXT) -shared -o $@ $^ -lgmp -lgmpxx
+	$(CXX) $(CXXFLAGS_EXT) -fopenmp -shared -o $@ $^ -lgmp -lgmpxx
 
 # Assembly compilation rule
 $(BUILD_DIR)/%.asm.o: %.asm

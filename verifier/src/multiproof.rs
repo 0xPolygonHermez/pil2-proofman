@@ -143,9 +143,9 @@ fn tree_indices<T: TranscriptLike<Goldilocks>>(
     let ldt_roots = split.data[3 + n_stage_trees];
     let tail = *split.data.last()?;
     let (round1, ldt_trees, replay): (Vec<u64>, Vec<Vec<u64>>, Replay) = match &layout.ldt {
-        LowDegreeLayout::Fri { steps, n_queries } => {
+        LowDegreeLayout::Fri { steps, n_queries, final_pol_bits } => {
             let n = steps.len();
-            let n_final = 1usize << steps[n - 1];
+            let n_final = 1usize << final_pol_bits;
             let fri = fri_transcript(
                 &mut t,
                 &split.roots(ldt_roots, n - 1),
@@ -598,7 +598,7 @@ mod tests {
             arity: 2,
             last_level_verification: 0,
             hash_commits: true,
-            ldt: LowDegreeLayout::Fri { steps: vec![6, 4, 2], n_queries: 3 },
+            ldt: LowDegreeLayout::Fri { steps: vec![6, 4, 2], n_queries: 3, final_pol_bits: 2 },
         }
     }
 

@@ -264,12 +264,12 @@ static void buildCommitTreeGPU(bool dropLeaves, uint32_t arity, uint64_t *nodes,
     else buildMerkleTreeGPU(arity, nodes, src, nCols, nRows, layout, stream);
 }
 
-void commitStage_inplace(uint64_t step, SetupCtx &setupCtx, MerkleTreeGL **treesGL, gl64_t *d_trace, gl64_t *d_aux_trace, TranscriptGL_GPU *d_transcript, TimerGPU &timer, cudaStream_t stream, uint32_t qStepLg)
+void commitStage_inplace(uint64_t step, SetupCtx &setupCtx, MerkleTreeGL **treesGL, gl64_t *d_trace, gl64_t *d_aux_trace, TranscriptGL_GPU *d_transcript, TimerGPU &timer, cudaStream_t stream, uint32_t qStepLg, bool skipTree)
 {
     if (step <= setupCtx.starkInfo.nStages)
     {
     
-        extendAndMerkelize_inplace(step, setupCtx, treesGL, d_trace, d_aux_trace, d_transcript, timer, stream);
+        extendAndMerkelize_inplace(step, setupCtx, treesGL, d_trace, d_aux_trace, d_transcript, timer, stream, skipTree);
     }
     else
     {
@@ -277,7 +277,7 @@ void commitStage_inplace(uint64_t step, SetupCtx &setupCtx, MerkleTreeGL **trees
     }
 }
 
-void extendAndMerkelize_inplace(uint64_t step, SetupCtx& setupCtx, MerkleTreeGL** treesGL, gl64_t *d_trace, gl64_t *d_aux_trace, TranscriptGL_GPU *d_transcript, TimerGPU &timer, cudaStream_t stream)
+void extendAndMerkelize_inplace(uint64_t step, SetupCtx& setupCtx, MerkleTreeGL** treesGL, gl64_t *d_trace, gl64_t *d_aux_trace, TranscriptGL_GPU *d_transcript, TimerGPU &timer, cudaStream_t stream, bool skipTree)
 {
     uint64_t NExtended = 1 << setupCtx.starkInfo.starkStruct.nBitsExt;
     std::string section = "cm" + to_string(step);
@@ -304,12 +304,14 @@ void extendAndMerkelize_inplace(uint64_t step, SetupCtx& setupCtx, MerkleTreeGL*
         const bool aliased = (src + offset_src) == (dst + offset_dst);
         ntt.LDE(dst, offset_dst, src, offset_src, setupCtx.starkInfo.starkStruct.nBits, setupCtx.starkInfo.starkStruct.nBitsExt, nCols, timer, stream, !aliased, (gl64_t*)pNodes, setupCtx.starkInfo.getNumNodesMTCommit(NExtended));
         PROOFMAN_SUMCHECK("proof_after_lde_cm%u", dst + offset_dst, (uint64_t)NExtended * nCols, stream, (unsigned)step);
-        TimerStartCategoryGPU(timer, MERKLE_TREE);
-        buildCommitTreeGPU(setupCtx.starkInfo.dropLeafLevel, setupCtx.starkInfo.starkStruct.merkleTreeArity, (uint64_t*)pNodes, (uint64_t*)(dst + offset_dst), nCols, NExtended, resolveLayout(setupCtx.starkInfo.starkStruct.nBits, nCols), stream);
-        TimerStopCategoryGPU(timer, MERKLE_TREE);
+        if (!skipTree) {
+            TimerStartCategoryGPU(timer, MERKLE_TREE);
+            buildCommitTreeGPU(setupCtx.starkInfo.dropLeafLevel, setupCtx.starkInfo.starkStruct.merkleTreeArity, (uint64_t*)pNodes, (uint64_t*)(dst + offset_dst), nCols, NExtended, resolveLayout(setupCtx.starkInfo.starkStruct.nBits, nCols), stream);
+            TimerStopCategoryGPU(timer, MERKLE_TREE);
+        }
     }
 
-    if (nCols > 0)
+    if (nCols > 0 && !skipTree)
     {
         uint64_t tree_size = setupCtx.starkInfo.getNumNodesMTCommit(NExtended);
         PROOFMAN_SUMCHECK("proof_root_cm%u", &pNodes[tree_size - HASH_SIZE], HASH_SIZE, stream, (unsigned)step);
@@ -664,62 +666,74 @@ void computeLEv_inplace(Goldilocks::Element *d_xiChallenge, uint64_t nBits, uint
     CHECKCUDAERR(cudaGetLastError());
 }
 
-// p(xi w^o) = SUM_i L_i(y) ext[(i + o*b) mod NExt] (w = g^b): opening 0's weights serve every opening,
-// and a group reads its column once for all its openings.
-// grid (groups, stripes); each eval's stripe partial goes to partials[evalPos][stripe].
-__global__ void computeEvalsShifted(uint64_t N, uint64_t extendBits, const EvalGroup *d_groups,
-                                    const gl64_t *d_cmPols, const gl64_t *d_customCommits,
-                                    const gl64_t *d_fixedPols, const gl64_t *d_LEv, gl64_t *d_partials)
+// p(xi w^o) = SUM_i L_i(y) ext[(i + o*b) mod NExt] (w = g^b): opening 0's weights serve every opening.
+// grid (tiles, stripes); each slot's stripe partial goes to partials[evalPos][stripe].
+__global__ void __launch_bounds__(256) computeEvalsPairs(uint64_t N, uint64_t extendBits, const EvalSlot *d_slots,
+                                  const uint32_t *d_tileStart, const gl64_t *d_cmPols, const gl64_t *d_customCommits,
+                                  const gl64_t *d_fixedPols, const gl64_t *d_LEv, gl64_t *d_partials)
 {
-    extern __shared__ Goldilocks3GPU::Element warpSums[];   // [nWarps][EVALS_GROUP_OPENINGS]
-    const EvalGroup &g = d_groups[blockIdx.x];
-    const uint32_t nOpen = g.nOpen, dim = g.dim;
-    const uint64_t NExt = N << extendBits;
-    const gl64_t *pol = (g.src == 0 ? d_cmPols : g.src == 1 ? d_customCommits : d_fixedPols) + g.col;
-    uint64_t shift[EVALS_GROUP_OPENINGS];
-    Goldilocks3GPU::Element acc[EVALS_GROUP_OPENINGS];
+    extern __shared__ Goldilocks3GPU::Element warpSums[];   // [nWarps][EVALS_TILE_SLOTS]
+    const uint32_t s0 = d_tileStart[blockIdx.x], nS = d_tileStart[blockIdx.x + 1] - s0;
+    const uint64_t NExt = N << extendBits, mask = NExt - 1;
+    const uint32_t dim = d_slots[s0].dim;
+    const gl64_t *base[EVALS_TILE_SLOTS];
+    uint64_t shift[EVALS_TILE_SLOTS];
     #pragma unroll
-    for (uint32_t o = 0; o < EVALS_GROUP_OPENINGS; o++) {
-        shift[o] = o < nOpen ? g.shift[o] : 0;
-        Goldilocks3GPU::zero(acc[o]);
+    for (uint32_t t = 0; t < EVALS_TILE_SLOTS; t++) {
+        const EvalSlot &sl = d_slots[s0 + (t < nS ? t : 0)];
+        base[t] = (sl.src == 0 ? d_cmPols : sl.src == 1 ? d_customCommits : d_fixedPols) + sl.col;
+        shift[t] = (uint64_t)sl.shift << extendBits;
     }
+    Goldilocks3GPU::Element acc[EVALS_TILE_SLOTS];
+    #pragma unroll
+    for (uint32_t t = 0; t < EVALS_TILE_SLOTS; t++) Goldilocks3GPU::zero(acc[t]);
 
-    for (uint64_t i = (uint64_t)blockIdx.y * blockDim.x + threadIdx.x; i < N; i += (uint64_t)blockDim.x * gridDim.y) {
-        Goldilocks3GPU::Element L = {d_LEv[i], d_LEv[N + i], d_LEv[2 * N + i]};
-        #pragma unroll
-        for (uint32_t o = 0; o < EVALS_GROUP_OPENINGS; o++) {
-            if (o >= nOpen) break;
-            const uint64_t row = (i + (shift[o] << extendBits)) & (NExt - 1);
-            Goldilocks3GPU::Element res;
-            if (dim == 1) {
-                gl64_t v = pol[row];
+    const uint64_t i0 = (uint64_t)blockIdx.y * blockDim.x + threadIdx.x, step = (uint64_t)blockDim.x * gridDim.y;
+    if (dim == 1) {
+        for (uint64_t i = i0; i < N; i += step) {
+            Goldilocks3GPU::Element L = {d_LEv[i], d_LEv[N + i], d_LEv[2 * N + i]};
+            #pragma unroll
+            for (uint32_t t = 0; t < EVALS_TILE_SLOTS; t++) {
+                if (t >= nS) break;
+                gl64_t v = base[t][(i + shift[t]) & mask];
+                Goldilocks3GPU::Element res;
                 Goldilocks3GPU::mul(res, L, v);
-            } else {
-                Goldilocks3GPU::Element v = {pol[row], pol[NExt + row], pol[2 * NExt + row]};
-                Goldilocks3GPU::mul(res, L, v);
+                Goldilocks3GPU::add(acc[t], acc[t], res);
             }
-            Goldilocks3GPU::add(acc[o], acc[o], res);
+        }
+    } else {
+        for (uint64_t i = i0; i < N; i += step) {
+            Goldilocks3GPU::Element L = {d_LEv[i], d_LEv[N + i], d_LEv[2 * N + i]};
+            #pragma unroll
+            for (uint32_t t = 0; t < EVALS_TILE_SLOTS; t++) {
+                if (t >= nS) break;
+                const uint64_t row = (i + shift[t]) & mask;
+                Goldilocks3GPU::Element v = {base[t][row], base[t][NExt + row], base[t][2 * NExt + row]};
+                Goldilocks3GPU::Element res;
+                Goldilocks3GPU::mul(res, L, v);
+                Goldilocks3GPU::add(acc[t], acc[t], res);
+            }
         }
     }
 
     const uint32_t lane = threadIdx.x & 31, warp = threadIdx.x >> 5, nWarps = (blockDim.x + 31) >> 5;
     #pragma unroll
-    for (uint32_t o = 0; o < EVALS_GROUP_OPENINGS; o++) {
-        if (o >= nOpen) break;
+    for (uint32_t t = 0; t < EVALS_TILE_SLOTS; t++) {
+        if (t >= nS) break;
         for (uint32_t off = 16; off > 0; off >>= 1)
             for (uint32_t k = 0; k < FIELD_EXTENSION; k++) {
                 gl64_t other;
-                other[0] = (uint64_t)__shfl_down_sync(0xffffffffu, (unsigned long long)acc[o][k][0], off);
-                if (lane < off) acc[o][k] += other;
+                other[0] = (uint64_t)__shfl_down_sync(0xffffffffu, (unsigned long long)acc[t][k][0], off);
+                if (lane < off) acc[t][k] += other;
             }
-        if (lane == 0) Goldilocks3GPU::copy(warpSums[warp * EVALS_GROUP_OPENINGS + o], acc[o]);
+        if (lane == 0) Goldilocks3GPU::copy(warpSums[warp * EVALS_TILE_SLOTS + t], acc[t]);
     }
     __syncthreads();
-    if (threadIdx.x < nOpen * FIELD_EXTENSION) {
-        const uint32_t o = threadIdx.x / FIELD_EXTENSION, k = threadIdx.x % FIELD_EXTENSION;
-        gl64_t s = warpSums[o][k];
-        for (uint32_t w = 1; w < nWarps; w++) s += warpSums[w * EVALS_GROUP_OPENINGS + o][k];
-        d_partials[((uint64_t)g.evalPos[o] * gridDim.y + blockIdx.y) * FIELD_EXTENSION + k] = s;
+    if (threadIdx.x < nS * FIELD_EXTENSION) {
+        const uint32_t t = threadIdx.x / FIELD_EXTENSION, k = threadIdx.x % FIELD_EXTENSION;
+        gl64_t s = warpSums[t][k];
+        for (uint32_t w = 1; w < nWarps; w++) s += warpSums[w * EVALS_TILE_SLOTS + t][k];
+        d_partials[((uint64_t)d_slots[s0 + t].evalPos * gridDim.y + blockIdx.y) * FIELD_EXTENSION + k] = s;
     }
 }
 
@@ -739,13 +753,13 @@ void evmap_inplace(SetupCtx &setupCtx, StepsParams &h_params, AirInstanceInfo *a
 {
     TimerStartCategoryGPU(timer, EVALS);
     const uint64_t nEvals = setupCtx.starkInfo.evMap.size();
-    if (air_instance_info->nEvalGroups != 0) {
+    if (air_instance_info->nEvalTiles != 0) {
         const uint64_t nBits = setupCtx.starkInfo.starkStruct.nBits;
         gl64_t *d_partials = (gl64_t *)h_params.aux_trace + setupCtx.starkInfo.mapOffsets[std::make_pair("evals_partials", false)];
         const dim3 threads(256);
-        const size_t shmem = ((threads.x + 31) / 32) * EVALS_GROUP_OPENINGS * sizeof(Goldilocks3GPU::Element);
-        computeEvalsShifted<<<dim3((unsigned)air_instance_info->nEvalGroups, EVALS_HELPER_CHUNKS), threads, shmem, stream>>>(
-            1ULL << nBits, setupCtx.starkInfo.starkStruct.nBitsExt - nBits, air_instance_info->evalGroups,
+        const size_t shmem = ((threads.x + 31) / 32) * EVALS_TILE_SLOTS * sizeof(Goldilocks3GPU::Element);
+        computeEvalsPairs<<<dim3((unsigned)air_instance_info->nEvalTiles, EVALS_HELPER_CHUNKS), threads, shmem, stream>>>(
+            1ULL << nBits, setupCtx.starkInfo.starkStruct.nBitsExt - nBits, air_instance_info->evalSlots, air_instance_info->evalTileStart,
             (gl64_t *)h_params.aux_trace, (gl64_t *)h_params.pCustomCommitsFixed,
             (gl64_t *)h_params.pConstPolsExtendedTreeAddress, (gl64_t *)d_LEv, d_partials);
         reduceEvalsShifted<<<(unsigned)((nEvals + 255) / 256), 256, 0, stream>>>(nEvals, EVALS_HELPER_CHUNKS, d_partials, (gl64_t *)h_params.evals);
@@ -1281,7 +1295,7 @@ void setProof(SetupCtx &setupCtx, Goldilocks::Element *h_aux_trace, Goldilocks::
         CHECKCUDAERR(cudaMemcpyAsync(&proof_buffer_pinned[initialOffset], h_aux_trace + sl.proof, sl.proofSize * sizeof(Goldilocks::Element), cudaMemcpyDeviceToHost, stream));
         initialOffset += sl.proofSize;
     } else {
-        uint64_t finalPolDegree = 1 << setupCtx.starkInfo.starkStruct.logDomainSizes[setupCtx.starkInfo.starkStruct.logDomainSizes.size() - 1];
+        uint64_t finalPolDegree = setupCtx.starkInfo.starkStruct.friFinalPolSize();
         Goldilocks::Element *d_fri_pol = h_aux_trace + setupCtx.starkInfo.mapOffsets[std::make_pair("f", true)];
         CHECKCUDAERR(cudaMemcpyAsync(&proof_buffer_pinned[initialOffset], d_fri_pol, finalPolDegree * FIELD_EXTENSION * sizeof(Goldilocks::Element), cudaMemcpyDeviceToHost, stream));
         initialOffset += finalPolDegree * FIELD_EXTENSION;
@@ -1334,7 +1348,7 @@ void writeProof(SetupCtx &setupCtx, Goldilocks::Element *proof_buffer_pinned, ui
     Goldilocks::Element *airgroupValues = evals + starkInfo.evMap.size() * FIELD_EXTENSION;
     Goldilocks::Element *airValues = airgroupValues + starkInfo.airgroupValuesSize;
     // FRI only: logDomainSizes is empty under STIR.
-    uint64_t finalPolDegree = stirLdt ? 0 : 1 << starkInfo.starkStruct.logDomainSizes.back();
+    uint64_t finalPolDegree = stirLdt ? 0 : starkInfo.starkStruct.friFinalPolSize();
     Goldilocks::Element *finalPol = airValues + starkInfo.airValuesSize;
     Goldilocks::Element *nonce = finalPol + finalPolDegree * FIELD_EXTENSION;
 
@@ -1450,6 +1464,42 @@ void writeProof(SetupCtx &setupCtx, Goldilocks::Element *proof_buffer_pinned, ui
     }
 }
 
+// FRI's final polynomial, from its 2^nBits values over the final domain to its first nCoefs
+// coefficients over that domain's subgroup (the INTT, as FRI::finalPolCoefficients), in place at
+// the start of `pol`. One block: each thread computes coefficients into shared memory, then they
+// overwrite the values.
+__global__ void friFinalPolCoefsKernel(gl64_t *pol, uint64_t n, uint64_t nCoefs, Goldilocks::Element wInv, Goldilocks::Element nInv) {
+    extern __shared__ gl64_t coefs_shared[];
+    for (uint64_t k = threadIdx.x; k < nCoefs; k += blockDim.x) {
+        gl64_t step = gl64_t(wInv.fe) ^ (uint32_t)k;
+        gl64_t x(uint64_t(1));
+        gl64_t acc[FIELD_EXTENSION] = {gl64_t(uint64_t(0)), gl64_t(uint64_t(0)), gl64_t(uint64_t(0))};
+        for (uint64_t j = 0; j < n; j++) {
+            for (uint64_t e = 0; e < FIELD_EXTENSION; e++) {
+                acc[e] = acc[e] + pol[j * FIELD_EXTENSION + e] * x;
+            }
+            x = x * step;
+        }
+        for (uint64_t e = 0; e < FIELD_EXTENSION; e++) {
+            coefs_shared[k * FIELD_EXTENSION + e] = acc[e] * gl64_t(nInv.fe);
+        }
+    }
+    __syncthreads();
+    for (uint64_t i = threadIdx.x; i < nCoefs * FIELD_EXTENSION; i += blockDim.x) {
+        pol[i] = coefs_shared[i];
+    }
+}
+
+void friFinalPolCoefficientsGPU(gl64_t *pol, uint64_t nBits, uint64_t nCoefs, cudaStream_t stream) {
+    uint64_t n = uint64_t(1) << nBits;
+    // A naive INTT of nCoefs rows in one block's shared memory: StarkInfo::load bounds both.
+    assert(nCoefs <= n && nCoefs <= 1024 && n <= (uint64_t(1) << 16));
+    Goldilocks::Element wInv = Goldilocks::inv(Goldilocks::w(nBits));
+    Goldilocks::Element nInv = Goldilocks::inv(Goldilocks::fromU64(n));
+    friFinalPolCoefsKernel<<<1, 256, nCoefs * FIELD_EXTENSION * sizeof(gl64_t), stream>>>(pol, n, nCoefs, wInv, nInv);
+    CHECKCUDAERR(cudaGetLastError());
+}
+
 void calculateHash(TranscriptGL_GPU *d_transcript, Goldilocks::Element* hash, SetupCtx &setupCtx, Goldilocks::Element* buffer, uint64_t nElements, cudaStream_t stream) {
     d_transcript->reset(stream);
     d_transcript->put(buffer, nElements, stream);
@@ -1478,7 +1528,8 @@ void calculateFRIExpression(SetupCtx& setupCtx, StepsParams &h_params, AirInstan
         domainSize, Goldilocks::shift().fe, wExt.fe, wDen.fe, Goldilocks::inv(wDen).fe, (gl64_t*)d_xiChallenge, d_den);
     CHECKCUDAERR(cudaGetLastError());
     const uint32_t nThreads = 256;
-    computeFRIExpression<<<domainSize / nThreads, nThreads, 0, stream>>>(
+    // ceil: an extended domain under 256 rows would otherwise launch 0 blocks
+    computeFRIExpression<<<(domainSize + nThreads - 1) / nThreads, nThreads, 0, stream>>>(
         domainSize, nOpenings, si.starkStruct.nBitsExt - si.starkStruct.nBits, air_instance_info->opening_points, d_den,
         air_instance_info->nFriGroups, air_instance_info->friColStart, air_instance_info->friCols,
         air_instance_info->friOpStart, air_instance_info->friOpGroups, d_b, d_a, d_k, (gl64_t*)h_params.aux_trace,
