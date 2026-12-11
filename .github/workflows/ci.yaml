@@ -146,7 +146,8 @@ jobs:
         run: cargo audit
   test-fibo:
     name: Test Fibonacci Square (with aggregation)
-    runs-on: ubuntu-latest
+    # Its blake3 aggregation peaks at ~23 GB RSS: past ubuntu-latest's RAM.
+    runs-on: rocket
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
