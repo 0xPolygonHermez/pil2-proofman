@@ -127,11 +127,12 @@ then
 bus (LogUp-GKR, if the AIR has one):
     absorb p_out, q_out
     per layer j = 0..K−1:  squeeze λ; j rounds {absorb [h(1),h(2)]; squeeze}; absorb 4 split values; squeeze μ
-    squeeze μ (p/q batching)                       → input point (u_term ‖ u_row)
+    squeeze μ (p/q batching)                       → input point (u_row ‖ u_term)
 r = u_row with a bus, else squeeze r ∈ E^n;  squeeze α;  squeeze β (bus only)
 zerocheck, fused with the bus input layer (degree d = max(constraint, bus term)):
     Σ_x eq(r,x)·[Σ_t α^t C_t(x) + β·Σ_t c_t·(Num_t(x) + μ·Den_t(x))] = β·(p̂ + μ·q̂ − μ·pad)
     with c_t = eq(bits(t), u_term) and pad the padded terms' (0/1) weight
+    (leaf index row + t·2^n: term bits high, padding = a virtual tail)
     if l = skip bits > 0:  absorb v (d·(2^l−1)+1 evals at Z=0..);  squeeze γ_skip
     n−l Gruen rounds:      absorb [g(1)..g(d)]; squeeze λ_t
 absorb  claims: for each column (global order), its value under each kernel

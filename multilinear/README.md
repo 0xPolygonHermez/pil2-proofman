@@ -47,8 +47,9 @@ verifier. This README is a guided tour of the code.
    (`<AIR>.mlconst.bin`).
 2. **Bus (LogUp-GKR).** The terms `num/den` of every row form the leaves of a
    fraction tree. The GKR walk reduces the output `p_out/q_out` to a claim on
-   the leaves at a point `(u_term ‖ u_row)`. The bus result is an airgroup
-   value, checked against `p_out/q_out`.
+   the leaves at a point `(u_row ‖ u_term)`: term bits are the high variables,
+   so the padded `0/1` terms are a tail the prover never stores. The bus result
+   is an airgroup value, checked against `p_out/q_out`.
 3. **Zerocheck, fused with the bus input layer.** With `r = u_row`, one
    sumcheck proves `Σ_x eq(r,x)·[Σ_t α^t C_t(x) + β·Σ_t c_t·(Num_t + μ·Den_t)(x)]`
    equals the leaf claim. With `l` skip bits, the first round collapses `l`

@@ -116,7 +116,7 @@ pub struct BusTerm {
 pub struct BusIr {
     /// Per-row fraction terms; the input layer of the fraction tree has
     /// `terms.len().next_power_of_two() · 2^n_bits` entries (padded with the
-    /// neutral fraction `0/1`), term index in the low variables.
+    /// neutral fraction `0/1`), term index in the high variables.
     pub terms: Vec<BusTerm>,
     /// Instance-level "direct" fractions: expressions of scalars only
     /// (publics, challenges, air/airgroup values — never columns). They are

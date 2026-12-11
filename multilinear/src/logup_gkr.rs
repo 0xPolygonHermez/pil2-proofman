@@ -33,8 +33,8 @@
 
 use crate::eq::eq_evals;
 use crate::error::MlError;
-use crate::evaluator::{eval_instrs, eval_operand_cone, operand_eval, LeafSource, RowSource, Val};
-use crate::hypercube::{fold_mle, Ext};
+use crate::evaluator::{cone_instrs, eval_instr_list, eval_operand_cone, operand_eval, LeafSource, RowSource, Val};
+use crate::hypercube::Ext;
 use crate::ir::{AirIr, BusIr};
 use crate::par::map_range;
 use crate::sumcheck::interpolate_at;
@@ -47,14 +47,18 @@ use serde::{Deserialize, Serialize};
 /// Numerators of the input layer live in the base field (bus numerators are
 /// `±sel` / `mul` values); denominators and every internal layer are extension
 /// field (denominators contain the bus challenge `γ`).
+///
+/// Every table stores only a prefix; the entries past it are the neutral
+/// fraction `0/1` (virtual padding), which merges into `0/1` again.
 pub struct FractionTree {
-    /// Input-layer numerators, length `2^K`.
+    /// Input-layer numerators: a prefix of the `2^K` entries.
     pub input_p: Vec<Goldilocks>,
-    /// Input-layer denominators, length `2^K`.
+    /// Input-layer denominators: a prefix of the `2^K` entries.
     pub input_q: Vec<Ext>,
-    /// `layers[d] = (p, q)` node values at depth `d` (`2^d` entries each),
+    /// `layers[d] = (p, q)`: a prefix of the `2^d` depth-`d` node values,
     /// for `d = 0` (output) `..= K−1`. Empty when `K = 0`.
     layers: Vec<(Vec<Ext>, Vec<Ext>)>,
+    n_vars: usize,
 }
 
 impl FractionTree {
@@ -62,44 +66,77 @@ impl FractionTree {
     /// would be undefined); internal denominators are products of the input
     /// ones, hence automatically nonzero.
     pub fn new(input_p: Vec<Goldilocks>, input_q: Vec<Ext>) -> Result<Self, MlError> {
-        if input_p.len() != input_q.len() || input_p.is_empty() || !input_p.len().is_power_of_two() {
+        if input_p.is_empty() || !input_p.len().is_power_of_two() {
             return Err(MlError::Malformed("fraction tree input must be a nonempty power of two".into()));
+        }
+        let k = input_p.len().trailing_zeros() as usize;
+        Self::new_padded(input_p, input_q, k)
+    }
+
+    /// Build the tree over `2^n_vars` inputs of which only the given prefix is
+    /// stored; the rest are `0/1`.
+    pub fn new_padded(input_p: Vec<Goldilocks>, input_q: Vec<Ext>, n_vars: usize) -> Result<Self, MlError> {
+        if input_p.len() != input_q.len() || input_p.len() > 1usize << n_vars {
+            return Err(MlError::Malformed("fraction tree input exceeds 2^n_vars".into()));
         }
         if input_q.iter().any(|q| q.is_zero()) {
             return Err(MlError::Malformed("fraction tree: zero denominator in the input layer".into()));
         }
 
-        let k = input_p.len().trailing_zeros() as usize;
-        let mut layers: Vec<(Vec<Ext>, Vec<Ext>)> = Vec::with_capacity(k);
-        if k > 0 {
-            let half = input_p.len() / 2;
-            let p = map_range(half, |i| input_q[2 * i + 1] * input_p[2 * i] + input_q[2 * i] * input_p[2 * i + 1]);
-            let q = map_range(half, |i| input_q[2 * i] * input_q[2 * i + 1]);
-            layers.push((p, q));
-            while layers.last().unwrap().0.len() > 1 {
-                let (lp, lq) = layers.last().unwrap();
-                let half = lp.len() / 2;
-                let p = map_range(half, |i| lp[2 * i] * lq[2 * i + 1] + lp[2 * i + 1] * lq[2 * i]);
-                let q = map_range(half, |i| lq[2 * i] * lq[2 * i + 1]);
-                layers.push((p, q));
-            }
-            layers.reverse();
+        if n_vars == 0 {
+            return Ok(Self { input_p, input_q, layers: Vec::new(), n_vars });
         }
-        Ok(Self { input_p, input_q, layers })
+        // A missing right sibling is 0/1: the merge passes the left one through.
+        let n = input_p.len();
+        let p = map_range(n.div_ceil(2), |i| match 2 * i + 1 < n {
+            true => input_q[2 * i + 1] * input_p[2 * i] + input_q[2 * i] * input_p[2 * i + 1],
+            false => Ext::from_base(input_p[2 * i]),
+        });
+        let q = map_range(n.div_ceil(2), |i| match 2 * i + 1 < n {
+            true => input_q[2 * i] * input_q[2 * i + 1],
+            false => input_q[2 * i],
+        });
+        Ok(Self { input_p, input_q, layers: build_up((p, q), n_vars), n_vars })
     }
 
-    /// Number of input variables `K` (input length `2^K`).
+    /// Number of input variables `K` (`2^K` inputs, padding included).
     pub fn n_vars(&self) -> usize {
-        self.input_p.len().trailing_zeros() as usize
+        self.n_vars
     }
 
     /// The output fraction `(p_out, q_out)`, with `Σ_b num(b)/den(b) = p_out/q_out`.
     pub fn output(&self) -> (Ext, Ext) {
         match self.layers.first() {
-            Some((p, q)) => (p[0], q[0]),
-            None => (Ext::from_base(self.input_p[0]), self.input_q[0]),
+            Some((p, q)) if !p.is_empty() => (p[0], q[0]),
+            Some(_) => (Ext::ZERO, Ext::ONE),
+            None => match self.input_p.first() {
+                Some(&p) => (Ext::from_base(p), self.input_q[0]),
+                None => (Ext::ZERO, Ext::ONE),
+            },
         }
     }
+}
+
+/// The layers above a given depth-`n_vars−1` layer, root first (stored prefixes;
+/// a missing right sibling is `0/1`).
+fn build_up(first: (Vec<Ext>, Vec<Ext>), n_vars: usize) -> Vec<(Vec<Ext>, Vec<Ext>)> {
+    let mut layers = Vec::with_capacity(n_vars);
+    layers.push(first);
+    for _ in 1..n_vars {
+        let (lp, lq) = layers.last().unwrap();
+        let n = lp.len();
+        let p = map_range(n.div_ceil(2), |i| match 2 * i + 1 < n {
+            true => lp[2 * i] * lq[2 * i + 1] + lp[2 * i + 1] * lq[2 * i],
+            false => lp[2 * i],
+        });
+        let q = map_range(n.div_ceil(2), |i| match 2 * i + 1 < n {
+            true => lq[2 * i] * lq[2 * i + 1],
+            false => lq[2 * i],
+        });
+        layers.push((p, q));
+    }
+    layers.reverse();
+    layers
 }
 
 /// Prover messages of the GKR walk over a [`FractionTree`].
@@ -134,6 +171,46 @@ struct LayerOracle {
     q1: Vec<Ext>,
     lambda: Ext,
     eq_suffix: Vec<Ext>,
+    /// Table length counting the virtual `0/1` tail the stored prefix omits.
+    logical: usize,
+}
+
+/// Stored length of a table with `n` real entries and `logical` total: even
+/// (whole pairs) and at least one at the end, padded with `pad`.
+fn pad_table<T: Copy>(t: &mut Vec<T>, logical: usize, pad: T) {
+    let n = t.len();
+    let target = if logical <= 1 { 1 } else { (n + (n & 1)).min(logical) };
+    t.resize(target, pad);
+}
+
+/// Even/odd split of a stored prefix, each half padded for a `logical`-long table.
+fn split_padded<T: Copy + Send + Sync>(src: &[T], logical: usize, pad: T) -> (Vec<T>, Vec<T>) {
+    let n = src.len().div_ceil(2);
+    let at = |k: usize| if k < src.len() { src[k] } else { pad };
+    let mut even = map_range(n, |i| at(2 * i));
+    let mut odd = map_range(n, |i| at(2 * i + 1));
+    pad_table(&mut even, logical, pad);
+    pad_table(&mut odd, logical, pad);
+    (even, odd)
+}
+
+/// Drop the eq factor's first variable: `e'[i] = e[2i] + e[2i+1]`.
+fn fold_eq(eq_suffix: &mut Vec<Ext>) {
+    let half = eq_suffix.len() / 2;
+    for i in 0..half {
+        eq_suffix[i] = eq_suffix[2 * i] + eq_suffix[2 * i + 1];
+    }
+    eq_suffix.truncate(half);
+}
+
+/// `fold_mle` over an even-length stored prefix.
+fn fold_pairs(t: &mut Vec<Ext>, r: Ext) {
+    let half = t.len() / 2;
+    for i in 0..half {
+        let (e0, e1) = (t[2 * i], t[2 * i + 1]);
+        t[i] = e0 + (e1 - e0) * r;
+    }
+    t.truncate(half);
 }
 
 /// Numerator split tables: base field for the input layer until the first
@@ -150,34 +227,29 @@ impl LayerOracle {
         let depth = r.len() + 1;
         debug_assert!(depth <= tree.n_vars());
         let half = 1usize << r.len();
+        let eq_suffix = if r.is_empty() { Vec::new() } else { eq_evals(&r[1..]) };
 
-        let (p, q0, q1) = if depth == tree.n_vars() {
-            let p0 = map_range(half, |i| tree.input_p[2 * i]);
-            let p1 = map_range(half, |i| tree.input_p[2 * i + 1]);
-            let q0 = map_range(half, |i| tree.input_q[2 * i]);
-            let q1 = map_range(half, |i| tree.input_q[2 * i + 1]);
-            (PTables::Base(p0, p1), q0, q1)
+        let (p, (q0, q1)) = if depth == tree.n_vars() {
+            let (p0, p1) = split_padded(&tree.input_p, half, Goldilocks::ZERO);
+            (PTables::Base(p0, p1), split_padded(&tree.input_q, half, Ext::ONE))
         } else {
             let (lp, lq) = &tree.layers[depth];
-            let p0 = map_range(half, |i| lp[2 * i]);
-            let p1 = map_range(half, |i| lp[2 * i + 1]);
-            let q0 = map_range(half, |i| lq[2 * i]);
-            let q1 = map_range(half, |i| lq[2 * i + 1]);
-            (PTables::Ext(p0, p1), q0, q1)
+            let (p0, p1) = split_padded(lp, half, Ext::ZERO);
+            (PTables::Ext(p0, p1), split_padded(lq, half, Ext::ONE))
         };
 
-        let eq_suffix = if r.is_empty() { Vec::new() } else { eq_evals(&r[1..]) };
-        Self { p, q0, q1, lambda, eq_suffix }
+        Self { p, q0, q1, lambda, eq_suffix, logical: half }
     }
 
     /// Evaluations `[h(0), h(1), h(2)]` of the degree-2 non-eq factor of the
     /// current round polynomial.
     fn round_evals(&self) -> [Ext; 3] {
-        let half = self.eq_suffix.len();
-        // Parallel reduction over pairs; each chunk keeps a private `h`.
-        // value at X = 2 by linearity: v(2) = 2·v(1) − v(0)
-        let partials = crate::par::map_chunks(half, |start, end| {
-            let mut h = [Ext::ZERO; 3];
+        let pairs = self.q0.len() / 2;
+        // Parallel reduction over the stored pairs; each chunk keeps a private
+        // `h` and its eq mass (h[3]). value at X = 2 by linearity: v(2) = 2·v(1) − v(0)
+        let partials = crate::par::map_chunks(pairs, |start, end| {
+            let mut h = [Ext::ZERO; 4];
+            h[3] = self.eq_suffix[start..end].iter().copied().sum();
             match &self.p {
                 PTables::Base(p0, p1) => {
                     for i in start..end {
@@ -210,17 +282,21 @@ impl LayerOracle {
             }
             h
         });
-        let mut h = [Ext::ZERO; 3];
+        let mut h = [Ext::ZERO; 4];
         for p in partials {
             for (hx, px) in h.iter_mut().zip(p.iter()) {
                 *hx += *px;
             }
         }
-        h
+        // Virtual 0/1 pairs give λ·w at every X; their eq mass is 1 − stored mass.
+        let tail = self.lambda * (Ext::ONE - h[3]);
+        [h[0] + tail, h[1] + tail, h[2] + tail]
     }
 
     fn bind(&mut self, r: Ext) {
         // The four tables fold in parallel; each fold streams sequentially.
+        self.logical /= 2;
+        let logical = self.logical;
         let Self { p, q0, q1, eq_suffix, .. } = self;
         crate::par::join(
             || match p {
@@ -229,24 +305,31 @@ impl LayerOracle {
                 PTables::Base(p0, p1) => {
                     let promote = |t: &[Goldilocks]| -> Vec<Ext> {
                         let half = t.len() / 2;
-                        (0..half).map(|i| Ext::from_base(t[2 * i]) + r * (t[2 * i + 1] - t[2 * i])).collect()
+                        let mut v: Vec<Ext> =
+                            (0..half).map(|i| Ext::from_base(t[2 * i]) + r * (t[2 * i + 1] - t[2 * i])).collect();
+                        pad_table(&mut v, logical, Ext::ZERO);
+                        v
                     };
                     let (e0, e1) = crate::par::join(|| promote(p0), || promote(p1));
                     *p = PTables::Ext(e0, e1);
                 }
                 PTables::Ext(p0, p1) => {
-                    crate::par::join(|| fold_mle(p0, r), || fold_mle(p1, r));
+                    let fold = |t: &mut Vec<Ext>| {
+                        fold_pairs(t, r);
+                        pad_table(t, logical, Ext::ZERO);
+                    };
+                    crate::par::join(|| fold(p0), || fold(p1));
                 }
             },
             || {
-                crate::par::join(|| fold_mle(q0, r), || fold_mle(q1, r));
+                let fold = |t: &mut Vec<Ext>| {
+                    fold_pairs(t, r);
+                    pad_table(t, logical, Ext::ONE);
+                };
+                crate::par::join(|| fold(q0), || fold(q1));
             },
         );
-        let half = eq_suffix.len() / 2;
-        for i in 0..half {
-            eq_suffix[i] = eq_suffix[2 * i] + eq_suffix[2 * i + 1];
-        }
-        eq_suffix.truncate(half);
+        fold_eq(eq_suffix);
     }
 
     /// The split values `[p(0,ρ), p(1,ρ), q(0,ρ), q(1,ρ)]` once every round
@@ -410,7 +493,7 @@ pub struct BusInput {
 impl BusInput {
     fn new(bus: &BusIr, claims: InputClaims, mu: Ext) -> Self {
         let (cap, nu) = bus_layout(bus);
-        let (u_term, u_row) = claims.point.split_at(nu);
+        let (u_row, u_term) = claims.point.split_at(claims.point.len() - nu);
         let c = eq_evals(u_term);
         let pad: Ext = c[bus.terms.len()..cap].iter().copied().sum();
         Self {
@@ -432,75 +515,77 @@ impl BusInput {
     }
 }
 
-/// Row/term layout of the fraction-tree input: `index = t + row·M` with
-/// `M = terms.len().next_power_of_two()` — term bits in the low variables.
-/// Padded terms hold the neutral fraction `0/1`.
+/// Row/term layout of the fraction-tree input: `index = row + t·2^n_bits` over
+/// `M = terms.len().next_power_of_two()` terms — term bits in the high
+/// variables, so the padded terms (`0/1`) are a virtual tail the prover never stores.
 fn bus_layout(bus: &BusIr) -> (usize, usize) {
     let cap = bus.terms.len().next_power_of_two();
     (cap, cap.trailing_zeros() as usize)
 }
 
-/// Evaluate every bus term over the trace, producing the fraction-tree input
-/// tables. Numerators must stay in the base field (they are `±sel`/`mul`
-/// expressions); denominators contain `γ` and are extension-valued.
-#[allow(clippy::too_many_arguments)]
-fn build_bus_input(
-    ir: &AirIr,
-    bus: &BusIr,
-    witness: &[Vec<Vec<Goldilocks>>],
-    consts: &[Vec<Goldilocks>],
-    customs: &[Vec<Vec<Goldilocks>>],
-    publics: &[Goldilocks],
-    challenges: &[Ext],
-    air_values: &[Ext],
-    airgroup_values: &[Ext],
-    proof_values: &[Ext],
-) -> Result<(Vec<Goldilocks>, Vec<Ext>), MlError> {
-    let n_rows = 1usize << ir.n_bits;
-    let (cap, _) = bus_layout(bus);
-    let mut p = vec![Goldilocks::ZERO; cap * n_rows];
-    let mut q = vec![Ext::ONE; cap * n_rows];
+/// The bus input layer: leaf `row + t·2^n_bits` is term `t` at `row`,
+/// evaluated over that term's instruction cone only.
+struct BusLeaves<'a> {
+    ir: &'a AirIr,
+    bus: &'a BusIr,
+    witness: &'a [Vec<Vec<Goldilocks>>],
+    consts: &'a [Vec<Goldilocks>],
+    customs: &'a [Vec<Vec<Goldilocks>>],
+    publics: &'a [Goldilocks],
+    challenges: &'a [Ext],
+    air_values: &'a [Ext],
+    airgroup_values: Vec<Ext>,
+    proof_values: &'a [Ext],
+    cones: Vec<Vec<usize>>,
+}
 
-    // Rows write disjoint `cap`-sized blocks, so chunks of rows evaluate in
-    // parallel, each with its own scratch buffer.
-    const ROWS_PER_CHUNK: usize = 1 << 10;
-    crate::par::try_zip_chunks_mut(&mut p, &mut q, cap * ROWS_PER_CHUNK, |chunk_idx, pc, qc| {
-        let mut temps: Vec<Val> = Vec::new();
-        let first_row = chunk_idx * ROWS_PER_CHUNK;
-        for local in 0..pc.len() / cap {
-            let row = first_row + local;
-            let src = RowSource {
-                witness,
-                consts,
-                customs,
-                publics,
-                challenges,
-                air_values,
-                airgroup_values,
-                proof_values,
-                row,
-                n_rows,
-            };
-            eval_instrs(ir, &src, &mut temps);
-            for (t, term) in bus.terms.iter().enumerate() {
-                // Numerators are `±sel`/`mul` expressions: base-field *values*,
-                // though the evaluator may carry them as extension elements (e.g.
-                // when a selector reads an air value, which `RowSource` always
-                // returns as `Ext`). Accept any base-embedded value.
-                let num = match operand_eval(ir, &src, &temps, &term.num) {
-                    Val::B(x) => x,
-                    Val::E(e) if e.value[1].is_zero() && e.value[2].is_zero() => e.value[0],
-                    Val::E(_) => {
-                        return Err(MlError::Unsupported("bus term numerator must be a base-field value".into()));
-                    }
-                };
-                pc[t + local * cap] = num;
-                qc[t + local * cap] = operand_eval(ir, &src, &temps, &term.den).to_ext();
+impl BusLeaves<'_> {
+    /// The real (non-padding) leaves, term-major.
+    fn materialize(&self) -> Result<(Vec<Goldilocks>, Vec<Ext>), MlError> {
+        let n = self.bus.terms.len() << self.ir.n_bits;
+        let mut p = vec![Goldilocks::ZERO; n];
+        let mut q = vec![Ext::ONE; n];
+        const CHUNK: usize = 1 << 10;
+        crate::par::try_zip_chunks_mut(&mut p, &mut q, CHUNK, |ci, pc, qc| {
+            let mut temps = Vec::new();
+            for (k, (pk, qk)) in pc.iter_mut().zip(qc.iter_mut()).enumerate() {
+                (*pk, *qk) = self.leaf(ci * CHUNK + k, &mut temps)?;
             }
+            Ok(())
+        })?;
+        Ok((p, q))
+    }
+
+    fn leaf(&self, idx: usize, temps: &mut Vec<Val>) -> Result<(Goldilocks, Ext), MlError> {
+        let n_rows = 1usize << self.ir.n_bits;
+        let (t, row) = (idx >> self.ir.n_bits, idx & (n_rows - 1));
+        let src = RowSource {
+            witness: self.witness,
+            consts: self.consts,
+            customs: self.customs,
+            publics: self.publics,
+            challenges: self.challenges,
+            air_values: self.air_values,
+            airgroup_values: &self.airgroup_values,
+            proof_values: self.proof_values,
+            row,
+            n_rows,
+        };
+        eval_instr_list(self.ir, &src, temps, &self.cones[t]);
+        let term = &self.bus.terms[t];
+        // Numerators are `±sel`/`mul`: base-field values, possibly carried as a
+        // base-embedded extension element (e.g. a selector reading an air value).
+        let num = match operand_eval(self.ir, &src, temps, &term.num) {
+            Val::B(x) => x,
+            Val::E(e) if e.value[1].is_zero() && e.value[2].is_zero() => e.value[0],
+            Val::E(_) => return Err(MlError::Unsupported("bus term numerator must be a base-field value".into())),
+        };
+        let den = operand_eval(self.ir, &src, temps, &term.den).to_ext();
+        if den.is_zero() {
+            return Err(MlError::Malformed("fraction tree: zero denominator in the input layer".into()));
         }
-        Ok(())
-    })?;
-    Ok((p, q))
+        Ok((num, den))
+    }
 }
 
 /// Leaf source for the scalar ("direct") bus terms: scalars only — a column
@@ -590,7 +675,8 @@ impl BusProver {
         airgroup_values: &[Ext],
         proof_values: &[Ext],
     ) -> Result<Self, MlError> {
-        let (p, q) = build_bus_input(
+        let cones = bus.terms.iter().map(|t| cone_instrs(ir, [&t.num, &t.den])).collect();
+        let leaves = BusLeaves {
             ir,
             bus,
             witness,
@@ -599,10 +685,12 @@ impl BusProver {
             publics,
             challenges,
             air_values,
-            airgroup_values,
+            airgroup_values: airgroup_values.to_vec(),
             proof_values,
-        )?;
-        let tree = FractionTree::new(p, q)?;
+            cones,
+        };
+        let (p, q) = leaves.materialize()?;
+        let tree = FractionTree::new_padded(p, q, bus_layout(bus).1 + ir.n_bits as usize)?;
         let (s_num, s_den) =
             eval_scalar_fraction(ir, bus, publics, challenges, air_values, airgroup_values, proof_values)?;
         let (p_out, q_out) = tree.output();
@@ -689,6 +777,32 @@ mod tests {
 
         // Equal as fractions: p_out/q_out == pp/qq.
         assert_eq!(p_out * qq, pp * q_out);
+    }
+
+    /// A stored prefix with a virtual 0/1 tail must prove exactly like the
+    /// explicitly padded tree: same output, same proof, same input claims.
+    #[test]
+    fn virtual_padding_matches_explicit() {
+        for (k, n) in [(3usize, 5usize), (5, 17), (6, 1), (6, 63), (7, 96), (1, 1)] {
+            let (p, q) = random_inputs(k);
+            let (p, q) = (p[..n].to_vec(), q[..n].to_vec());
+            let mut pe = p.clone();
+            let mut qe = q.clone();
+            pe.resize(1 << k, Goldilocks::ZERO);
+            qe.resize(1 << k, Ext::ONE);
+            let virt = FractionTree::new_padded(p, q, k).expect("virtual");
+            let expl = FractionTree::new(pe.clone(), qe.clone()).expect("explicit");
+            assert_eq!(virt.output(), expl.output(), "k={k} n={n}");
+
+            let fam = crate::MlHashFamily::Blake3;
+            let (pv, cv) = prove_fractional_sum(&virt, &mut MlTranscript::new(fam));
+            let (px, cx) = prove_fractional_sum(&expl, &mut MlTranscript::new(fam));
+            assert_eq!(cv, cx, "claims k={k} n={n}");
+            assert_eq!(pv.layer_claims, px.layer_claims, "split values k={k} n={n}");
+            assert_eq!(pv.layer_round_polys, px.layer_round_polys, "rounds k={k} n={n}");
+            assert_eq!(cv.p, mle_eval_base(&pe, &cv.point));
+            assert_eq!(cv.q, mle_eval(&qe, &cv.point));
+        }
     }
 
     #[test]
