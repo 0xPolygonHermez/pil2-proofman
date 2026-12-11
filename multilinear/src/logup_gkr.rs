@@ -37,9 +37,8 @@ use crate::evaluator::{eval_instrs, eval_operand_cone, operand_eval, LeafSource,
 use crate::hypercube::{fold_mle, Ext};
 use crate::ir::{AirIr, BusIr};
 use crate::par::map_range;
-use crate::sumcheck::{interpolate_at, SumcheckOracle};
+use crate::sumcheck::interpolate_at;
 use crate::transcript::MlTranscript;
-use crate::zerocheck::ZerocheckOracle;
 use proofman_fields::{Field, Goldilocks};
 use serde::{Deserialize, Serialize};
 
@@ -389,14 +388,48 @@ pub fn verify_fractional_sum(
 
 // --- LogUp bus phase: the GKR walk applied to an AIR's `BusIr` ---
 
-/// Prover messages of the bus phase, carried in the proof.
+/// Prover messages of the bus phase, carried in the proof. The input-layer
+/// reduction runs inside the zerocheck sumcheck (`SPEC.md`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BusProof {
     /// The GKR walk over the fraction tree.
     pub fractional: FractionalSumcheckProof,
-    /// Round messages `[h(1), …, h(d)]` of the input-layer reduction sumcheck
-    /// (`n_bits` Gruen rounds of degree `d = max_term_degree`).
-    pub reduction_round_polys: Vec<Vec<Ext>>,
+}
+
+/// What the GKR walk hands to the fused sumcheck: its point and the input-layer claim
+/// `Σ_x eq(u_row, x)·Σ_t c_t·(Num_t(x) + μ·Den_t(x)) = target`.
+pub struct BusInput {
+    pub u_row: Vec<Ext>,
+    pub mu: Ext,
+    /// `c_t = eq(bits(t), u_term)` for `t < terms.len()`.
+    pub term_weights: Vec<Ext>,
+    /// `p̂(u) + μ·q̂(u) − μ·pad`, with `pad` the padded terms' (`0/1`) contribution.
+    pub target: Ext,
+}
+
+impl BusInput {
+    fn new(bus: &BusIr, claims: InputClaims, mu: Ext) -> Self {
+        let (cap, nu) = bus_layout(bus);
+        let (u_term, u_row) = claims.point.split_at(nu);
+        let c = eq_evals(u_term);
+        let pad: Ext = c[bus.terms.len()..cap].iter().copied().sum();
+        Self {
+            u_row: u_row.to_vec(),
+            mu,
+            term_weights: c[..bus.terms.len()].to_vec(),
+            target: claims.p + mu * claims.q - mu * pad,
+        }
+    }
+
+    /// The bus terms as sumcheck roots, scaled by `beta`.
+    pub fn roots(&self, bus: &BusIr, beta: Ext) -> Vec<(crate::ir::Operand, Ext)> {
+        let mut roots = Vec::with_capacity(2 * bus.terms.len());
+        for (term, &c) in bus.terms.iter().zip(&self.term_weights) {
+            roots.push((term.num, beta * c));
+            roots.push((term.den, beta * self.mu * c));
+        }
+        roots
+    }
 }
 
 /// Row/term layout of the fraction-tree input: `index = t + row·M` with
@@ -405,11 +438,6 @@ pub struct BusProof {
 fn bus_layout(bus: &BusIr) -> (usize, usize) {
     let cap = bus.terms.len().next_power_of_two();
     (cap, cap.trailing_zeros() as usize)
-}
-
-/// Round-polynomial degree of the input-layer reduction.
-fn bus_round_degree(bus: &BusIr) -> usize {
-    (bus.max_term_degree as usize).max(1)
 }
 
 /// Evaluate every bus term over the trace, producing the fraction-tree input
@@ -582,141 +610,26 @@ impl BusProver {
         Ok(Self { tree, result })
     }
 
-    /// Run the GKR walk and the input-layer reduction sumcheck, returning the
-    /// proof and the reduction point `v` at which the witness columns must be
-    /// opened (through the `BusRot` kernels).
-    #[allow(clippy::too_many_arguments)]
-    pub fn prove(
-        &self,
-        ir: &AirIr,
-        bus: &BusIr,
-        witness: &[Vec<Vec<Goldilocks>>],
-        consts: &[Vec<Goldilocks>],
-        customs: &[Vec<Vec<Goldilocks>>],
-        publics: &[Goldilocks],
-        challenges: &[Ext],
-        air_values: &[Ext],
-        airgroup_values: &[Ext],
-        proof_values: &[Ext],
-        transcript: &mut MlTranscript,
-    ) -> (BusProof, Vec<Ext>) {
-        let n = ir.n_bits as usize;
-        let (_, nu) = bus_layout(bus);
-        debug_assert_eq!(self.tree.n_vars(), nu + n);
-
-        // GKR walk: output pair → input-table claims at `u = (u_term ‖ u_row)`.
+    /// Run the GKR walk and draw the input-layer batching `μ`; the input claim is
+    /// discharged by the fused zerocheck at `u_row`.
+    pub fn prove(&self, ir: &AirIr, bus: &BusIr, transcript: &mut MlTranscript) -> (BusProof, BusInput) {
+        debug_assert_eq!(self.tree.n_vars(), bus_layout(bus).1 + ir.n_bits as usize);
         let (fractional, input_claims) = prove_fractional_sum(&self.tree, transcript);
-        let (u_term, u_row) = input_claims.point.split_at(nu);
-
-        // Input-layer reduction: batch p/q with μ and prove
-        //   p̂(u) + μ·q̂(u) − μ·pad = Σ_x eq(u_row, x)·Σ_t c_t·(Num_t(x) + μ·Den_t(x))
-        // with c_t = eq(bits(t), u_term) and pad the padded terms' constant
-        // contribution (num 0, den 1).
-        let c = eq_evals(u_term);
         let mu = transcript.challenge();
-        let mut roots = Vec::with_capacity(2 * bus.terms.len());
-        for (t, term) in bus.terms.iter().enumerate() {
-            roots.push((term.num, c[t]));
-            roots.push((term.den, mu * c[t]));
-        }
-
-        let mut oracle = ZerocheckOracle::with_roots(
-            ir,
-            witness,
-            consts,
-            customs,
-            publics,
-            challenges,
-            air_values,
-            airgroup_values,
-            proof_values,
-            u_row,
-            roots,
-            bus_round_degree(bus),
-            0,
-        );
-
-        let mut reduction_round_polys = Vec::with_capacity(n);
-        let mut v = Vec::with_capacity(n);
-        for _ in 0..n {
-            let evals = oracle.round_evals();
-            let sent = evals[1..].to_vec();
-            transcript.absorb_exts(&sent);
-            let ch = transcript.challenge();
-            oracle.bind(ch);
-            reduction_round_polys.push(sent);
-            v.push(ch);
-        }
-
-        (BusProof { fractional, reduction_round_polys }, v)
+        (BusProof { fractional }, BusInput::new(bus, input_claims, mu))
     }
 }
 
-/// Verifier-side output of the bus phase transcript replay. The final claim
-/// is checked against the claimed openings (at the `BusRot` kernels) once the
-/// claims matrix has been absorbed.
-pub struct BusVerification {
-    /// The reduction point `v`.
-    pub point: Vec<Ext>,
-    /// Final claim of the reduction sumcheck: must equal
-    /// `Σ_t c_t·(Num_t + μ·Den_t)` on the claimed openings at `v`.
-    pub final_claim: Ext,
-    /// The p/q batching challenge.
-    pub mu: Ext,
-    /// `c_t = eq(bits(t), u_term)` for `t < terms.len()`.
-    pub term_weights: Vec<Ext>,
-    /// The output fraction (enters the result-airgroup-value check).
-    pub p_out: Ext,
-    pub q_out: Ext,
-}
-
-/// Replay the bus phase: verify the GKR walk and the reduction rounds.
+/// Replay the GKR walk, returning the input-layer claim for the fused zerocheck.
 pub fn verify_bus_phase(
     bus: &BusIr,
     proof: &BusProof,
     n_bits: usize,
     transcript: &mut MlTranscript,
-) -> Result<BusVerification, MlError> {
-    let (cap, nu) = bus_layout(bus);
-    let k = nu + n_bits;
-
-    let input_claims = verify_fractional_sum(&proof.fractional, k, transcript)?;
-    let (u_term, u_row) = input_claims.point.split_at(nu);
-
-    let c = eq_evals(u_term);
+) -> Result<BusInput, MlError> {
+    let input_claims = verify_fractional_sum(&proof.fractional, bus_layout(bus).1 + n_bits, transcript)?;
     let mu = transcript.challenge();
-    let pad: Ext = c[bus.terms.len()..cap].iter().copied().sum();
-    let mut claim = input_claims.p + mu * input_claims.q - mu * pad;
-
-    let d = bus_round_degree(bus);
-    if proof.reduction_round_polys.len() != n_bits {
-        return Err(MlError::Malformed(format!("bus reduction: expected {n_bits} round polynomials")));
-    }
-    let mut v = Vec::with_capacity(n_bits);
-    for (round, sent) in proof.reduction_round_polys.iter().enumerate() {
-        if sent.len() != d {
-            return Err(MlError::Malformed(format!("bus reduction round {round}: expected {d} evaluations")));
-        }
-        transcript.absorb_exts(sent);
-        let ch = transcript.challenge();
-        // Gruen: sent[0] = h(1); recover h(0) = (claim − rₖ·h(1)) / (1 − rₖ).
-        let rk = u_row[round];
-        let g0 = (claim - rk * sent[0]) * (Ext::ONE - rk).inverse();
-        let mut evals = Vec::with_capacity(d + 1);
-        evals.push(g0);
-        evals.extend_from_slice(sent);
-        claim = interpolate_at(&evals, ch);
-        v.push(ch);
-    }
-
-    Ok(BusVerification {
-        point: v,
-        final_claim: claim,
-        mu,
-        term_weights: c[..bus.terms.len()].to_vec(),
-        p_out: proof.fractional.p_out,
-        q_out: proof.fractional.q_out,
-    })
+    Ok(BusInput::new(bus, input_claims, mu))
 }
 
 #[cfg(test)]

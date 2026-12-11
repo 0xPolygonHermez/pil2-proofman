@@ -355,13 +355,13 @@ pub fn ml_fold_schedule(n_bits: usize, k1: usize) -> Vec<usize> {
 }
 
 /// Soundness bits of the multilinear PIOP around the PCS: the zerocheck (α batching,
-/// the eq(r,·) zero test, its rounds), the LogUp-GKR walk and input reduction, and
+/// the eq(r,·) zero test, its rounds, fused with the LogUp-GKR input layer), the GKR walk, and
 /// the opening reduction (γ batching + its rounds). Schwartz–Zippel over the cubic
 /// extension; the column batching δ is the WHIR solver's.
 pub fn ml_piop_security_bits(ir: &AirIr, skip_bits: usize) -> f64 {
     let field = security::goldilocks_safe_extension_field_size();
     let n = ir.n_bits as f64;
-    let d = ir.max_constraint_degree as f64;
+    let d = proofman_multilinear::piop_degree(ir) as f64;
     let l = skip_bits.min(ir.n_bits as usize);
     let every_row = ir.constraints.iter().filter(|c| c.boundary == Boundary::EveryRow).count() as f64;
     let mut err = every_row + n;
@@ -369,9 +369,9 @@ pub fn ml_piop_security_bits(ir: &AirIr, skip_bits: usize) -> f64 {
     if let Some(bus) = &ir.bus {
         let terms = (bus.terms.len().max(1)).next_power_of_two().trailing_zeros() as f64;
         let k = n + terms;
-        // Layer j: λ, j degree-3 rounds, μ; then the input reduction: term weights + n rounds.
+        // Layer j: λ, j degree-3 rounds, μ; then the input layer's term weights and β.
         err += (0..k as usize).map(|j| 3.0 * j as f64 + 2.0).sum::<f64>();
-        err += bus.terms.len() as f64 + n * (bus.max_term_degree as f64 + 2.0);
+        err += bus.terms.len() as f64 + 1.0;
     }
     let kernels = build_kernels(ir).len() as f64;
     err += kernels + 2.0 * n;

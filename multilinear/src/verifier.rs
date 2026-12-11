@@ -1,7 +1,7 @@
 //! The multilinear STARK verifier.
 
 use crate::pcs::{MlPcs, Pcs};
-use crate::eq::{eq_eval, rot_kernel_eval, skip_kernel_eval};
+use crate::eq::{eq_eval, skip_kernel_eval};
 use crate::error::MlError;
 use crate::evaluator::{constraint_value, eval_constraint_cone, eval_instrs, operand_eval};
 use crate::hypercube::{boolean_point, Ext};
@@ -10,18 +10,15 @@ use crate::logup_gkr::{eval_scalar_fraction, verify_bus_phase};
 use crate::prover::{absorb_late_values, powers, start_transcript, MlProof, MlSeed};
 use crate::sumcheck::{interpolate_at, verifier_sumcheck_round};
 use crate::zerocheck::{
-    build_kernels, constraint_weights, kernel_index_of_boundary, ClaimsAtBusPoint, ClaimsAtCorner, ClaimsAtPoint,
-    KernelSpec,
+    build_kernels, constraint_weights, kernel_index_of_boundary, piop_degree, ClaimsAtCorner, ClaimsAtPoint, KernelSpec,
 };
 use proofman_fields::Goldilocks;
 
 /// The kernel's MLE evaluated at the opening point `z` (verifier side).
-/// `bus_point` is the LogUp-GKR input-reduction point `v` (empty without a bus).
-fn kernel_mle_eval(spec: &KernelSpec, l: usize, gamma: Ext, lambda_x: &[Ext], bus_point: &[Ext], z: &[Ext]) -> Ext {
+fn kernel_mle_eval(spec: &KernelSpec, l: usize, gamma: Ext, lambda_x: &[Ext], z: &[Ext]) -> Ext {
     match spec {
         KernelSpec::Rot(s) => skip_kernel_eval(l, *s as i64, gamma, lambda_x, z),
         KernelSpec::Point(row) => eq_eval(&boolean_point(*row, z.len()), z),
-        KernelSpec::BusRot(s) => rot_kernel_eval(*s as i64, bus_point, z),
     }
 }
 
@@ -111,12 +108,22 @@ pub fn verify_air(
     );
     absorb_late_values(&mut transcript, ir, &proof.air_values, &proof.airgroup_values);
 
-    // --- Zerocheck ---
-    let r = transcript.challenges(n);
-    let alpha = transcript.challenge();
-    let d = ir.max_constraint_degree as usize;
+    // --- Bus: the GKR walk runs first; its row point is the zerocheck's `r`.
+    let bus_ver = match (&ir.bus, &proof.bus) {
+        (Some(bus), Some(bp)) => Some(verify_bus_phase(bus, bp, n, &mut transcript)?),
+        _ => None,
+    };
 
-    let mut claim = Ext::ZERO;
+    // --- Fused zerocheck: Σ_x eq(r, x)·[C_α(x) + β·Σ_t c_t·(Num_t + μ·Den_t)(x)] = β·target.
+    let r = match &bus_ver {
+        Some(b) => b.u_row.clone(),
+        None => transcript.challenges(n),
+    };
+    let alpha = transcript.challenge();
+    let beta = if bus_ver.is_some() { transcript.challenge() } else { Ext::ZERO };
+    let d = piop_degree(ir);
+
+    let mut claim = bus_ver.as_ref().map_or(Ext::ZERO, |b| beta * b.target);
     let mut skip_gamma = Ext::ZERO;
     let mut lambda_x = Vec::with_capacity(n - l);
     let mut round_polys = proof.zerocheck_round_polys.iter();
@@ -160,13 +167,6 @@ pub fn verify_air(
         lambda_x.push(ch);
     }
 
-    // --- Bus phase replay: GKR walk + input-layer reduction rounds.
-    let bus_ver = match (&ir.bus, &proof.bus) {
-        (Some(bus), Some(bp)) => Some(verify_bus_phase(bus, bp, n, &mut transcript)?),
-        _ => None,
-    };
-    let bus_point: Vec<Ext> = bus_ver.as_ref().map(|b| b.point.clone()).unwrap_or_default();
-
     // --- Claims and batching challenges.
     for row in &proof.claims {
         transcript.absorb_exts(row);
@@ -177,7 +177,7 @@ pub fn verify_air(
     let delta = transcript.challenge();
     let gamma = transcript.challenge();
 
-    // --- Zerocheck final check: claim == eq(r,λ)·Σ_t α^t C_t(claimed openings).
+    // --- Fused final check: claim == Σ_t α^t C_t + β·Σ_t c_t·(Num_t + μ·Den_t) on the claimed openings.
     let publics_ext = Ext::from_base_batch(publics);
     let src = ClaimsAtPoint {
         ir,
@@ -195,6 +195,13 @@ pub fn verify_air(
     for (t, w) in weights.iter().enumerate() {
         if !w.is_zero() {
             batched += *w * constraint_value(ir, &src, &temps, t).to_ext();
+        }
+    }
+    if let (Some(bus), Some(bv)) = (&ir.bus, &bus_ver) {
+        for (t, term) in bus.terms.iter().enumerate() {
+            let num_v = operand_eval(ir, &src, &temps, &term.num).to_ext();
+            let den_v = operand_eval(ir, &src, &temps, &term.den).to_ext();
+            batched += beta * bv.term_weights[t] * (num_v + bv.mu * den_v);
         }
     }
 
@@ -224,30 +231,10 @@ pub fn verify_air(
         }
     }
 
-    // --- Bus final checks: the reduction claim against the claimed openings
-    // at `v`, and the result airgroup value against the output fraction.
-    if let (Some(bus), Some(bv)) = (&ir.bus, &bus_ver) {
-        let src = ClaimsAtBusPoint {
-            ir,
-            kernels: &kernels,
-            claims: &proof.claims,
-            publics: &publics_ext,
-            challenges: &challenges,
-            air_values: &proof.air_values,
-            airgroup_values: &proof.airgroup_values,
-            proof_values: &proof.proof_values,
-        };
-        eval_instrs(ir, &src, &mut temps);
-        let mut batched = Ext::ZERO;
-        for (t, term) in bus.terms.iter().enumerate() {
-            let num_v = operand_eval(ir, &src, &temps, &term.num).to_ext();
-            let den_v = operand_eval(ir, &src, &temps, &term.den).to_ext();
-            batched += bv.term_weights[t] * (num_v + bv.mu * den_v);
-        }
-        if batched != bv.final_claim {
-            return Err(MlError::FinalCheck("bus reduction claim inconsistent with claimed openings".into()));
-        }
-
+    // --- Bus: the result airgroup value against the output fraction.
+    if let (Some(bus), Some(_)) = (&ir.bus, &bus_ver) {
+        let fr = &proof.bus.as_ref().expect("bus presence checked").fractional;
+        let (p_out, q_out) = (fr.p_out, fr.q_out);
         // result·q_out·s_den == p_out·s_den + s_num·q_out  (no inversions).
         let (s_num, s_den) = eval_scalar_fraction(
             ir,
@@ -262,7 +249,7 @@ pub fn verify_air(
             Some(idx) => proof.airgroup_values[idx as usize],
             None => Ext::ZERO,
         };
-        if expected * bv.q_out * s_den != bv.p_out * s_den + s_num * bv.q_out {
+        if expected * q_out * s_den != p_out * s_den + s_num * q_out {
             return Err(MlError::FinalCheck("bus result airgroup value inconsistent with the output fraction".into()));
         }
     }
@@ -299,7 +286,7 @@ pub fn verify_air(
     let w_at_u: Ext = kernels
         .iter()
         .zip(kernel_weights.iter())
-        .map(|(spec, w)| *w * kernel_mle_eval(spec, l, skip_gamma, &lambda_x, &bus_point, &u))
+        .map(|(spec, w)| *w * kernel_mle_eval(spec, l, skip_gamma, &lambda_x, &u))
         .sum();
     if w_at_u.is_zero() {
         return Err(MlError::FinalCheck("batched kernel vanishes at the reduction point".into()));
@@ -655,8 +642,8 @@ mod tests {
         assert!(verify_air(&ir, &p2, &[], None, seed, None).is_err(), "tampered split value");
 
         let mut p3 = prove();
-        p3.bus.as_mut().unwrap().reduction_round_polys[0][0] += Ext::ONE;
-        assert!(verify_air(&ir, &p3, &[], None, seed, None).is_err(), "tampered reduction round");
+        p3.zerocheck_round_polys.last_mut().unwrap()[0] += Ext::ONE;
+        assert!(verify_air(&ir, &p3, &[], None, seed, None).is_err(), "tampered fused round");
 
         let mut p4 = prove();
         let last = p4.bus.as_mut().unwrap().fractional.layer_round_polys.last_mut().unwrap();

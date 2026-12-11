@@ -12,7 +12,7 @@
 use std::collections::HashSet;
 
 use crate::eq::{d_subgroup, eq_evals, lagrange_d, rotate_table};
-use crate::evaluator::{eval_instrs, operand_eval, LeafSource, Val};
+use crate::evaluator::{cone_instrs, eval_instr_list, eval_instrs, operand_eval, LeafSource, Val};
 use crate::hypercube::{fold_mle, Ext};
 use crate::ir::{AirIr, Boundary, Operand, SrcKind};
 use crate::sumcheck::{lagrange_eval, SumcheckOracle};
@@ -80,9 +80,6 @@ pub enum KernelSpec {
     Rot(i32),
     /// `K(y) = eq(y, bits(row))` — discharges `w(row)` corner claims.
     Point(u64),
-    /// `K(y) = eq((y − s) mod 2^n, v)` at the bus input-reduction point `v` —
-    /// discharges the `w̃^{(s)}(v)` claims of the LogUp-GKR final check.
-    BusRot(i32),
 }
 
 pub fn build_kernels(ir: &AirIr) -> Vec<KernelSpec> {
@@ -94,11 +91,13 @@ pub fn build_kernels(ir: &AirIr) -> Vec<KernelSpec> {
     if ir.constraints.iter().any(|c| c.boundary == Boundary::LastRow) {
         kernels.push(KernelSpec::Point(n_rows - 1));
     }
-    // Bus kernels come last so the zerocheck kernel indices are unaffected.
-    if ir.bus.is_some() {
-        kernels.extend(ir.opening_offsets.iter().map(|&s| KernelSpec::BusRot(s)));
-    }
     kernels
+}
+
+/// Round degree of the fused zerocheck + bus-input sumcheck.
+pub fn piop_degree(ir: &AirIr) -> usize {
+    let d = ir.max_constraint_degree as usize;
+    ir.bus.as_ref().map_or(d, |b| d.max((b.max_term_degree as usize).max(1)))
 }
 
 /// Index of the kernel discharging offset-`s` claims.
@@ -106,10 +105,6 @@ pub fn kernel_index_of_offset(ir: &AirIr, offset: i32) -> usize {
     ir.offset_index(offset).expect("offset not in opening_offsets")
 }
 
-/// Index of the bus kernel discharging offset-`s` claims at the bus point.
-pub fn bus_kernel_index_of_offset(kernels: &[KernelSpec], offset: i32) -> usize {
-    kernels.iter().position(|k| *k == KernelSpec::BusRot(offset)).expect("bus kernel missing")
-}
 
 /// Index of the corner kernel for a boundary.
 pub fn kernel_index_of_boundary(ir: &AirIr, kernels: &[KernelSpec], boundary: Boundary) -> usize {
@@ -140,9 +135,8 @@ pub fn constraint_weights(ir: &AirIr, alpha: Ext) -> Vec<Ext> {
 
 /// Prover-side oracle for eq-weighted sumchecks of batched IR expressions:
 /// `G(X) = eq(r,X) · Σ_t w_t · E_t(X)` for weighted root operands `(E_t, w_t)`.
-/// The zerocheck instantiates it with `(C_t, α^t)` over the constraints; the
-/// LogUp-GKR input reduction with the bus-term numerators/denominators
-/// weighted by the term-selector eq table.
+/// The zerocheck instantiates it with `(C_t, α^t)` over the constraints, plus the
+/// LogUp-GKR input layer's numerators/denominators weighted by `β` and the term eq table.
 ///
 /// Keeps one extension-field table per `(column, offset)` leaf.
 /// All tables fold together each round.
@@ -167,6 +161,8 @@ pub struct ZerocheckOracle<'a> {
     proof_values: Vec<Ext>,
     /// Weighted root operands `(E_t, w_t)`; zero weights are dropped.
     roots: Vec<(Operand, Ext)>,
+    /// `roots[..vanishing]` vanish on every row; the rest (bus terms) need `D` evaluated.
+    vanishing: usize,
     /// Degree bound of the batched expression (= round-polynomial degree of
     /// the non-eq factor).
     degree: usize,
@@ -245,6 +241,21 @@ impl LeafSource for TablePoint<'_> {
 impl<'a> ZerocheckOracle<'a> {
     /// The zerocheck instance: roots are the `EveryRow` constraints weighted
     /// by powers of `alpha`.
+    /// The batched every-row constraint roots, weighted by powers of `alpha`.
+    pub fn constraint_roots(ir: &AirIr, alpha: Ext) -> Vec<(Operand, Ext)> {
+        ir.constraints
+            .iter()
+            .zip(constraint_weights(ir, alpha))
+            .filter(|(_, w)| !w.is_zero())
+            .map(|(c, w)| (c.root, w))
+            .collect()
+    }
+
+    /// Append roots that need not vanish row by row (the bus input terms).
+    pub fn push_live_roots(&mut self, roots: impl IntoIterator<Item = (Operand, Ext)>) {
+        self.roots.extend(roots);
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         ir: &'a AirIr,
@@ -260,13 +271,7 @@ impl<'a> ZerocheckOracle<'a> {
         alpha: Ext,
         skip_bits: usize,
     ) -> Self {
-        let roots: Vec<(Operand, Ext)> = ir
-            .constraints
-            .iter()
-            .zip(constraint_weights(ir, alpha))
-            .filter(|(_, w)| !w.is_zero())
-            .map(|(c, w)| (c.root, w))
-            .collect();
+        let roots = Self::constraint_roots(ir, alpha);
         Self::with_roots(
             ir,
             witness,
@@ -285,7 +290,7 @@ impl<'a> ZerocheckOracle<'a> {
     }
 
     /// Generic instance over arbitrary weighted root operands of degree bound
-    /// `degree` (used by the LogUp-GKR input reduction).
+    /// `degree`.
     #[allow(clippy::too_many_arguments)]
     pub fn with_roots(
         ir: &'a AirIr,
@@ -363,6 +368,7 @@ impl<'a> ZerocheckOracle<'a> {
             air_values: air_values.to_vec(),
             airgroup_values: airgroup_values.to_vec(),
             proof_values: proof_values.to_vec(),
+            vanishing: roots.len(),
             roots,
             degree,
             rounds_left: ir.n_bits as usize,
@@ -373,8 +379,8 @@ impl<'a> ZerocheckOracle<'a> {
     /// Univariate-skip round 0: the polynomial `g(X) = Σ_y C̃(X,y)·eq(y, r_{l+1..m})` of
     /// degree `d·(2^l − 1)`, as its evaluations at `Z = 0, 1, …, deg`.
     ///
-    /// On the `2^l` points of `D` every row is Boolean, so `g` vanishes there for a satisfying
-    /// witness and those nodes are not evaluated; the remaining nodes are base-field coset points,
+    /// On the `2^l` points of `D` the constraints vanish for a satisfying witness, so only the
+    /// live (bus) roots are evaluated there; the remaining nodes are base-field coset points,
     /// so each column's `D`-lift stays in the base field and the IR runs in base arithmetic.
     pub fn skip_round_evals(&self) -> Vec<Ext> {
         let l = self.skip_bits;
@@ -426,14 +432,55 @@ impl<'a> ZerocheckOracle<'a> {
                 *e += *p;
             }
         }
-        // v vanishes on D for a satisfying witness; then the coset nodes.
-        let mut node_vals = vec![Ext::ZERO; np];
+        // The constraints vanish on D for a satisfying witness; the live roots do not.
+        let mut node_vals = self.live_d_values();
         node_vals.extend_from_slice(&evaluated);
 
         // Resample onto Z = 0..deg (the format the verifier interpolates).
         let mut nodes: Vec<Ext> = d_pts.iter().map(|&dp| Ext::from_base(dp)).collect();
         nodes.extend_from_slice(&extra_nodes);
         (0..n_pts).map(|k| lagrange_eval(&nodes, &node_vals, Ext::from_base(Goldilocks::from_u64(k as u64)))).collect()
+    }
+
+    /// `Σ_x eq(x, r_{l+1..m})·Σ_live w·root(p, x)` at each `p ∈ D`, where the lift is the row itself.
+    fn live_d_values(&self) -> Vec<Ext> {
+        let np = 1usize << self.skip_bits;
+        let live = &self.roots[self.vanishing..];
+        if live.is_empty() {
+            return vec![Ext::ZERO; np];
+        }
+        let base = match &self.tables {
+            Tables::Base(t) => t,
+            Tables::Ext(_) => panic!("skip_round_evals must run before any bind"),
+        };
+        let cone = cone_instrs(self.ir, live.iter().map(|(op, _)| op));
+        let partials = crate::par::map_chunks(self.eq_suffix.len(), |start, end| {
+            let mut acc = vec![Ext::ZERO; np];
+            let mut vals = vec![Val::zero(); base.len()];
+            let mut temps: Vec<Val> = Vec::new();
+            for x in start..end {
+                for (p, acc_p) in acc.iter_mut().enumerate() {
+                    for (t, table) in base.iter().enumerate() {
+                        vals[t] = Val::B(table[x * np + p]);
+                    }
+                    let src = self.table_point(&vals);
+                    eval_instr_list(self.ir, &src, &mut temps, &cone);
+                    let mut c = Val::zero();
+                    for (root, w) in live {
+                        c = c + Val::E(*w) * operand_eval(self.ir, &src, &temps, root);
+                    }
+                    *acc_p += self.eq_suffix[x] * c.to_ext();
+                }
+            }
+            acc
+        });
+        let mut out = vec![Ext::ZERO; np];
+        for partial in partials {
+            for (o, p) in out.iter_mut().zip(partial.iter()) {
+                *o += *p;
+            }
+        }
+        out
     }
 
     /// Bind the univariate-skip block to `γ`: collapse the first `l` variables of
@@ -692,49 +739,6 @@ impl LeafSource for ClaimsAtCorner<'_> {
     fn custom(&self, commit: u8, col: u32, row_offset: i32) -> Val {
         assert_eq!(row_offset, 0, "boundary constraints must not reference shifted columns");
         Val::E(self.claims[global_custom_col(self.ir, commit, col)][self.kernel])
-    }
-}
-
-/// Verifier-side leaf source for the LogUp-GKR input-reduction final check:
-/// reads the claimed openings at the bus point `v`, mapping a column's row
-/// offset to its `BusRot` kernel.
-pub struct ClaimsAtBusPoint<'a> {
-    pub ir: &'a AirIr,
-    pub kernels: &'a [KernelSpec],
-    pub claims: &'a [Vec<Ext>],
-    pub publics: &'a [Ext],
-    pub challenges: &'a [Ext],
-    pub air_values: &'a [Ext],
-    pub airgroup_values: &'a [Ext],
-    pub proof_values: &'a [Ext],
-}
-
-impl LeafSource for ClaimsAtBusPoint<'_> {
-    fn witness(&self, stage: u8, col: u32, row_offset: i32) -> Val {
-        Val::E(self.claims[global_col(self.ir, stage, col)][bus_kernel_index_of_offset(self.kernels, row_offset)])
-    }
-    fn constant(&self, col: u32, row_offset: i32) -> Val {
-        Val::E(self.claims[global_const_col(self.ir, col)][bus_kernel_index_of_offset(self.kernels, row_offset)])
-    }
-    fn public(&self, idx: u32) -> Val {
-        Val::E(self.publics[idx as usize])
-    }
-    fn challenge(&self, idx: u32) -> Val {
-        Val::E(self.challenges[idx as usize])
-    }
-    fn air_value(&self, idx: u32) -> Val {
-        Val::E(self.air_values[idx as usize])
-    }
-    fn airgroup_value(&self, idx: u32) -> Val {
-        Val::E(self.airgroup_values[idx as usize])
-    }
-    fn proof_value(&self, idx: u32) -> Val {
-        Val::E(self.proof_values[idx as usize])
-    }
-    fn custom(&self, commit: u8, col: u32, row_offset: i32) -> Val {
-        Val::E(
-            self.claims[global_custom_col(self.ir, commit, col)][bus_kernel_index_of_offset(self.kernels, row_offset)],
-        )
     }
 }
 

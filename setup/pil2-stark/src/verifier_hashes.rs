@@ -546,19 +546,7 @@ pub fn ml_verifier_hashes_with(ir: &proofman_multilinear::AirIr, opening: &MlOpe
     t.put(DIGEST_SIZE * (ir.n_stages() as u64).saturating_sub(1));
     t.put(ext * ir.airvalue_stages.iter().filter(|&&s| s > 1).count() as u64);
     t.put(ext * ir.airgroupvalue_stages.len() as u64);
-    for _ in 0..=n_piop {
-        t.get_field(); // r, alpha
-    }
-    let d = ir.max_constraint_degree as u64;
-    let l = p.univariate_skip_bits as u64;
-    if l > 0 {
-        t.put(ext * (d * ((1 << l) - 1) + 1));
-        t.get_field();
-    }
-    for _ in l..n_piop {
-        t.put(ext * d);
-        t.get_field();
-    }
+    // The GKR walk runs first; its row point is the zerocheck's r.
     if let Some(bus) = &ir.bus {
         let cap = bus.terms.len().next_power_of_two() as u64;
         let k = cap.trailing_zeros() as u64 + n_piop;
@@ -572,11 +560,23 @@ pub fn ml_verifier_hashes_with(ir: &proofman_multilinear::AirIr, opening: &MlOpe
             t.put(4 * ext);
             t.get_field();
         }
-        t.get_field();
-        for _ in 0..n_piop {
-            t.put(ext * (bus.max_term_degree as u64).max(1));
-            t.get_field();
+        t.get_field(); // mu
+        t.get_field(); // alpha
+        t.get_field(); // beta
+    } else {
+        for _ in 0..=n_piop {
+            t.get_field(); // r, alpha
         }
+    }
+    let d = proofman_multilinear::piop_degree(ir) as u64;
+    let l = p.univariate_skip_bits as u64;
+    if l > 0 {
+        t.put(ext * (d * ((1 << l) - 1) + 1));
+        t.get_field();
+    }
+    for _ in l..n_piop {
+        t.put(ext * d);
+        t.get_field();
     }
     t.put(ext * ir.total_cols() as u64 * build_kernels(ir).len() as u64);
     grind(&mut t, &mut counts.grinding, p.grinding.batching);

@@ -187,6 +187,41 @@ pub fn eval_instrs<S: LeafSource>(ir: &AirIr, src: &S, temps: &mut Vec<Val>) {
     }
 }
 
+/// Indices of the instructions in the dependency cone of `roots`, in program order.
+pub fn cone_instrs<'o>(ir: &AirIr, roots: impl IntoIterator<Item = &'o Operand>) -> Vec<usize> {
+    let mut needed = vec![false; ir.instrs.len()];
+    let mut stack: Vec<usize> = roots.into_iter().filter(|r| r.kind == SrcKind::Temp).map(|r| r.idx as usize).collect();
+    while let Some(i) = stack.pop() {
+        if needed[i] {
+            continue;
+        }
+        needed[i] = true;
+        let instr = &ir.instrs[i];
+        for op in [&instr.a, &instr.b] {
+            if op.kind == SrcKind::Temp {
+                stack.push(op.idx as usize);
+            }
+        }
+    }
+    (0..ir.instrs.len()).filter(|&i| needed[i]).collect()
+}
+
+/// [`eval_instrs`] restricted to `list` (from [`cone_instrs`]).
+pub fn eval_instr_list<S: LeafSource>(ir: &AirIr, src: &S, temps: &mut Vec<Val>, list: &[usize]) {
+    temps.resize(ir.n_temps as usize, Val::zero());
+    for &i in list {
+        let instr = &ir.instrs[i];
+        let a = operand_value(ir, src, temps, &instr.a);
+        let v = match instr.op {
+            Op::Add => a + operand_value(ir, src, temps, &instr.b),
+            Op::Sub => a - operand_value(ir, src, temps, &instr.b),
+            Op::Mul => a * operand_value(ir, src, temps, &instr.b),
+            Op::Neg => -a,
+        };
+        temps[instr.dst as usize] = v;
+    }
+}
+
 /// Value of constraint `c_idx` after [`eval_instrs`] has run.
 pub fn constraint_value<S: LeafSource>(ir: &AirIr, src: &S, temps: &[Val], c_idx: usize) -> Val {
     operand_value(ir, src, temps, &ir.constraints[c_idx].root)

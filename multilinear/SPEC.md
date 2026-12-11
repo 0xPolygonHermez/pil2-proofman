@@ -38,7 +38,7 @@ The setup refuses an AIR unless both of these reach 128 bits:
 - the WHIR soundness (`Pcs::total_security_bits`);
 - the PIOP soundness (`ml_piop_security_bits`, Schwartz–Zippel over `E`). This
   covers the zerocheck (α batching, the `eq(r,·)` zero test, the skip round and
-  the Gruen rounds), the LogUp-GKR walk and its input reduction, and the opening
+  the Gruen rounds, fused with the LogUp-GKR input layer), the GKR walk, and the opening
   reduction (γ batching and its rounds). It comes to about 180 bits.
 
 ## 2. Hash family
@@ -124,14 +124,16 @@ SelfContained  (a proof on its own)
 then
     absorb  custom roots
     absorb  air values of stage ≥ 2; every airgroup value (the bus result included)
-squeeze r ∈ E^n, α
-zerocheck:
-    if l = skip bits > 0:  absorb v (d·(2^l−1)+1 evals at Z=0..);  squeeze γ_skip
-    n−l Gruen rounds:      absorb [g(1)..g(d)]; squeeze λ_t
 bus (LogUp-GKR, if the AIR has one):
     absorb p_out, q_out
     per layer j = 0..K−1:  squeeze λ; j rounds {absorb [h(1),h(2)]; squeeze}; absorb 4 split values; squeeze μ
-    squeeze μ (p/q batching); n rounds {absorb [h(1)..h(d)]; squeeze}     → point v
+    squeeze μ (p/q batching)                       → input point (u_term ‖ u_row)
+r = u_row with a bus, else squeeze r ∈ E^n;  squeeze α;  squeeze β (bus only)
+zerocheck, fused with the bus input layer (degree d = max(constraint, bus term)):
+    Σ_x eq(r,x)·[Σ_t α^t C_t(x) + β·Σ_t c_t·(Num_t(x) + μ·Den_t(x))] = β·(p̂ + μ·q̂ − μ·pad)
+    with c_t = eq(bits(t), u_term) and pad the padded terms' (0/1) weight
+    if l = skip bits > 0:  absorb v (d·(2^l−1)+1 evals at Z=0..);  squeeze γ_skip
+    n−l Gruen rounds:      absorb [g(1)..g(d)]; squeeze λ_t
 absorb  claims: for each column (global order), its value under each kernel
 grind   batching bits
 squeeze δ, γ
@@ -146,8 +148,8 @@ tail: n−Σk rounds: absorb [g(1), g(2)]; squeeze
 
 `K = n + log₂(next_pow2(#bus terms))`. Kernels come in canonical order: one
 `Rot(s)` per opening offset, `Point(0)` if there is a first-row constraint,
-`Point(N−1)` if there is a last-row one, then one `BusRot(s)` per offset if
-there is a bus (`zerocheck::build_kernels`).
+`Point(N−1)` if there is a last-row one (`zerocheck::build_kernels`). The bus
+terms read the same `Rot(s)` claims as the constraints.
 
 Squeezing the stage-2 challenges right after the global challenge is what
 proofman's `set_global_challenge` does, so a multilinear and a univariate
@@ -165,7 +167,7 @@ On block 1 the verifier opens every stage leaf `p` and rebuilds Φ's fibre as
 | `airgroup_id, air_id, n_bits` | statement |
 | `stage_roots`, `const_root`, `custom_roots` | commitments (§4) |
 | `zerocheck_round_polys` | the skip round (if `l > 0`), then `n−l` Gruen rounds |
-| `bus` | `BusProof` (GKR layers + input reduction), if there is a bus |
+| `bus` | `BusProof` (the GKR layers), if there is a bus |
 | `claims[col][kernel]` | `w̃_col` under each kernel; corner kernels are plain trace reads |
 | `batching_nonce` | §5 |
 | `reduction_round_polys` | `n × [g(1), g(2)]` |
@@ -184,11 +186,11 @@ On block 1 the verifier opens every stage leaf `p` and rebuilds Φ's fibre as
 
 1. Shape: the proof against the IR.
 2. Transcript replay (§5).
-3. Zerocheck: the round checks, then the final claim against the IR evaluated on
-   the claims matrix.
-4. Boundary constraints on the corner claims.
-5. Bus: the GKR layer checks; the reduction claim against the claims at the
-   `BusRot` kernels; `result·q_out·s_den == p_out·s_den + s_num·q_out`.
+3. Bus: the GKR layer checks, which give the fused zerocheck its point and target.
+4. Zerocheck: the round checks, then the final claim against the constraints and
+   the β-weighted bus terms evaluated on the claims matrix.
+5. Boundary constraints on the corner claims; the bus result
+   `result·q_out·s_den == p_out·s_den + s_num·q_out`.
 6. Opening reduction: `σ = Σ δ^c γ^k claims[c][k]`, then `n` round checks, then
    `Φ̃(u) = claim / W̃(u)` with `W̃(u) = Σ γ^k·K̃_k(u)`, each kernel MLE in closed form.
 7. WHIR:
@@ -201,7 +203,6 @@ On block 1 the verifier opens every stage leaf `p` and rebuilds Φ's fibre as
 
 ## 8. Not yet part of the format
 
-- **Format changes deferred on purpose.** Both would land behind a version bump:
-  - targeted claims instead of the full `cols × kernels` matrix;
-  - fusing the GKR input layer with the zerocheck (one point instead of two).
+- **Format changes deferred on purpose.** It would land behind a version bump:
+  - targeted claims instead of the full `cols × kernels` matrix.
 - **Zero knowledge.** There is no masking, as in the univariate prover.

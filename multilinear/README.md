@@ -45,19 +45,19 @@ verifier. This README is a guided tour of the code.
 1. **Commit** each stage matrix fibre-packed: leaf `j` holds the `2^k₁` codeword
    rows that WHIR's first fold combines. The constant tree is built at setup
    (`<AIR>.mlconst.bin`).
-2. **Zerocheck.** It proves `Σ_x eq(r,x)·Σ_t α^t C_t(x) = 0` over the
-   hypercube. With `l` skip bits, the first round collapses `l` variables into a
-   univariate round over a subgroup of size 2^l. For a satisfying witness, that
-   polynomial vanishes on the subgroup, so it is only evaluated on the extra
-   nodes and in the base field. The zerocheck ends at a point λ, and the
-   verifier needs the columns there, shifted ones included.
-3. **Bus (LogUp-GKR).** The terms `num/den` of every row form the leaves of a
-   fraction tree. The GKR walk reduces the output `p_out/q_out` to claims on the
-   leaves. A sumcheck over the terms turns those into column claims at another
-   point, `v`. The bus result is an airgroup value, checked against `p_out/q_out`.
+2. **Bus (LogUp-GKR).** The terms `num/den` of every row form the leaves of a
+   fraction tree. The GKR walk reduces the output `p_out/q_out` to a claim on
+   the leaves at a point `(u_term ‖ u_row)`. The bus result is an airgroup
+   value, checked against `p_out/q_out`.
+3. **Zerocheck, fused with the bus input layer.** With `r = u_row`, one
+   sumcheck proves `Σ_x eq(r,x)·[Σ_t α^t C_t(x) + β·Σ_t c_t·(Num_t + μ·Den_t)(x)]`
+   equals the leaf claim. With `l` skip bits, the first round collapses `l`
+   variables into a univariate round over a subgroup of size 2^l; the
+   constraints vanish there, so only the bus terms are evaluated on it. It ends
+   at one point λ, where the verifier needs the columns, shifted ones included.
 4. **Opening reduction.**
    - Every claim is a column times a kernel: `Rot(s)` at λ, `Point(row)` for
-     boundary constraints, and `BusRot(s)` at `v`.
+     boundary constraints.
    - The prover sends the whole `claims[col][kernel]` matrix and grinds.
    - The verifier draws δ (columns) and γ (kernels).
    - A product sumcheck `Σ_b Φ(b)·W(b) = σ`, with Φ = Σ δ^c w_c, reduces

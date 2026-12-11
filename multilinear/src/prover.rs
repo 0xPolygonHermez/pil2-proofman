@@ -6,14 +6,14 @@ use proofman_util::{timer_start_debug, timer_stop_and_log_debug};
 
 use crate::pcs::{combine_columns, PcsCommitment, PcsOpening};
 use crate::pcs::{MlPcs, Pcs};
-use crate::eq::{eq_evals, rotate_table, skip_kernel_table};
+use crate::eq::{rotate_table, skip_kernel_table};
 use crate::error::MlError;
 use crate::hypercube::{dot_base_ext, Ext};
 use crate::ir::AirIr;
 use crate::logup_gkr::{BusProof, BusProver};
 use crate::sumcheck::{ProductOracle, SumcheckOracle};
 use crate::transcript::MlTranscript;
-use crate::zerocheck::{build_kernels, KernelSpec, ZerocheckOracle};
+use crate::zerocheck::{build_kernels, piop_degree, KernelSpec, ZerocheckOracle};
 
 /// A multilinear STARK proof for one AIR instance.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -259,13 +259,28 @@ pub fn prove_air(
 
     absorb_late_values(&mut transcript, ir, air_values, airgroup_values);
 
-    // --- Step 2: Constraint Zerocheck ---
+    // --- Step 2: LogUp-GKR walk first; its row point is the zerocheck's `r`.
+    timer_start_debug!(ML_PROVE_BUS_WALK);
+    let (bus_proof, bus_input) = match (&ir.bus, &bus_prover) {
+        (Some(bus), Some(bp)) => {
+            let (proof, input) = bp.prove(ir, bus, &mut transcript);
+            (Some(proof), Some(input))
+        }
+        _ => (None, None),
+    };
+    timer_stop_and_log_debug!(ML_PROVE_BUS_WALK);
+
+    // --- Step 3: one sumcheck for the constraints and the bus input layer ---
     let l = ir.params.univariate_skip_bits.min(m);
-    let r = transcript.challenges(m);
+    let r = match &bus_input {
+        Some(b) => b.u_row.clone(),
+        None => transcript.challenges(m),
+    };
     let alpha = transcript.challenge();
+    let beta = if bus_input.is_some() { transcript.challenge() } else { Ext::ZERO };
 
     timer_start_debug!(ML_PROVE_ZEROCHECK_SETUP);
-    let mut oracle = ZerocheckOracle::new(
+    let mut oracle = ZerocheckOracle::with_roots(
         ir,
         witness,
         consts,
@@ -276,12 +291,15 @@ pub fn prove_air(
         airgroup_values,
         proof_values,
         &r,
-        alpha,
+        ZerocheckOracle::constraint_roots(ir, alpha),
+        piop_degree(ir),
         l,
     );
+    if let (Some(bus), Some(b)) = (&ir.bus, &bus_input) {
+        oracle.push_live_roots(b.roots(bus, beta));
+    }
     timer_stop_and_log_debug!(ML_PROVE_ZEROCHECK_SETUP);
 
-    // Compute the univariate skip polynomial
     timer_start_debug!(ML_PROVE_ZEROCHECK_ROUNDS);
     let mut zerocheck_round_polys = Vec::with_capacity(m - l + 1);
     let mut skip_gamma = Ext::ZERO;
@@ -293,7 +311,6 @@ pub fn prove_air(
         zerocheck_round_polys.push(v);
     }
 
-    // Compute the remaining rounds of the zerocheck protocol.
     let mut lambda_x = Vec::with_capacity(m - l);
     for _ in 0..(m - l) {
         let evals = oracle.round_evals();
@@ -304,31 +321,8 @@ pub fn prove_air(
         zerocheck_round_polys.push(sent);
         lambda_x.push(ch);
     }
+    drop(oracle);
     timer_stop_and_log_debug!(ML_PROVE_ZEROCHECK_ROUNDS);
-
-    // --- Step 2b: LogUp-GKR bus phase — the walk over the fraction tree plus
-    // the input-layer reduction, terminating in column claims at `v`.
-    timer_start_debug!(ML_PROVE_BUS_WALK);
-    let (bus_proof, bus_point) = match (&ir.bus, &bus_prover) {
-        (Some(bus), Some(bp)) => {
-            let (proof, v) = bp.prove(
-                ir,
-                bus,
-                witness,
-                consts,
-                customs,
-                publics,
-                challenges,
-                air_values,
-                airgroup_values,
-                proof_values,
-                &mut transcript,
-            );
-            (Some(proof), v)
-        }
-        _ => (None, Vec::new()),
-    };
-    timer_stop_and_log_debug!(ML_PROVE_BUS_WALK);
 
     // --- Step 3: Opening Reductions ---
     timer_start_debug!(ML_PROVE_CLAIMS);
@@ -339,7 +333,7 @@ pub fn prove_air(
     // When s=0, K_{rot^0}(X,Y) = eq_m(X,Y), the identity kernel.
     let kernels = build_kernels(ir);
     let kernel_tables: Vec<Vec<Ext>> =
-        crate::par::map_slice(&kernels, |k| kernel_table(k, l, skip_gamma, &lambda_x, &bus_point));
+        crate::par::map_slice(&kernels, |k| kernel_table(k, l, skip_gamma, &lambda_x));
 
     // Compute the RHS of the linear relation:
     //      w_j^{(s)}(λ) = ∑_c w_j(c)·K_{rot^s}(c, λ)
@@ -359,7 +353,7 @@ pub fn prove_air(
             .map(|(spec, table)| match spec {
                 // Corner claims are plain trace reads; no need for the dot product.
                 KernelSpec::Point(row) => Ext::from_base(col[*row as usize]),
-                KernelSpec::Rot(_) | KernelSpec::BusRot(_) => dot_base_ext(col, table),
+                KernelSpec::Rot(_) => dot_base_ext(col, table),
             })
             .collect()
     });
@@ -492,8 +486,7 @@ pub fn stage2_challenges(ir: &AirIr, global_challenge: Ext) -> Vec<Ext> {
 }
 
 /// The kernel's table over the hypercube `{0,1}^m` (prover side).
-/// `bus_point` is the LogUp-GKR input-reduction point `v` (empty without a bus).
-pub(crate) fn kernel_table(spec: &KernelSpec, l: usize, gamma: Ext, lambda_x: &[Ext], bus_point: &[Ext]) -> Vec<Ext> {
+pub(crate) fn kernel_table(spec: &KernelSpec, l: usize, gamma: Ext, lambda_x: &[Ext]) -> Vec<Ext> {
     match spec {
         KernelSpec::Rot(s) => {
             let base = skip_kernel_table(l, gamma, lambda_x);
@@ -507,14 +500,6 @@ pub(crate) fn kernel_table(spec: &KernelSpec, l: usize, gamma: Ext, lambda_x: &[
             let mut t = vec![Ext::ZERO; 1 << (l + lambda_x.len())];
             t[*row as usize] = Ext::ONE;
             t
-        }
-        KernelSpec::BusRot(s) => {
-            let base = eq_evals(bus_point);
-            if *s == 0 {
-                base
-            } else {
-                rotate_table(&base, *s as i64)
-            }
         }
     }
 }
