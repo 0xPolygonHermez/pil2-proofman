@@ -114,6 +114,7 @@ TEST(GOLDILOCKS_TEST, ntt_gpu_colmajor_shapes)
         {19, 20, 3},  {19, 21, 3},  {18, 22, 5},  {6, 20, 3},   // three passes
         {21, 22, 3},  {22, 23, 2},
         {19, 21, 40}, {20, 22, 9},  {21, 22, 5},                // several iNTT batches and forward sub-chunks
+        {23, 24, 2},  {18, 22, 3},                              // largest basic shape, vadcop_final
     };
     // Second pass with a helper stream attached: the batches alternate over two streams and the raw
     // words must not change.
@@ -717,6 +718,122 @@ TEST(GOLDILOCKS_TEST, ntt_gpu_lde_backends_equivalent)
         }
     }
 
+    CHECKCUDAERR(cudaStreamDestroy(stream));
+    NTTGoldilocksGPU::freeConstants();
+}
+
+// The ColMajor forward and inverse transforms against the CPU reference at the sizes the prover runs
+// (2^19 to 2^24, three-pass), one column and an odd batch.
+TEST(GOLDILOCKS_TEST, ntt_gpu_colmajor_prover_sizes)
+{
+    uint32_t gpu_id = 0;
+    cudaGetDevice((int*)&gpu_id);
+    NTTGoldilocksGPU gpu_ntt(24, 1, &gpu_id);
+    cudaStream_t stream;
+    CHECKCUDAERR(cudaStreamCreate(&stream));
+
+    for (uint64_t n_bits : {20, 21, 22, 23, 24}) {
+        for (uint64_t nCols : {1, 3}) {
+            SCOPED_TRACE("n_bits=" + std::to_string(n_bits) + " nCols=" + std::to_string(nCols));
+            const uint64_t N = 1ULL << n_bits;
+            std::vector<Goldilocks::Element> h_in(N * nCols), h_ref(N * nCols), h_out(N * nCols);
+            uint64_t x = 0x9E3779B97F4A7C15ULL + n_bits * 7 + nCols;
+            for (auto &e : h_in) {
+                x = x * 6364136223846793005ULL + 1442695040888963407ULL;
+                e = Goldilocks::fromU64(x);
+            }
+            NTT_Goldilocks cpu_ntt(N);
+            gl64_t *d_a;
+            CHECKCUDAERR(cudaMalloc((void**)&d_a, N * nCols * sizeof(gl64_t)));
+            for (int inverse = 0; inverse < 2; inverse++) {
+                for (uint64_t c = 0; c < nCols; c++) {
+                    if (inverse) cpu_ntt.INTT(&h_ref[c * N], &h_in[c * N], N);
+                    else         cpu_ntt.NTT(&h_ref[c * N], &h_in[c * N], N);
+                }
+                CHECKCUDAERR(cudaMemcpy(d_a, h_in.data(), N * nCols * sizeof(gl64_t), cudaMemcpyHostToDevice));
+                if (inverse) gpu_ntt.inttColMajor(d_a, n_bits, nCols, stream);
+                else         gpu_ntt.nttColMajor(d_a, n_bits, nCols, stream);
+                CHECKCUDAERR(cudaStreamSynchronize(stream));
+                CHECKCUDAERR(cudaMemcpy(h_out.data(), d_a, N * nCols * sizeof(gl64_t), cudaMemcpyDeviceToHost));
+                for (uint64_t i = 0; i < N * nCols; i++)
+                    ASSERT_EQ(Goldilocks::toU64(h_out[i]), Goldilocks::toU64(h_ref[i]))
+                        << (inverse ? "INTT" : "NTT") << " mismatch at col=" << i / N << " row=" << i % N;
+            }
+            CHECKCUDAERR(cudaFree(d_a));
+        }
+    }
+    CHECKCUDAERR(cudaStreamDestroy(stream));
+    NTTGoldilocksGPU::freeConstants();
+}
+
+// computeQColMajor against the CPU flow of Starks::computeQ (starkpil/starks.hpp): q is qDim columns
+// evaluated on the coset g * <w_NQ> (NQ = NExt >> qStepLg); its coefficients are split into qDeg pieces
+// of N, piece p scaled by shiftIn^p, zero-padded to NExt and evaluated by a forward NTT. cmQ column
+// p * qDim + k holds piece p of component k. Shapes: the prover's (basic qDeg 2 blowup 2, recursive
+// qDeg 4 blowup 4, vadcop_final qDeg 7 blowup 16 with qStepLg 1) small and at full size.
+TEST(GOLDILOCKS_TEST, ntt_gpu_computeq_colmajor)
+{
+    uint32_t gpu_id = 0;
+    cudaGetDevice((int*)&gpu_id);
+    NTTGoldilocksGPU gpu_ntt(24, 1, &gpu_id);
+    cudaStream_t stream;
+    CHECKCUDAERR(cudaStreamCreate(&stream));
+    constexpr uint64_t qDim = 3;
+
+    struct Shape { uint64_t n_bits, n_bits_ext, qDeg; };
+    const Shape shapes[] = {
+        {10, 11, 2}, {10, 12, 4}, {10, 14, 7}, {12, 14, 3},
+        {19, 20, 2}, {19, 21, 4}, {18, 22, 7}, {21, 22, 2}, {22, 23, 2},
+    };
+    for (const Shape &sh : shapes) {
+        SCOPED_TRACE("computeQ " + std::to_string(sh.n_bits) + "->" + std::to_string(sh.n_bits_ext) +
+                     " qDeg=" + std::to_string(sh.qDeg));
+        uint32_t lgQDeg = 0;
+        while ((1ull << lgQDeg) < sh.qDeg) lgQDeg++;
+        const uint64_t lgBlowup = sh.n_bits_ext - sh.n_bits;
+        const uint32_t qStepLg = lgBlowup > lgQDeg ? (uint32_t)(lgBlowup - lgQDeg) : 0;
+        const uint64_t N = 1ULL << sh.n_bits, NExt = 1ULL << sh.n_bits_ext, NQ = NExt >> qStepLg;
+        const uint64_t nCols = sh.qDeg * qDim;
+        ASSERT_LE(sh.qDeg * N, NQ);
+
+        std::vector<Goldilocks::Element> h_q(NQ * qDim);
+        uint64_t x = 0x243F6A8885A308D3ULL + sh.n_bits * 131 + sh.qDeg;
+        for (auto &e : h_q) {
+            x = x * 6364136223846793005ULL + 1442695040888963407ULL;
+            e = Goldilocks::fromU64(x);
+        }
+
+        // CPU reference, column by column.
+        const Goldilocks::Element shiftIn = Goldilocks::exp(Goldilocks::inv(Goldilocks::shift()), N);
+        std::vector<Goldilocks::Element> h_pad(NExt * nCols, Goldilocks::zero()), h_ref(NExt * nCols), coef(NQ);
+        NTT_Goldilocks cpu_q(NQ), cpu_ext(NExt);
+        for (uint64_t k = 0; k < qDim; k++) {
+            cpu_q.INTT(coef.data(), &h_q[k * NQ], NQ);
+            Goldilocks::Element s = Goldilocks::one();
+            for (uint64_t p = 0; p < sh.qDeg; p++) {
+                Goldilocks::Element *col = &h_pad[(p * qDim + k) * NExt];
+                for (uint64_t i = 0; i < N; i++) col[i] = coef[p * N + i] * s;
+                s = s * shiftIn;
+            }
+        }
+        for (uint64_t c = 0; c < nCols; c++) cpu_ext.NTT(&h_ref[c * NExt], &h_pad[c * NExt], NExt);
+
+        // GPU: q at offset 0 (NExt * qDim reserved, as in the prover), cmQ above it.
+        const uint64_t offset_q = 0, offset_cmQ = NExt * qDim;
+        gl64_t *d_aux;
+        CHECKCUDAERR(cudaMalloc((void**)&d_aux, (offset_cmQ + NExt * nCols) * sizeof(gl64_t)));
+        CHECKCUDAERR(cudaMemset(d_aux + offset_cmQ, 0xCD, NExt * nCols * sizeof(gl64_t)));   // nothing may rely on zeroed cmQ
+        CHECKCUDAERR(cudaMemcpy(d_aux + offset_q, h_q.data(), NQ * qDim * sizeof(gl64_t), cudaMemcpyHostToDevice));
+        gpu_ntt.computeQColMajor(offset_cmQ, offset_q, sh.qDeg, qDim, shiftIn, sh.n_bits, sh.n_bits_ext, nCols,
+                                 d_aux, stream, qStepLg);
+        CHECKCUDAERR(cudaStreamSynchronize(stream));
+        std::vector<Goldilocks::Element> h_out(NExt * nCols);
+        CHECKCUDAERR(cudaMemcpy(h_out.data(), d_aux + offset_cmQ, NExt * nCols * sizeof(gl64_t), cudaMemcpyDeviceToHost));
+        CHECKCUDAERR(cudaFree(d_aux));
+        for (uint64_t i = 0; i < NExt * nCols; i++)
+            ASSERT_EQ(Goldilocks::toU64(h_out[i]), Goldilocks::toU64(h_ref[i]))
+                << "cmQ mismatch at col=" << i / NExt << " row=" << i % NExt;
+    }
     CHECKCUDAERR(cudaStreamDestroy(stream));
     NTTGoldilocksGPU::freeConstants();
 }
