@@ -74,30 +74,6 @@ pub fn compute_const_tree_c(
     root
 }
 
-pub fn generate_fflonk_zkey_c(r1cs_file: &str, ptau_file: &str, zkey_file: &str) -> i32 {
-    let c_r1cs = CString::new(r1cs_file).unwrap();
-    let c_ptau = CString::new(ptau_file).unwrap();
-    let c_zkey = CString::new(zkey_file).unwrap();
-    unsafe { fflonk_setup_c(c_r1cs.as_ptr(), c_ptau.as_ptr(), c_zkey.as_ptr()) }
-}
-
-pub fn generate_plonk_zkey_c(r1cs_file: &str, ptau_file: &str, zkey_file: &str) -> i32 {
-    let c_r1cs = CString::new(r1cs_file).unwrap();
-    let c_ptau = CString::new(ptau_file).unwrap();
-    let c_zkey = CString::new(zkey_file).unwrap();
-    unsafe { plonk_setup_c(c_r1cs.as_ptr(), c_ptau.as_ptr(), c_zkey.as_ptr()) }
-}
-
-/// Plonkish gate counts (constraints, additions) for an r1cs file — no ptau
-/// needed. Returns `None` if the file could not be processed.
-pub fn get_plonk_circuit_stats_c(r1cs_file: &str) -> Option<(u64, u64)> {
-    let c_r1cs = CString::new(r1cs_file).unwrap();
-    let mut n_constraints: u64 = 0;
-    let mut n_additions: u64 = 0;
-    let ret = unsafe { plonk_circuit_stats_c(c_r1cs.as_ptr(), &mut n_constraints, &mut n_additions) };
-    (ret == 0).then_some((n_constraints, n_additions))
-}
-
 pub fn initialize_agg_readiness_tracker_c() {
     unsafe {
         initialize_agg_readiness_tracker();
@@ -288,28 +264,6 @@ pub fn pack_const_pols_c(pStarkinfo: *mut c_void, pConstPols: *mut u8, constFile
     }
 }
 
-pub fn tile_const_pols_c(
-    pStarkInfo: *mut c_void,
-    pConstPols: *mut u8,
-    constFile: &str,
-    pConstTree: *mut u8,
-    constTreeFile: &str,
-    unified_buffer_gpu: *mut c_void,
-) {
-    let const_file_cstr: CString = CString::new(constFile).unwrap();
-    let const_tree_file_cstr: CString = CString::new(constTreeFile).unwrap();
-    unsafe {
-        tile_const_pols(
-            pStarkInfo,
-            pConstPols as *mut std::os::raw::c_void,
-            const_file_cstr.as_ptr() as *mut std::os::raw::c_char,
-            pConstTree as *mut std::os::raw::c_void,
-            const_tree_file_cstr.as_ptr() as *mut std::os::raw::c_char,
-            unified_buffer_gpu,
-        );
-    }
-}
-
 pub fn prepare_blocks_c(pol: *mut u64, N: u64, nCols: u64, unified_buffer_gpu: *mut c_void) {
     unsafe {
         prepare_blocks(pol, N, nCols, unified_buffer_gpu);
@@ -332,16 +286,6 @@ pub fn calculate_const_tree_c(
     }
 }
 
-pub fn calculate_const_tree_bn128_c(pStarkInfo: *mut c_void, pConstPols: *mut u8, pConstPolsTreeAddress: *mut u8) {
-    unsafe {
-        calculate_const_tree_bn128(
-            pStarkInfo,
-            pConstPols as *mut std::os::raw::c_void,
-            pConstPolsTreeAddress as *mut std::os::raw::c_void,
-        );
-    }
-}
-
 pub fn write_const_tree_c(pStarkInfo: *mut c_void, pConstPolsTreeAddress: *mut u8, tree_filename: &str) {
     unsafe {
         let tree_filename: CString = CString::new(tree_filename).unwrap();
@@ -351,30 +295,6 @@ pub fn write_const_tree_c(pStarkInfo: *mut c_void, pConstPolsTreeAddress: *mut u
             pConstPolsTreeAddress as *mut std::os::raw::c_void,
             tree_filename.as_ptr() as *mut std::os::raw::c_char,
         );
-    }
-}
-
-pub fn write_const_tree_bn128_c(pStarkInfo: *mut c_void, pConstPolsTreeAddress: *mut u8, tree_filename: &str) {
-    unsafe {
-        let tree_filename: CString = CString::new(tree_filename).unwrap();
-
-        write_const_tree_bn128(
-            pStarkInfo,
-            pConstPolsTreeAddress as *mut std::os::raw::c_void,
-            tree_filename.as_ptr() as *mut std::os::raw::c_char,
-        );
-    }
-}
-
-pub fn verify_root_bn128_from_tree_c(tree_filename: &str, expected_root: &str) -> bool {
-    unsafe {
-        let tree_filename_cstr = CString::new(tree_filename).unwrap();
-        let expected_root_cstr = CString::new(expected_root).unwrap();
-
-        verify_root_bn128_from_tree(
-            tree_filename_cstr.as_ptr() as *mut std::os::raw::c_char,
-            expected_root_cstr.as_ptr() as *mut std::os::raw::c_char,
-        )
     }
 }
 
@@ -1148,42 +1068,6 @@ pub fn calculate_const_tree_fixed_c(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn gen_recursive_proof_final_c(
-    p_setup_ctx: *mut c_void,
-    p_witness: *mut u8,
-    p_aux_trace: *mut u8,
-    p_const_pols: *mut u8,
-    p_const_tree: *mut u8,
-    p_public_inputs: *mut u8,
-    proof_file: &str,
-    airgroup_id: u64,
-    air_id: u64,
-    instance_id: u64,
-    prover_buffer_size: u64,
-    d_buffers: *mut u8,
-) -> *mut c_void {
-    let proof_file_name = CString::new(proof_file).unwrap();
-    let proof_file_ptr = proof_file_name.as_ptr() as *mut std::os::raw::c_char;
-
-    unsafe {
-        gen_recursive_proof_final(
-            p_setup_ctx,
-            airgroup_id,
-            air_id,
-            instance_id,
-            p_witness as *mut std::os::raw::c_void,
-            p_aux_trace as *mut std::os::raw::c_void,
-            p_const_pols as *mut std::os::raw::c_void,
-            p_const_tree as *mut std::os::raw::c_void,
-            p_public_inputs as *mut std::os::raw::c_void,
-            proof_file_ptr,
-            prover_buffer_size,
-            d_buffers as *mut std::os::raw::c_void,
-        )
-    }
-}
-
 /// Fills the trace cells the witness scatter (`getWitnessTrace`) leaves unmapped, from the boundary cells it
 /// placed. No-op when the setup's exec file carries no band section, so it is safe to call
 /// unconditionally. Returns the number of bands expanded.
@@ -1199,113 +1083,6 @@ pub fn add_publics_aggregation_c(proof: *mut u8, offset: u64, publics: *mut u8, 
             publics as *mut std::os::raw::c_void,
             nPublics,
         );
-    }
-}
-
-pub fn init_final_snark_prover_c(zkeyFile: &str, d_buffers_recursivef: *mut c_void) -> *mut c_void {
-    let zkey_file_name = CString::new(zkeyFile).unwrap();
-    let zkey_file_ptr = zkey_file_name.as_ptr() as *mut std::os::raw::c_char;
-    unsafe { init_final_snark_prover(zkey_file_ptr, d_buffers_recursivef) }
-}
-
-pub fn get_snark_protocol_id_c(snark_prover: *mut c_void) -> u64 {
-    if snark_prover.is_null() {
-        return 0;
-    }
-    unsafe { get_snark_protocol_id(snark_prover) }
-}
-
-pub fn free_recursivef_proof_c(zkin: *mut c_void) {
-    unsafe { free_recursivef_proof(zkin) }
-}
-
-pub fn free_final_snark_prover_c(snark_prover: *mut c_void) {
-    unsafe { free_final_snark_prover(snark_prover) }
-}
-
-pub fn pre_allocate_final_snark_prover_c(
-    snark_prover: *mut c_void,
-    unified_buffer_gpu: *mut c_void,
-    d_buffers_recursivef: *mut c_void,
-) {
-    unsafe { pre_allocate_final_snark_prover(snark_prover, unified_buffer_gpu, d_buffers_recursivef) }
-}
-
-/// The recursivef's device prover buffer of `d_buffers_recursivef`, grown to `bytes` if it holds
-/// fewer and is its own, for a final SNARK prover that proves in it after the recursivef, as
-/// [`pre_allocate_final_snark_prover_c`] does PLONK's: `Ok((buffer, its bytes))`. `Err(most)` if it
-/// cannot grow, `most` the bytes it could hold; `Err(0)` if it is not its own (carved from proofman's
-/// unified buffer) or there are none (the CPU).
-pub fn reserve_recursivef_aux_trace_c(
-    d_buffers_recursivef: *mut c_void,
-    bytes: u64,
-) -> Result<(*mut c_void, u64), u64> {
-    let mut held = 0u64;
-    // SAFETY: `d_buffers_recursivef` is null or the recursivef's device buffers, as the C side
-    // takes them, and `held` a u64 it writes.
-    let buffer = unsafe { reserve_recursivef_aux_trace(d_buffers_recursivef, bytes, &mut held) };
-    if buffer.is_null() {
-        Err(held)
-    } else {
-        Ok((buffer, held))
-    }
-}
-
-pub fn gen_final_snark_proof_c(
-    prover: *mut c_void,
-    circomWitnessFinal: *mut u8,
-    proof: *mut u8,
-    publics_snark: *mut u8,
-    d_buffers_recursivef: *mut c_void,
-) {
-    unsafe {
-        gen_final_snark_proof(
-            prover,
-            circomWitnessFinal as *mut std::os::raw::c_void,
-            proof,
-            publics_snark,
-            d_buffers_recursivef,
-        );
-    }
-}
-
-pub fn snark_proof_bytes_to_json_c(proof_bytes: &[u8], public_bytes: &[u8], protocol_id: i32) -> (String, String) {
-    unsafe {
-        let mut proof_json_ptr: *mut std::os::raw::c_char = std::ptr::null_mut();
-        let mut publics_json_ptr: *mut std::os::raw::c_char = std::ptr::null_mut();
-
-        snark_proof_bytes_to_json(
-            proof_bytes.as_ptr(),
-            proof_bytes.len() as u64,
-            public_bytes.as_ptr(),
-            public_bytes.len() as u64,
-            protocol_id,
-            &mut proof_json_ptr as *mut *mut std::os::raw::c_char,
-            &mut publics_json_ptr as *mut *mut std::os::raw::c_char,
-        );
-
-        // Convert C strings to Rust strings
-        let proof_json = if !proof_json_ptr.is_null() {
-            CStr::from_ptr(proof_json_ptr).to_string_lossy().into_owned()
-        } else {
-            String::new()
-        };
-
-        let publics_json = if !publics_json_ptr.is_null() {
-            CStr::from_ptr(publics_json_ptr).to_string_lossy().into_owned()
-        } else {
-            String::new()
-        };
-
-        // Free the C strings
-        if !proof_json_ptr.is_null() {
-            free_json_string(proof_json_ptr);
-        }
-        if !publics_json_ptr.is_null() {
-            free_json_string(publics_json_ptr);
-        }
-
-        (proof_json, publics_json)
     }
 }
 
@@ -1338,19 +1115,6 @@ pub fn stark_verify_c(
             p_challenges as *mut c_void,
         )
     }
-}
-
-pub fn stark_verify_bn128_c(
-    verkey: &str,
-    p_proof: *mut c_void,
-    p_stark_info: *mut c_void,
-    p_expressions_bin: *mut c_void,
-    p_publics: *mut u8,
-) -> bool {
-    let verkey_file = CString::new(verkey).unwrap();
-    let verkey_file_ptr = verkey_file.as_ptr() as *mut std::os::raw::c_char;
-
-    unsafe { stark_verify_bn128(p_proof, p_stark_info, p_expressions_bin, verkey_file_ptr, p_publics as *mut c_void) }
 }
 
 pub fn stark_verify_from_file_c(
@@ -1447,28 +1211,6 @@ pub fn register_instruction_table_c(
     }
 }
 
-pub fn gen_device_buffers_recursivef_c(
-    p_setup_ctx: *mut u8,
-    prover_buffer_size: u64,
-    d_commit_buffers: *mut u8,
-    verkey: &str,
-) -> *mut u8 {
-    let verkey_cstr = CString::new(verkey).unwrap();
-
-    unsafe {
-        gen_device_buffers_recursivef(
-            p_setup_ctx as *mut c_void,
-            prover_buffer_size,
-            d_commit_buffers as *mut c_void,
-            verkey_cstr.as_ptr() as *mut std::os::raw::c_char,
-        ) as *mut u8
-    }
-}
-
-pub fn free_device_buffers_recursivef_c(d_buffers: *mut c_void) {
-    unsafe { free_device_buffers_recursivef(d_buffers) }
-}
-
 pub fn gen_device_streams_c(
     d_buffers: *mut ::std::os::raw::c_void,
     aux_trace_sizes: &[u64],
@@ -1496,7 +1238,6 @@ pub fn alloc_device_large_buffers_c(
     aux_trace_recursive_area: u64,
     const_pols_area: u64,
     const_pols_aggregation_area: u64,
-    unified_buffer_pad_area: u64,
     prefetch_region_area: u64,
     // Phase-A recursion alias offset (elements) over the basic stream, 0 = none.
     phase_a_alias_offset: u64,
@@ -1513,7 +1254,6 @@ pub fn alloc_device_large_buffers_c(
             aux_trace_recursive_area,
             const_pols_area,
             const_pols_aggregation_area,
-            unified_buffer_pad_area,
             prefetch_region_area,
             phase_a_alias_offset,
             late_region_bytes,
@@ -1802,23 +1542,6 @@ pub fn commit_witness_streaming_c(
             root,
             params,
         )
-    }
-}
-
-pub fn get_unified_buffer_gpu_for_recursivef_c(
-    d_buffers: *mut ::std::os::raw::c_void,
-    d_buffers_recursivef: *mut ::std::os::raw::c_void,
-) -> *mut ::std::os::raw::c_void {
-    unsafe { get_unified_buffer_gpu_for_recursivef(d_buffers, d_buffers_recursivef) }
-}
-
-pub fn load_fixed_pols_recursivef_c(
-    pSetupCtx: *mut ::std::os::raw::c_void,
-    pConstTree: *mut ::std::os::raw::c_void,
-    d_buffers: *mut ::std::os::raw::c_void,
-) {
-    unsafe {
-        load_fixed_pols_recursivef(pSetupCtx, pConstTree, d_buffers);
     }
 }
 
@@ -2189,100 +1912,4 @@ pub fn mul_reset_c() {
 /// Forget every multiplicity registration; only before any proof allocated from it.
 pub fn mul_clear_registry_c() {
     unsafe { mul_clear_registry() }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::snark_proof_bytes_to_json_c;
-
-    /// The protocol ids of `snark_proof_bytes_to_json` (pil2-stark/src/rapidsnark/zkey.hpp).
-    const PLONK_PROTOCOL_ID: i32 = 2;
-    const FFLONK_PROTOCOL_ID: i32 = 10;
-
-    /// BN128's base field modulus q and scalar field modulus r, most significant limb first.
-    const Q: [u64; 4] = [0x30644e72e131a029, 0xb85045b68181585d, 0x97816a916871ca8d, 0x3c208c16d87cfd47];
-    const R: [u64; 4] = [0x30644e72e131a029, 0xb85045b68181585d, 0x2833e84879b97091, 0x43e1f593f0000001];
-
-    /// q − 1, r and r − 1 in decimal. Read in Fr, as the coordinates were, q − 1 printed as
-    /// 147946756881789318990833708069417712965 and r as 0.
-    const Q_MINUS_1: &str = "21888242871839275222246405745257275088696311157297823662689037894645226208582";
-    const R_DEC: &str = "21888242871839275222246405745257275088548364400416034343698204186575808495617";
-    const R_MINUS_1: &str = "21888242871839275222246405745257275088548364400416034343698204186575808495616";
-
-    /// `limbs` minus `sub`, as the 32 big-endian bytes `SnarkProof::toBytes` writes an element in.
-    fn be(limbs: [u64; 4], sub: u64) -> Vec<u8> {
-        assert!(limbs[3] >= sub);
-        let mut limbs = limbs;
-        limbs[3] -= sub;
-        limbs.iter().flat_map(|limb| limb.to_be_bytes()).collect()
-    }
-
-    /// A small element, big-endian.
-    fn small(value: u64) -> Vec<u8> {
-        be([0, 0, 0, value], 0)
-    }
-
-    /// The bytes of a proof with `n_commitments` points and `n_evaluations` evaluations: the first
-    /// point `(q − 1, r)`, both coordinates in [r, q), the second `(r − 1, 1)`, the others and the
-    /// evaluations small, and the first evaluation r − 1; and their JSON, `[x, y, "1"]` per point.
-    fn proof(n_commitments: usize, n_evaluations: usize) -> (Vec<u8>, Vec<[String; 3]>, Vec<String>) {
-        let mut bytes = Vec::new();
-        let mut points = Vec::new();
-        for i in 0..n_commitments as u64 {
-            let (x, y, json) = match i {
-                0 => (be(Q, 1), be(R, 0), [Q_MINUS_1.to_string(), R_DEC.to_string()]),
-                1 => (be(R, 1), small(1), [R_MINUS_1.to_string(), "1".to_string()]),
-                _ => (small(i + 1), small(2 * i + 2), [(i + 1).to_string(), (2 * i + 2).to_string()]),
-            };
-            bytes.extend(x);
-            bytes.extend(y);
-            let [x, y] = json;
-            points.push([x, y, "1".to_string()]);
-        }
-        let mut evaluations = Vec::new();
-        for j in 0..n_evaluations as u64 {
-            let (bytes_j, json) =
-                if j == 0 { (be(R, 1), R_MINUS_1.to_string()) } else { (small(j + 7), (j + 7).to_string()) };
-            bytes.extend(bytes_j);
-            evaluations.push(json);
-        }
-        (bytes, points, evaluations)
-    }
-
-    fn point_json(key: &str, point: &[String; 3]) -> String {
-        format!("\"{key}\":[\"{}\",\"{}\",\"{}\"]", point[0], point[1], point[2])
-    }
-
-    /// The coordinates of a commitment are elements of Fq, not Fr: one in [r, q) prints whole, as
-    /// snarkjs reads it, and one below r, as every coordinate of most proofs, prints as before.
-    /// The evaluations and the publics are elements of Fr.
-    #[test]
-    fn a_proof_prints_its_coordinates_in_the_base_field() {
-        let publics = [be(R, 1), small(5)].concat();
-        let commitments = ["A", "B", "C", "Z", "T1", "T2", "T3", "Wxi", "Wxiw"];
-        let evaluation_keys = ["eval_a", "eval_b", "eval_c", "eval_s1", "eval_s2", "eval_zw"];
-        let (bytes, points, evaluations) = proof(commitments.len(), evaluation_keys.len());
-        let (json, publics_json) = snark_proof_bytes_to_json_c(&bytes, &publics, PLONK_PROTOCOL_ID);
-        assert_eq!(publics_json, format!("[\"{R_MINUS_1}\",\"5\"]"));
-        for (key, point) in commitments.iter().zip(&points) {
-            assert!(json.contains(&point_json(key, point)), "{key}: {json}");
-        }
-        for (key, value) in evaluation_keys.iter().zip(&evaluations) {
-            assert!(json.contains(&format!("\"{key}\":\"{value}\"")), "{key}: {json}");
-        }
-        assert!(json.contains("\"protocol\":\"plonk\"") && json.contains("\"curve\":\"bn128\""), "{json}");
-
-        // FFLONK's, under "polynomials" and "evaluations".
-        let commitments = ["C1", "C2", "W1", "W2"];
-        let evaluation_keys =
-            ["ql", "qr", "qm", "qo", "qc", "s1", "s2", "s3", "a", "b", "c", "z", "zw", "t1w", "t2w", "inv"];
-        let (bytes, points, evaluations) = proof(commitments.len(), evaluation_keys.len());
-        let (json, _) = snark_proof_bytes_to_json_c(&bytes, &publics, FFLONK_PROTOCOL_ID);
-        let polynomials: Vec<String> = commitments.iter().zip(&points).map(|(key, p)| point_json(key, p)).collect();
-        assert!(json.contains(&format!("\"polynomials\":{{{}}}", polynomials.join(","))), "{json}");
-        let mut by_key: Vec<_> = evaluation_keys.iter().zip(&evaluations).collect();
-        by_key.sort();
-        let evaluations: Vec<String> = by_key.iter().map(|(key, value)| format!("\"{key}\":\"{value}\"")).collect();
-        assert!(json.contains(&format!("\"evaluations\":{{{}}}", evaluations.join(","))), "{json}");
-    }
 }

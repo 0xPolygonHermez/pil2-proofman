@@ -18,13 +18,13 @@ pub struct WrapArtifacts {
     pub witness_calculator: PathBuf,
     /// The calculator's `final.dat`, which circom writes beside the C++.
     pub dat: PathBuf,
-    /// The BN128 `.exec` plonk2pil writes for the circuit: its additions, and the map of the AIR's
+    /// The `.exec` over the curve's `Fr` plonk2pil writes for the circuit: its additions, and the map of the AIR's
     /// stage-1 columns.
     pub exec: PathBuf,
 }
 
 impl WrapArtifacts {
-    /// `<stem>.so` (`.dylib` on macOS) and `<stem>.dat`, as the PLONK and FFLONK wraps name them
+    /// `<stem>.so` (`.dylib` on macOS) and `<stem>.dat`
     /// ([`FinalWitnessLibrary::paths`]), and `<stem>.exec`: setup-snark's stem is
     /// `provingKeySnark/final/final`.
     pub fn with_stem(stem: &Path) -> Self {

@@ -6,8 +6,8 @@
 //!
 //! The reader, the PLONK conversion and the `.exec` writer are generic over the r1cs's field
 //! ([`field::PlonkField`]: Goldilocks or BN128). The setup families are over one field each: the
-//! STARK recursion's (Poseidon1, Poseidon2, blake3) over Goldilocks, and the final SNARK wrap's
-//! (PoseidonBN128, [`proofman_common::hash_family::BN128_WRAP_FAMILY`]) over BN128.
+//! STARK recursion's (blake3) over Goldilocks, and the final SNARK wrap's
+//! ([`proofman_common::hash_family::BLAKE3_WRAP_FAMILY`]) over BN128.
 //!
 //! The main entry point is [`plonk2pil`], which dispatches to the appropriate
 //! setup variant based on the `setup_type` argument.
@@ -23,13 +23,11 @@ pub mod utils;
 // Re-export old flat module names as aliases for backward compatibility
 pub use r1cs::to_plonk as r1cs2plonk;
 pub use r1cs::types as r1cs_types;
-pub use setups::poseidon1::aggregation as aggregation_setup;
-pub use setups::poseidon1::compressor as compressor_setup;
 
 use anyhow::{bail, Result};
 use proofman_common::exec_format::{ExecLayout, GATE_BAND_FORMAT_VERSION, GATE_BAND_HEADER_WORDS, GATE_BAND_WORDS};
-use proofman_common::hash_family::BN128_WRAP_FAMILY;
-use proofman_fields::Bn128;
+use proofman_common::hash_family::BLAKE3_WRAP_FAMILY;
+use proofman_fields::Bn128 as Fr;
 
 use field::{PlonkField, R1csPrime};
 use r1cs::types::{r1cs_prime, read_r1cs_from_bytes, read_r1cs_header, PlonkOptions};
@@ -69,12 +67,13 @@ pub struct PlonkResult<V = u64> {
 pub trait FixedValue: sealed::FieldSetups {}
 
 impl FixedValue for u64 {}
-impl FixedValue for Bn128 {}
+impl FixedValue for Fr {}
 
 mod sealed {
     use anyhow::{bail, ensure, Result};
-    use proofman_common::hash_family::BN128_WRAP_FAMILY;
-    use proofman_fields::{Bn128, Goldilocks, PrimeField64};
+    use proofman_common::hash_family::BLAKE3_WRAP_FAMILY;
+    use proofman_fields::{Goldilocks, PrimeField64};
+    use proofman_fields::Bn128 as Fr;
 
     use super::field::PlonkField;
     use super::packers;
@@ -112,8 +111,9 @@ mod sealed {
             options: &PlonkOptions,
         ) -> Result<SetupResult<Goldilocks>> {
             ensure!(
-                options.hash_id != BN128_WRAP_FAMILY,
-                "plonk2pil: the {BN128_WRAP_FAMILY} family sets up an r1cs over BN128, and this one is over Goldilocks"
+                options.hash_id != BLAKE3_WRAP_FAMILY,
+                "plonk2pil: the {BLAKE3_WRAP_FAMILY} family sets up an r1cs over {}, and this one is over Goldilocks",
+                "BN128"
             );
             packers::refuse_bn128_gates(r1cs)?;
             Ok(match setup_type {
@@ -128,21 +128,21 @@ mod sealed {
         }
     }
 
-    /// The final SNARK wrap's family, over BN128, whose fixed columns go to the pilfflonk setup as
-    /// they are.
-    impl FieldSetups for Bn128 {
-        type Field = Bn128;
+    /// The final SNARK wrap's family, over the build curve's `Fr`, whose fixed columns go to the
+    /// pilfflonk setup as they are.
+    impl FieldSetups for Fr {
+        type Field = Fr;
 
         const SETUP_TYPES: &'static [&'static str] = &["wrap"];
 
-        fn setup(r1cs: &R1csFile<Bn128>, setup_type: &str, options: &PlonkOptions) -> Result<SetupResult<Bn128>> {
+        fn setup(r1cs: &R1csFile<Fr>, setup_type: &str, options: &PlonkOptions) -> Result<SetupResult<Fr>> {
             match setup_type {
                 "wrap" => packers::pack_wrap(r1cs, options),
                 other => bail!("Invalid setup type: '{other}'. Must be one of: {}", Self::SETUP_TYPES.join(", ")),
             }
         }
 
-        fn from_field(value: Bn128) -> Bn128 {
+        fn from_field(value: Fr) -> Fr {
             value
         }
     }
@@ -255,14 +255,16 @@ pub fn plonk2pil<V: FixedValue>(r1cs_data: &[u8], setup_type: &str, options: &Pl
 
     match r1cs_prime(&read_r1cs_header(r1cs_data)?)? {
         prime if prime == V::Field::PRIME => {}
-        R1csPrime::Bn128 => bail!(
-            "plonk2pil: an r1cs over BN128 is set up by the {BN128_WRAP_FAMILY} family, into a PlonkResult<Bn128>, \
-             and not by the STARK recursion's families, which are over Goldilocks"
-        ),
         R1csPrime::Goldilocks => bail!(
             "plonk2pil: an r1cs over Goldilocks is set up by the STARK recursion's families, into a PlonkResult, \
-             and not by the {BN128_WRAP_FAMILY} family, which is over BN128"
+             and not by the {BLAKE3_WRAP_FAMILY} family, which is over {}",
+            "BN128"
         ),
+        prime if prime == <Fr as PlonkField>::PRIME => bail!(
+            "plonk2pil: an r1cs over {prime} is set up by the {BLAKE3_WRAP_FAMILY} family, into a PlonkResult<Fr>, \
+             and not by the STARK recursion's families, which are over Goldilocks"
+        ),
+        prime => bail!("plonk2pil: the r1cs is over {prime}, and this build's final SNARK is over {}", "BN128"),
     }
     let r1cs = read_r1cs_from_bytes::<V::Field>(r1cs_data)?;
     let res = V::setup(&r1cs, setup_type, options)?;
@@ -306,12 +308,11 @@ mod tests {
     /// Run the real compressor packer end-to-end on an r1cs (exercises the row-count
     /// assert + verify_merge_soundness). ESTIMATE_HASH picks the family; it defaults to
     /// `hash_family::DEFAULT_HASH_ID`.
-    ///   ESTIMATE_R1CS=/path/x.r1cs [ESTIMATE_HASH=Poseidon2] \
+    ///   ESTIMATE_R1CS=/path/x.r1cs [ESTIMATE_HASH=blake3] \
     ///     cargo test -p pil2-stark-recurser run_compressor --release -- --ignored --nocapture
     #[test]
     #[ignore]
     fn run_compressor() {
-        use proofman_common::hash_family::GateRole;
         let Ok(f) = std::env::var("ESTIMATE_R1CS") else {
             eprintln!("set ESTIMATE_R1CS=/path/to/file.r1cs");
             return;
@@ -328,10 +329,7 @@ mod tests {
             min_n_bits: None,
         };
         let res: PlonkResult = plonk2pil(&bytes, "compressor", &opts).expect("compressor packing failed");
-        let r1cs = read_r1cs_from_bytes::<Goldilocks>(&bytes).unwrap();
-        let cgi = get_custom_gates_info(&r1cs);
-        let n_pos = cgi.n(GateRole::PoseidonCompression) + cgi.n(GateRole::PoseidonSponge);
-        eprintln!("\n=== {f}  compressor OK: nBits={} nUsed={} n_pos={}", res.n_bits, res.n_used, n_pos);
+        eprintln!("\n=== {f}  compressor OK: nBits={} nUsed={}", res.n_bits, res.n_used);
     }
 
     /// Build a minimal Goldilocks R1CS with a single multiplication constraint and no custom gates.
@@ -411,26 +409,26 @@ mod tests {
     #[test]
     fn a_bn128_r1cs_is_read_at_32_bytes() {
         use num_bigint::BigUint;
-        let r = R1csPrime::Bn128.modulus_le();
+        let r = <Fr as PlonkField>::PRIME.modulus_le();
         let mut minus_two = (BigUint::from_bytes_le(&r) - 2u32).to_bytes_le();
         minus_two.resize(32, 0);
-        let r1cs = read_r1cs_from_bytes::<Bn128>(&r1cs_bytes(&r, &minus_two)).unwrap();
+        let r1cs = read_r1cs_from_bytes::<Fr>(&r1cs_bytes(&r, &minus_two)).unwrap();
         assert_eq!(r1cs.header.n8, 32);
-        assert_eq!(r1cs.constraints[0].c[&3], -Bn128::TWO);
+        assert_eq!(r1cs.constraints[0].c[&3], -Fr::TWO);
         let (constraints, _) = r1cs2plonk(&r1cs);
-        assert_eq!(constraints[0].coeffs[3], Bn128::TWO, "qO = -c");
+        assert_eq!(constraints[0].coeffs[3], Fr::TWO, "qO = -c");
     }
 
     /// Reading a file into a field it is not over is an error naming both, never a misread.
     #[test]
     fn an_r1cs_is_refused_in_a_field_it_is_not_over() {
         let gl = build_simple_r1cs_bytes();
-        let err = read_r1cs_from_bytes::<Bn128>(&gl).unwrap_err().to_string();
+        let err = read_r1cs_from_bytes::<Fr>(&gl).unwrap_err().to_string();
         assert!(err.contains("over Goldilocks") && err.contains("BN128"), "{err}");
 
-        let r = R1csPrime::Bn128.modulus_le();
+        let r = <Fr as PlonkField>::PRIME.modulus_le();
         let err = read_r1cs_from_bytes::<Goldilocks>(&r1cs_bytes(&r, &one(32))).unwrap_err().to_string();
-        assert!(err.contains("over BN128") && err.contains("Goldilocks"), "{err}");
+        assert!(err.contains(&format!("over {}", "BN128")) && err.contains("Goldilocks"), "{err}");
     }
 
     #[test]
@@ -527,43 +525,43 @@ mod tests {
     /// types and whichever Goldilocks family.
     #[test]
     fn the_goldilocks_families_refuse_a_bn128_r1cs() {
-        let bn128 = r1cs_bytes(&R1csPrime::Bn128.modulus_le(), &one(32));
+        let bn128 = r1cs_bytes(&<Fr as PlonkField>::PRIME.modulus_le(), &one(32));
         for setup_type in ["compressor", "aggregation"] {
             for hash_id in proofman_common::hash_family::FAMILIES {
                 let opts = PlonkOptions { hash_id: hash_id.to_string(), ..Default::default() };
                 let err = plonk2pil::<u64>(&bn128, setup_type, &opts).unwrap_err().to_string();
-                assert!(err.contains("an r1cs over BN128 is set up by the PoseidonBN128 family"), "{err}");
+                assert!(err.contains(&format!("an r1cs over {} is set up by the blake3Wrap family", "BN128")), "{err}");
             }
         }
     }
 
     /// The wrap's family is over BN128: it refuses a Goldilocks r1cs, and the other families refuse
-    /// to set up a BN128 one into a `PlonkResult<Bn128>`.
+    /// to set up a BN128 one into a `PlonkResult<Fr>`.
     #[test]
     fn the_wrap_family_and_the_bn128_field_go_together() {
         let goldilocks = build_simple_r1cs_bytes();
-        let wrap = PlonkOptions { hash_id: BN128_WRAP_FAMILY.to_string(), ..Default::default() };
-        let err = plonk2pil::<Bn128>(&goldilocks, "wrap", &wrap).unwrap_err().to_string();
+        let wrap = PlonkOptions { hash_id: BLAKE3_WRAP_FAMILY.to_string(), ..Default::default() };
+        let err = plonk2pil::<Fr>(&goldilocks, "wrap", &wrap).unwrap_err().to_string();
         assert!(err.contains("an r1cs over Goldilocks is set up by the STARK recursion's families"), "{err}");
         let err = plonk2pil::<u64>(&goldilocks, "compressor", &wrap).unwrap_err().to_string();
-        assert!(err.contains("the PoseidonBN128 family sets up an r1cs over BN128"), "{err}");
+        assert!(err.contains(&format!("the blake3Wrap family sets up an r1cs over {}", "BN128")), "{err}");
 
-        let bn128 = r1cs_bytes(&R1csPrime::Bn128.modulus_le(), &one(32));
+        let bn128 = r1cs_bytes(&<Fr as PlonkField>::PRIME.modulus_le(), &one(32));
         for hash_id in proofman_common::hash_family::FAMILIES {
             let opts = PlonkOptions { hash_id: hash_id.to_string(), ..Default::default() };
-            let err = plonk2pil::<Bn128>(&bn128, "wrap", &opts).unwrap_err().to_string();
+            let err = plonk2pil::<Fr>(&bn128, "wrap", &opts).unwrap_err().to_string();
             assert!(err.contains(&format!("the {hash_id} family is over Goldilocks")), "{err}");
         }
-        let err = plonk2pil::<Bn128>(&bn128, "compressor", &wrap).unwrap_err().to_string();
+        let err = plonk2pil::<Fr>(&bn128, "compressor", &wrap).unwrap_err().to_string();
         assert!(err.contains("Must be one of: wrap"), "{err}");
         let err = plonk2pil::<u64>(&goldilocks, "wrap", &PlonkOptions::default()).unwrap_err().to_string();
         assert!(err.contains("Must be one of: compressor, aggregation"), "{err}");
 
-        let res = plonk2pil::<Bn128>(&bn128, "wrap", &wrap).unwrap();
-        let exec = ExecFile::<Bn128>::from_words(&res.exec).unwrap_or_else(|e| panic!("{e}"));
+        let res = plonk2pil::<Fr>(&bn128, "wrap", &wrap).unwrap();
+        let exec = ExecFile::<Fr>::from_words(&res.exec).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(exec.layout.version(), EXEC_FORMAT_VERSION_WIDE, "a BN128 exec is version 3");
         assert_eq!(exec.layout.n_vars(), Some(4), "the r1cs's nVars, which the additions are numbered from");
-        assert!(res.pil_str.contains("require \"poseidon_bn128/wrap.pil\";"), "{}", res.pil_str);
+        assert!(res.pil_str.contains("require \"blake3_wrap/wrap.pil\";"), "{}", res.pil_str);
     }
 
     /// A Goldilocks r1cs with a gate of the BN128 wrap is refused: the STARK families would leave
@@ -571,9 +569,9 @@ mod tests {
     #[test]
     fn a_goldilocks_r1cs_with_a_wrap_gate_is_refused() {
         let mut r1cs = read_r1cs_from_bytes::<Goldilocks>(&build_simple_r1cs_bytes()).unwrap();
-        r1cs.custom_gates.push(r1cs::types::CustomGate { template_name: "PoseidonT".into(), parameters: vec![] });
+        r1cs.custom_gates.push(r1cs::types::CustomGate { template_name: "Num2Bytes".into(), parameters: vec![] });
         let err = packers::refuse_bn128_gates(&r1cs).unwrap_err().to_string();
-        assert!(err.contains("uses PoseidonT, a gate of the PoseidonBN128 family"), "{err}");
+        assert!(err.contains("uses Num2Bytes, a gate of the blake3Wrap family"), "{err}");
     }
 
     /// One map entry, by row and column, out of the packed u32 pairs.
@@ -682,10 +680,10 @@ mod tests {
         // Tall enough to contain both bands: a band's boundary is always inside the live extent.
         let s_map = vec![(1..=12).collect::<Vec<u32>>(), (13..=24).collect::<Vec<u32>>()];
         let bands = vec![
-            GateBand { row: 0, kind: GateBandKind::Poseidon1CompressorCompression, payload: 0 },
+            GateBand { row: 0, kind: GateBandKind::Blake3CompressChunk, payload: 0 },
             // A non-zero payload, so the triple stride is actually exercised: this is where BLAKE3
             // puts a block's `flags`, which the expander cannot read off the witness trace.
-            GateBand { row: 10, kind: GateBandKind::Poseidon1CompressorSponge, payload: 0xB3 },
+            GateBand { row: 10, kind: GateBandKind::Blake3Node, payload: 0xB3 },
         ];
 
         let without = write_exec_file(N_VARS, &adds, &s_map, &[], 0);
@@ -699,10 +697,10 @@ mod tests {
         assert_eq!(with[prefix + 2], 0, "the per-air aux word");
         // three words per band: row, kind, payload
         assert_eq!(with[prefix + 3], 0);
-        assert_eq!(with[prefix + 4], GateBandKind::Poseidon1CompressorCompression as u64);
+        assert_eq!(with[prefix + 4], GateBandKind::Blake3CompressChunk as u64);
         assert_eq!(with[prefix + 5], 0, "payload of the first band");
         assert_eq!(with[prefix + 6], 10);
-        assert_eq!(with[prefix + 7], GateBandKind::Poseidon1CompressorSponge as u64);
+        assert_eq!(with[prefix + 7], GateBandKind::Blake3Node as u64);
         assert_eq!(with[prefix + 8], 0xB3, "payload of the second band");
         assert_eq!(with.len(), prefix + 3 + bands.len() * 3, "no slack past the last band");
         assert_eq!(without[prefix], GATE_BAND_FORMAT_VERSION);
@@ -716,7 +714,7 @@ mod tests {
     fn write_exec_file_refuses_a_band_outside_the_live_extent() {
         use r1cs::types::{GateBand, GateBandKind};
         let s_map = vec![vec![1u32, 2, 0, 0]]; // live extent is 2 rows
-        let bands = vec![GateBand { row: 3, kind: GateBandKind::Poseidon1CompressorSponge, payload: 0 }];
+        let bands = vec![GateBand { row: 3, kind: GateBandKind::Blake3Node, payload: 0 }];
         write_exec_file::<Goldilocks>(N_VARS, &[], &s_map, &bands, 0);
     }
 
@@ -772,8 +770,8 @@ mod tests {
     #[test]
     fn a_bn128_exec_reads_back_as_written() {
         let adds = [
-            PlonkAddition { wires: [10, 20], coeffs: [Bn128::NEG_ONE, Bn128::from_int(1u128 << 100)] },
-            PlonkAddition { wires: [0, u32::MAX], coeffs: [Bn128::ZERO, -Bn128::TWO] },
+            PlonkAddition { wires: [10, 20], coeffs: [Fr::NEG_ONE, Fr::from_int(1u128 << 100)] },
+            PlonkAddition { wires: [0, u32::MAX], coeffs: [Fr::ZERO, -Fr::TWO] },
         ];
         assert!(adds.iter().flat_map(|a| a.coeffs).all(|c| c.is_zero() || c.as_canonical_biguint().bits() > 64));
         assert_exec_round_trips(&adds);
@@ -784,13 +782,18 @@ mod tests {
     /// pil-fflonk's 32-byte `Fr`, in words.
     #[test]
     fn a_bn128_exec_is_version_3_with_four_word_coefficients() {
-        let adds = [PlonkAddition { wires: [7, 9], coeffs: [Bn128::NEG_ONE, Bn128::from_int(1u128 << 100)] }];
+        let adds = [PlonkAddition { wires: [7, 9], coeffs: [Fr::NEG_ONE, Fr::from_int(1u128 << 100)] }];
         let exec = write_exec_file(N_VARS, &adds, &[vec![1, 2]], &[], 0);
 
         let header = [EXEC_MAGIC | EXEC_FORMAT_VERSION_WIDE, 1, 2, 1, 4, N_VARS as u64];
         assert_eq!(exec[..EXEC_WIDE_HEADER_WORDS], header, "n_adds, the 2 x 1 map, coef_words and n_vars");
         assert_eq!(exec[6..8], [7, 9], "the wires, a word each");
-        let r_minus_1 = [0x43e1f593f0000000, 0x2833e84879b97091, 0xb85045b68181585d, 0x30644e72e131a029];
+        let r = num_bigint::BigUint::parse_bytes(
+            "21888242871839275222246405745257275088548364400416034343698204186575808495617".as_bytes(),
+            10,
+        )
+        .unwrap();
+        let r_minus_1 = (r - 1u32).to_u64_digits();
         assert_eq!(exec[8..12], r_minus_1, "coef_l = r - 1");
         assert_eq!(exec[12..16], [0, 1 << 36, 0, 0], "coef_r = 2^100");
         assert_eq!(exec[16], 1 | (2 << 32), "the 2 x 1 map");
@@ -809,8 +812,7 @@ mod tests {
             &bands,
             aux,
         );
-        let bn =
-            write_exec_file(N_VARS, &[PlonkAddition { wires: [1, 2], coeffs: [Bn128::ONE; 2] }], &s_map, &bands, aux);
+        let bn = write_exec_file(N_VARS, &[PlonkAddition { wires: [1, 2], coeffs: [Fr::ONE; 2] }], &s_map, &bands, aux);
         assert_eq!(gl[1..EXEC_HEADER_WORDS], bn[1..EXEC_HEADER_WORDS], "the extents");
         assert_eq!(gl[EXEC_HEADER_WORDS + 4..], bn[EXEC_WIDE_HEADER_WORDS + 10..]);
     }
@@ -820,19 +822,14 @@ mod tests {
     #[test]
     fn a_truncated_or_padded_exec_is_refused() {
         let (s_map, bands, aux) = exec_fixture();
-        let exec = write_exec_file(
-            N_VARS,
-            &[PlonkAddition { wires: [1, 2], coeffs: [Bn128::NEG_ONE; 2] }],
-            &s_map,
-            &bands,
-            aux,
-        );
+        let exec =
+            write_exec_file(N_VARS, &[PlonkAddition { wires: [1, 2], coeffs: [Fr::NEG_ONE; 2] }], &s_map, &bands, aux);
         for len in 0..exec.len() {
-            assert!(ExecFile::<Bn128>::from_words(&exec[..len]).is_err(), "{len} of {} words", exec.len());
+            assert!(ExecFile::<Fr>::from_words(&exec[..len]).is_err(), "{len} of {} words", exec.len());
         }
         let mut padded = exec;
         padded.push(0);
-        assert!(ExecFile::<Bn128>::from_words(&padded).is_err());
+        assert!(ExecFile::<Fr>::from_words(&padded).is_err());
     }
 
     /// An exec reads only in the field it was written over.
@@ -841,10 +838,13 @@ mod tests {
         let s_map = [vec![1u32]];
         let gl =
             write_exec_file(N_VARS, &[PlonkAddition { wires: [1, 2], coeffs: [Goldilocks::ONE; 2] }], &s_map, &[], 0);
-        let bn = write_exec_file(N_VARS, &[PlonkAddition { wires: [1, 2], coeffs: [Bn128::ONE; 2] }], &s_map, &[], 0);
-        let err = ExecFile::<Bn128>::from_words(&gl).unwrap_err().to_string();
+        let bn = write_exec_file(N_VARS, &[PlonkAddition { wires: [1, 2], coeffs: [Fr::ONE; 2] }], &s_map, &[], 0);
+        let err = ExecFile::<Fr>::from_words(&gl).unwrap_err().to_string();
         assert!(
-            err.contains("version 2 with 1-word coefficients, not version 3 with the 4-word ones of BN128"),
+            err.contains(&format!(
+                "version 2 with 1-word coefficients, not version 3 with the 4-word ones of {}",
+                "BN128"
+            )),
             "{err}"
         );
         let err = ExecFile::<Goldilocks>::from_words(&bn).unwrap_err().to_string();
@@ -862,8 +862,7 @@ mod tests {
         let s_map = [vec![1u32, 2]];
         let gl =
             write_exec_file(N_VARS, &[PlonkAddition { wires: [1, 2], coeffs: [Goldilocks::ONE; 2] }], &s_map, &[], 0);
-        let bn =
-            write_exec_file(N_VARS, &[PlonkAddition { wires: [1, 2], coeffs: [Bn128::NEG_ONE; 2] }], &s_map, &[], 0);
+        let bn = write_exec_file(N_VARS, &[PlonkAddition { wires: [1, 2], coeffs: [Fr::NEG_ONE; 2] }], &s_map, &[], 0);
         let path = |name: &str| std::env::temp_dir().join(format!("plonk2pil_exec_{name}_{}.exec", std::process::id()));
         let (gl_path, bn_path) = (path("goldilocks"), path("bn128"));
         let bytes = |words: &[u64]| words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
@@ -873,7 +872,7 @@ mod tests {
         let loaded = proofman_common::load_exec_file(gl_path.to_str().unwrap(), 1);
         let refused = proofman_common::load_exec_file(bn_path.to_str().unwrap(), 1);
         let read_gl = ExecFile::<Goldilocks>::read(&gl_path);
-        let read_bn = ExecFile::<Bn128>::read(&bn_path);
+        let read_bn = ExecFile::<Fr>::read(&bn_path);
         // Best effort: a leftover file in the temporary directory harms nothing.
         let _ = std::fs::remove_file(&gl_path);
         let _ = std::fs::remove_file(&bn_path);

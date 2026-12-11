@@ -1,23 +1,19 @@
 //! The pilfflonk final SNARK of the wrap (`setup-snark --final-snark pilfflonk`): the key
-//! `provingKeySnark/final/provingKey/` in place of rapidsnark's `final.zkey`.
+//! `provingKeySnark/final/provingKey/`.
 //!
-//! - [`PilfflonkWrapProver`] proves a recursivef proof: the wrap's witness, the stage-1 columns of
-//!   the AIR plonk2pil makes of the final circuit, computed in this process from the recursivef proof
-//!   by `pilfflonk_wrap_witness` (the circuit's `final.so`, `final.dat` and `final.exec`), and then
-//!   pilfflonk's proof of it;
+//! - [`PilfflonkWrapProver`] proves a blake3 key's recursivef proof: the wrap's witness, the stage-1
+//!   columns of the AIR plonk2pil makes of the final circuit, computed in this process from the
+//!   recursivef proof's zkin by `pilfflonk_wrap_witness` (the circuit's `final.so`, `final.dat` and
+//!   `final.exec`), and then pilfflonk's proof of it;
 //! - a proof's bytes are pilfflonk's ([`Proof::to_bytes`], pilfflonk/docs/formats.md#proof): only the
 //!   vkey's names say where their parts end, and their length is the key's. Its one public is the
-//!   final circuit's publics hash, 32 bytes big-endian, as rapidsnark writes the publics of PLONK and
-//!   FFLONK;
+//!   final circuit's publics hash, 32 bytes big-endian;
 //! - [`json_views`] names those bytes with the vkey, `proof.json` and `publics.json`, and
-//!   [`verify_json`] runs pilfflonk's JS verifier on them, as `verify_snark_proof` runs snarkjs for
-//!   PLONK and FFLONK.
+//!   [`verify_json`] runs pilfflonk's JS verifier on them.
 //!
 //! On the GPU, with proofman's unified buffer, all of the key's device memory is in its aux area
 //! ([`unified_buffer`], pilfflonk/docs/performance.md#the-wraps-device-buffer); without it, the key's
-//! proofs keep their data in the recursivef's prover buffer ([`wrap_arena`]), which the recursivef is
-//! done with when pilfflonk proves, as rapidsnark's PLONK prover is carved out of it by
-//! `pre_allocate_final_snark_prover_c`.
+//! memory is its own.
 
 use std::ffi::c_void;
 use std::path::Path;
@@ -25,13 +21,11 @@ use std::path::Path;
 use pilfflonk_wrap_witness::{DeviceWitness, WrapArtifacts, WrapWitness};
 use proofman_common::{ProofmanError, ProofmanResult};
 use proofman_pilfflonk::{
-    gpu_device_bytes, gpu_free_bytes, gpu_set_device, js_verifier, prove, prove_exec, Device, DeviceBytes, FrBytes,
-    JsonFile, Proof, ProofJson, ProofNames, ProveOptions, ProvingKey, ProvingKeyFiles, Publics, Vkey, Witness,
-    WitnessShape,
+    gpu_set_device, js_verifier, prove, prove_exec, Device, FrBytes, JsonFile, Proof, ProofJson, ProofNames,
+    ProveOptions, ProvingKey, ProvingKeyFiles, Publics, Vkey, Witness, WitnessShape,
 };
 use proofman_starks_lib_c::{
-    get_first_gpu_buffer_c, get_first_gpu_id_c, get_layout_offset_c, invalidate_stream_contexts_c,
-    reserve_recursivef_aux_trace_c, LayoutBoundary,
+    get_first_gpu_buffer_c, get_first_gpu_id_c, get_layout_offset_c, invalidate_stream_contexts_c, LayoutBoundary,
 };
 use proofman_util::{timer_start_info, timer_stop_and_log_info};
 
@@ -39,7 +33,7 @@ use proofman_util::{timer_start_info, timer_stop_and_log_info};
 const PUBLIC_BYTES: usize = 32;
 
 /// The device memory of the pilfflonk wrap's proofs on the GPU (their arena): `bytes` bytes at
-/// `buffer` on pilfflonk's CUDA device, of the wrap's ([`wrap_arena`], [`unified_buffer`]).
+/// `buffer` on pilfflonk's CUDA device: proofman's ([`unified_buffer`]).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct WrapArena {
     pub(crate) buffer: *mut c_void,
@@ -82,89 +76,6 @@ impl Drop for AuxAreaUse {
     }
 }
 
-/// pilfflonk's arena in the wrap on the GPU without proofman's unified buffer, for the key at
-/// `proving_key`, as `pre_allocate_final_snark_prover_c` carves rapidsnark's PLONK prover: the
-/// recursivef's prover buffer `d_buffers_recursivef`, grown to the arena if it is smaller. `None` on
-/// the CPU. Refused if the recursivef's buffer cannot grow, or if, the arena in place, the device has
-/// less free memory than the key needs beside it ([`DeviceBytes::beside`], its loading's scratch
-/// included): before the key loads anything.
-pub(crate) fn wrap_arena(
-    gpu: bool,
-    d_buffers_recursivef: *mut c_void,
-    proving_key: &Path,
-) -> ProofmanResult<Option<WrapArena>> {
-    if !gpu {
-        return Ok(None);
-    }
-    // Without proofman's buffers the recursivef's prover buffer is on device 0.
-    gpu_set_device(0)
-        .map_err(|e| ProofmanError::InvalidConfiguration(format!("pilfflonk cannot prove on CUDA device 0: {e}")))?;
-    let needed = gpu_device_bytes(proving_key).map_err(|e| invalid_key(proving_key, e))?;
-    match reserve_recursivef_aux_trace_c(d_buffers_recursivef, needed.arena) {
-        Ok((buffer, bytes)) => {
-            require_beside(&needed, gpu_free_bytes().map_err(|e| invalid_key(proving_key, e))?)?;
-            tracing::info!(
-                "pilfflonk's GPU arena: {} bytes of the recursivef's prover buffer of {bytes}, and {} bytes beside it",
-                needed.arena,
-                needed.beside
-            );
-            Ok(Some(WrapArena { buffer, bytes }))
-        }
-        Err(most) => Err(ProofmanError::InvalidConfiguration(format!(
-            "not enough GPU memory for the pilfflonk wrap's arena: it needs {} bytes, and the recursivef's prover \
-             buffer can hold {most} (pilfflonk/docs/performance.md#selection-memory-and-errors)",
-            needed.arena
-        ))),
-    }
-}
-
-/// pilfflonk's prover of a poseidon key's wrap, the key at `proving_key`: on the GPU with proofman's
-/// unified buffer `d_buffers`, all of its device memory in the buffer's aux area ([`unified_buffer`]),
-/// `restorable` if it lives across proofs (the recursivef and proofman's jobs write that area);
-/// otherwise its arena in the recursivef's prover buffer ([`wrap_arena`]), or none on the CPU.
-///
-/// # Safety
-///
-/// As [`PilfflonkWrapProver::load`]: the buffers outlive the prover, and nothing else uses them while
-/// it proves.
-pub(crate) unsafe fn load_poseidon_wrap(
-    setup_snark_path: &Path,
-    proving_key: &Path,
-    gpu: bool,
-    d_buffers: Option<*mut c_void>,
-    d_buffers_recursivef: *mut c_void,
-    restorable: bool,
-) -> ProofmanResult<PilfflonkWrapProver> {
-    match d_buffers.filter(|_| gpu) {
-        Some(d_buffers) => {
-            let buffer = unified_buffer(d_buffers)?;
-            // SAFETY: the caller's.
-            unsafe {
-                PilfflonkWrapProver::load_on(setup_snark_path, proving_key, Device::Gpu, Some(buffer), restorable)
-            }
-        }
-        None => {
-            let arena = wrap_arena(gpu, d_buffers_recursivef, proving_key)?;
-            // SAFETY: the caller's.
-            unsafe { PilfflonkWrapProver::load(setup_snark_path, proving_key, arena) }
-        }
-    }
-}
-
-/// Refuses a key that needs more device memory beside its arena (`needed.beside`) than the device has
-/// `free`, once the arena is in place, as the key would refuse itself while it loads
-/// (pilfflonk/docs/performance.md#rules-of-the-device-path).
-fn require_beside(needed: &DeviceBytes, free: u64) -> ProofmanResult<()> {
-    if free < needed.beside {
-        return Err(ProofmanError::InvalidConfiguration(format!(
-            "not enough GPU memory for the pilfflonk wrap's key: beside its arena of {} bytes it needs {} bytes, \
-             and the device has {free} free (pilfflonk/docs/performance.md#selection-memory-and-errors)",
-            needed.arena, needed.beside
-        )));
-    }
-    Ok(())
-}
-
 /// The prover of the pilfflonk wrap: its key, loaded on its device, and the final circuit's witness
 /// calculator and exec, which compute the wrap's witness from a recursivef proof.
 pub(crate) struct PilfflonkWrapProver {
@@ -178,32 +89,9 @@ pub(crate) struct PilfflonkWrapProver {
 }
 
 impl PilfflonkWrapProver {
-    /// Loads the key at `proving_key` (`final/provingKey/`), on the GPU with an `arena`
-    /// ([`wrap_arena`]'s, `None` on the CPU) and on the CPU otherwise, and the witness calculator and
-    /// exec of the stem `setup_snark_path` (`final/final`: `WrapArtifacts::with_stem`). On the GPU
-    /// the key's proofs keep their data in the arena ([`ProvingKey::load_on_device_buffer`]).
-    ///
-    /// # Safety
-    ///
-    /// An `arena` must be device memory of its bytes on pilfflonk's device that outlives the prover, and that
-    /// nothing else uses while it proves.
-    pub(crate) unsafe fn load(
-        setup_snark_path: &Path,
-        proving_key: &Path,
-        arena: Option<WrapArena>,
-    ) -> ProofmanResult<Self> {
-        let key = match arena {
-            // SAFETY: the caller's, as this function's contract says.
-            Some(arena) => unsafe { ProvingKey::load_on_device_buffer(proving_key, arena.buffer, arena.bytes) },
-            None => ProvingKey::load_on(proving_key, Device::Cpu),
-        }
-        .map_err(|e| invalid_key(proving_key, e))?;
-        let shape = key.witness_shape().map_err(|e| invalid_key(proving_key, e))?;
-        let witness = load_wrap_witness(setup_snark_path)?;
-        Ok(Self { key, shape, witness, on_gpu: arena.is_some(), restorable: false })
-    }
-
-    /// [`load`](Self::load), the key on `device`, with all its device memory in `buffer` if given (a
+    /// Loads the key at `proving_key` (`final/provingKey/`) on `device`, and the witness calculator and
+    /// exec of the stem `setup_snark_path` (`final/final`: `WrapArtifacts::with_stem`), with all the
+    /// key's device memory in `buffer` if given (a
     /// wrap's buffer it is done with, [`ProvingKey::load_in_device_buffer`]), of its own otherwise;
     /// `restorable` if others write that buffer between its proofs, which then write it back.
     ///
@@ -286,56 +174,6 @@ impl PilfflonkWrapProver {
         timer_stop_and_log_info!(CALCULATE_FINAL_PROOF);
         Ok((output.proof.to_bytes(), publics_to_bytes(&output.publics)))
     }
-
-    /// The proof of `recursivef_proof`: its bytes and the bytes of its publics.
-    ///
-    /// # Safety
-    ///
-    /// `recursivef_proof` must be the recursivef proof, the `nlohmann::json` that
-    /// `gen_recursive_proof_final_c` returns, alive and used by nothing else during the call.
-    pub(crate) unsafe fn prove(&self, recursivef_proof: *mut c_void) -> ProofmanResult<(Vec<u8>, Vec<u8>)> {
-        if !self.restorable {
-            // SAFETY: the caller's.
-            let witness = unsafe { wrap_witness(&self.witness, &self.shape, recursivef_proof) }?;
-            return self.prove_witness(&witness);
-        }
-        // The key's device memory, which the recursivef wrote over, written back while the host
-        // computes the witness. SAFETY: the witness never touches the key.
-        struct KeyRef<'a>(&'a ProvingKey);
-        unsafe impl Send for KeyRef<'_> {}
-        let key = KeyRef(&self.key);
-        let (witness, restored) = std::thread::scope(|scope| {
-            let restored = scope.spawn(move || {
-                let key = key;
-                key.0.restore_device()
-            });
-            // SAFETY: the caller's.
-            let witness = unsafe { wrap_witness(&self.witness, &self.shape, recursivef_proof) };
-            (witness, restored.join().expect("the key's restore panicked"))
-        });
-        restored.map_err(|e| invalid_key(self.key.dir(), e))?;
-        self.prove_witness(&witness?)
-    }
-}
-
-/// The wrap's witness of `recursivef_proof`, as the prover computes it, without proving: what
-/// `prove-snark --only-recursivef` checks of a pilfflonk final SNARK, as it computes the final
-/// circuit's witness of a PLONK or FFLONK one. It reads the key's files the witness's shape comes
-/// from (`ProvingKeyFiles`), and nothing of the C++ core.
-///
-/// # Safety
-///
-/// As [`PilfflonkWrapProver::prove`].
-pub(crate) unsafe fn check_wrap_witness(
-    setup_snark_path: &Path,
-    proving_key: &Path,
-    recursivef_proof: *mut c_void,
-) -> ProofmanResult<()> {
-    let shape = ProvingKeyFiles::read(proving_key)
-        .and_then(|files| files.witness_shape())
-        .map_err(|e| invalid_key(proving_key, e))?;
-    wrap_witness(&load_wrap_witness(setup_snark_path)?, &shape, recursivef_proof)?;
-    Ok(())
 }
 
 /// The pilfflonk proof of the zkin `zkin`, on the GPU, of the key at `proving_key` not preloaded: the
@@ -447,25 +285,6 @@ fn load_wrap_witness(setup_snark_path: &Path) -> ProofmanResult<WrapWitness> {
         .map_err(|e| ProofmanError::InvalidSetup(format!("The pilfflonk wrap's witness cannot be loaded: {e}")))
 }
 
-/// The wrap's witness of `recursivef_proof`, of the key's `shape`.
-///
-/// # Safety
-///
-/// As [`PilfflonkWrapProver::prove`].
-unsafe fn wrap_witness(
-    wrap: &WrapWitness,
-    shape: &WitnessShape,
-    recursivef_proof: *mut c_void,
-) -> ProofmanResult<Witness> {
-    timer_start_info!(CALCULATE_FINAL_WITNESS);
-    // SAFETY: the caller's: `recursivef_proof` is the recursivef proof, a live nlohmann::json only
-    // the witness calculator uses during the call.
-    let witness = unsafe { wrap.witness_from_json(shape, recursivef_proof) }
-        .map_err(|e| ProofmanError::InvalidProof(format!("The pilfflonk wrap's witness cannot be computed: {e}")))?;
-    timer_stop_and_log_info!(CALCULATE_FINAL_WITNESS);
-    Ok(witness)
-}
-
 /// `proof.json` and `publics.json` of a pilfflonk proof's bytes and of its publics' bytes
 /// (pilfflonk/docs/formats.md#proof), named by `vkey`, as pilfflonk writes them. Refuses bytes that
 /// are not those of a proof of `vkey`, or not as many publics as it has, as an `InvalidProof`, and a
@@ -555,16 +374,6 @@ mod tests {
             *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap();
         }
         bytes
-    }
-
-    #[test]
-    fn a_key_is_refused_when_the_device_has_less_free_than_it_needs_beside_its_arena() {
-        let needed = DeviceBytes { arena: 1 << 20, beside: 3 << 20 };
-        assert!(require_beside(&needed, needed.beside).is_ok());
-        assert!(require_beside(&needed, u64::MAX).is_ok());
-        let refused = require_beside(&needed, needed.beside - 1).unwrap_err().to_string();
-        assert!(refused.contains("beside its arena of 1048576 bytes it needs 3145728 bytes"), "{refused}");
-        assert!(refused.contains("and the device has 3145727 free"), "{refused}");
     }
 
     #[test]

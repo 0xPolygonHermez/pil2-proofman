@@ -20,7 +20,7 @@ include CudaArch.mk
 # ----------------------
 # Compiler Flags
 # ----------------------
-CUDA_SRC_DIRS  := $(SRC_DIR)/ffigpu $(SRC_DIR)/msm $(SRC_DIR)/ntt ./tests $(SRC_DIR)/poseidon $(SRC_DIR)/poseidon2 $(SRC_DIR)/curve $(SRC_DIR)/../../utils ./../goldilocks/src
+CUDA_SRC_DIRS  := $(SRC_DIR)/ffigpu $(SRC_DIR)/msm $(SRC_DIR)/ntt ./tests $(SRC_DIR)/curve $(SRC_DIR)/../../utils ./../goldilocks/src
 CUDA_INC_FLAGS := $(addprefix -I,$(CUDA_SRC_DIRS))
 BLST_INC       := -I./../../external/blst/src
 BLST_LIB       := ./../../external/blst/libblst.a
@@ -33,7 +33,7 @@ NVCCFLAGS      := -D__USE_CUDA__ -DFEATURE_BN254 $(SPPARK_INC) $(BLST_INC) $(CUD
                   -D__USE_ASSEMBLY__ -arch=$(CUDA_ARCH) --diag-suppress 114
 
 CXXFLAGS := -std=c++17 -Wall -O3 -fPIC -D__USE_ASSEMBLY__ -fopenmp
-CPPFLAGS := -I$(SRC_DIR) -I$(SRC_DIR)/ffiasm -I$(SRC_DIR)/poseidon -I$(SRC_DIR)/poseidon2 -I./../utils -I./../goldilocks/src
+CPPFLAGS := -I$(SRC_DIR) -I$(SRC_DIR)/ffiasm -I./../utils -I./../goldilocks/src
 ASFLAGS  := -f elf64 -g -F dwarf
 
 # Fix linker warning about executable stack
@@ -60,12 +60,8 @@ FFIASM_OBJS := $(patsubst $(SRC_DIR)/%.cpp,$(BUILD_DIR)/%.cpp.o,$(FFIASM_SRCS)) 
 
 # CPU test objects
 TESTS_CPU_OBJS    := $(BUILD_DIR)/tests/tests.o
-POSEIDON_CPU_OBJS := $(BUILD_DIR)/src/poseidon/poseidon_bn128.o
-POSEIDON2_CPU_OBJS := $(BUILD_DIR)/src/poseidon2/poseidon2_bn128.o
 
 # GPU test objects
-POSEIDON_GPU_OBJS  := $(BUILD_DIR_GPU)/src/poseidon/poseidon_bn128.cu.o
-POSEIDON2_GPU_OBJS := $(BUILD_DIR_GPU)/src/poseidon2/poseidon2_bn128.cu.o
 MSM_GPU_OBJS       := $(BUILD_DIR_GPU)/src/msm/msm_bn128.cu.o
 NTT_GPU_OBJS       := $(BUILD_DIR_GPU)/src/ntt/ntt_bn128.cu.o
 SPPARK_GPU_OBJS    := $(BUILD_DIR_GPU)/sppark/all_gpus.o
@@ -90,22 +86,22 @@ BENCH_GPU_TARGET    := benchsgpu
 all: testsgpu
 
 # GPU tests
-testsgpu: $(BUILD_DIR_GPU)/tests/tests.cu.o $(POSEIDON_GPU_OBJS) $(POSEIDON2_GPU_OBJS) $(MSM_GPU_OBJS) $(NTT_GPU_OBJS) $(SPPARK_GPU_OBJS) $(FFIASM_OBJS)
+testsgpu: $(BUILD_DIR_GPU)/tests/tests.cu.o $(MSM_GPU_OBJS) $(NTT_GPU_OBJS) $(SPPARK_GPU_OBJS) $(FFIASM_OBJS)
 	$(NVCC) $(NVCCFLAGS) -o $@ $^ $(BLST_LIB) -lgtest -lgmp
 
 # CPU tests
-testscpu: $(TESTS_CPU_OBJS) $(POSEIDON_CPU_OBJS) $(POSEIDON2_CPU_OBJS) $(FFIASM_OBJS)
+testscpu: $(TESTS_CPU_OBJS) $(FFIASM_OBJS)
 	$(CXX) $(CXXFLAGS) -o $@ $^ -lgtest -lgtest_main -lgmp -lpthread $(LDFLAGS_COMMON)
 
 # Benchmarks CPU
 benchscpu: $(BENCH_TARGET)
 
-$(BENCH_TARGET): $(BENCH_OBJS) $(POSEIDON_CPU_OBJS) $(POSEIDON2_CPU_OBJS)
+$(BENCH_TARGET): $(BENCH_OBJS)
 	$(MKDIR_P) $(dir $@)
 	$(CXX) $(CXXFLAGS) -o $@ $^ -lgmp $(LDFLAGS_COMMON) $(BENCHMARK_LIBS)
 
 # Benchmarks GPU
-benchsgpu: $(BENCH_GPU_BUILD_DIR)/bench.cu.o $(POSEIDON_GPU_OBJS) $(POSEIDON2_GPU_OBJS) $(MSM_GPU_OBJS) $(NTT_GPU_OBJS) $(SPPARK_GPU_OBJS) $(FFIASM_OBJS)
+benchsgpu: $(BENCH_GPU_BUILD_DIR)/bench.cu.o $(MSM_GPU_OBJS) $(NTT_GPU_OBJS) $(SPPARK_GPU_OBJS) $(FFIASM_OBJS)
 	$(NVCC) $(NVCCFLAGS) -o $@ $^ $(BLST_LIB) -lgmp $(BENCHMARK_LIBS)
 
 # ----------------------
@@ -114,14 +110,6 @@ benchsgpu: $(BENCH_GPU_BUILD_DIR)/bench.cu.o $(POSEIDON_GPU_OBJS) $(POSEIDON2_GP
 $(BUILD_DIR_GPU)/tests/%.cu.o: tests/%.cu
 	$(MKDIR_P) $(dir $@)
 	$(NVCC) $(NVCCFLAGS) -I./tests -c $< -o $@
-
-$(BUILD_DIR_GPU)/src/poseidon/%.cu.o: $(SRC_DIR)/poseidon/%.cu
-	$(MKDIR_P) $(dir $@)
-	$(NVCC) $(NVCCFLAGS) -c $< -o $@
-
-$(BUILD_DIR_GPU)/src/poseidon2/%.cu.o: $(SRC_DIR)/poseidon2/%.cu
-	$(MKDIR_P) $(dir $@)
-	$(NVCC) $(NVCCFLAGS) -c $< -o $@
 
 $(BUILD_DIR_GPU)/src/msm/%.cu.o: $(SRC_DIR)/msm/%.cu
 	$(MKDIR_P) $(dir $@)
@@ -147,14 +135,6 @@ $(BENCH_GPU_BUILD_DIR)/bench.cu.o: ./benchs/bench.cu
 $(BUILD_DIR)/tests/%.o: ./tests/%.cpp
 	$(MKDIR_P) $(dir $@)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -I$(SRC_DIR) -c $< -o $@
-
-$(BUILD_DIR)/src/poseidon/%.o: $(SRC_DIR)/poseidon/%.cpp
-	$(MKDIR_P) $(dir $@)
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/src/poseidon2/%.o: $(SRC_DIR)/poseidon2/%.cpp
-	$(MKDIR_P) $(dir $@)
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -c $< -o $@
 
 # FFIASM (C++ and ASM)
 $(BUILD_DIR)/ffiasm/%.cpp.o: $(SRC_DIR)/ffiasm/%.cpp

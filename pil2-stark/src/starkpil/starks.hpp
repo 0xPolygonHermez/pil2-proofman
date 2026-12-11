@@ -11,8 +11,6 @@
 #include "transcriptGL.hpp"
 #include "steps.hpp"
 #include "zklog.hpp"
-#include "merkleTreeBN128.hpp"
-#include "transcriptBN128.hpp"
 #include "exit_process.hpp"
 #include "expressions_bin.hpp"
 #include "expressions_pack.hpp"
@@ -26,8 +24,8 @@ class Starks
 {
 public:
     SetupCtx& setupCtx;
-    using TranscriptType = std::conditional_t<std::is_same<ElementType, Goldilocks::Element>::value, TranscriptGL, TranscriptBN128>;
-    using MerkleTreeType = std::conditional_t<std::is_same<ElementType, Goldilocks::Element>::value, MerkleTreeGL, MerkleTreeBN128>;
+    using TranscriptType = TranscriptGL;
+    using MerkleTreeType = MerkleTreeGL;
 
     MerkleTreeType **treesGL;
     MerkleTreeType **treesFRI;
@@ -134,11 +132,9 @@ void Starks<ElementType>::extendAndMerkelizeCustomCommit(uint64_t commitId, uint
     
     uint64_t pos = setupCtx.starkInfo.nStages + 2 + commitId;
     treesGL[pos]->setSource(pBuffExtended);
-    if(setupCtx.starkInfo.starkStruct.verificationHashType == "GL") {
-        Goldilocks::Element *pBuffNodesGL = &buffer[(N + NExtended) * nCols];
-        ElementType *pBuffNodes = (ElementType *)pBuffNodesGL;
-        treesGL[pos]->setNodes(pBuffNodes);
-    }
+    Goldilocks::Element *pBuffNodesGL = &buffer[(N + NExtended) * nCols];
+    ElementType *pBuffNodes = (ElementType *)pBuffNodesGL;
+    treesGL[pos]->setNodes(pBuffNodes);
     treesGL[pos]->merkelize();
     treesGL[pos]->getRoot(&proof.proof.roots[pos - 1][0]);
     treesGL[pos]->getLevel(&proof.proof.last_levels[pos - 1][0]);
@@ -164,11 +160,9 @@ void Starks<ElementType>::extendAndMerkelize(uint64_t step, Goldilocks::Element 
     }
     
     treesGL[step - 1]->setSource(pBuffExtended);
-    if(setupCtx.starkInfo.starkStruct.verificationHashType == "GL") {
-        Goldilocks::Element *pBuffNodesGL = &aux_trace[setupCtx.starkInfo.mapOffsets[make_pair("mt" + to_string(step), true)]];
-        ElementType *pBuffNodes = (ElementType *)pBuffNodesGL;
-        treesGL[step - 1]->setNodes(pBuffNodes);
-    }
+    Goldilocks::Element *pBuffNodesGL = &aux_trace[setupCtx.starkInfo.mapOffsets[make_pair("mt" + to_string(step), true)]];
+    ElementType *pBuffNodes = (ElementType *)pBuffNodesGL;
+    treesGL[step - 1]->setNodes(pBuffNodes);
     treesGL[step - 1]->merkelize();
     treesGL[step - 1]->getRoot(&proof.proof.roots[step - 1][0]);
     treesGL[step - 1]->getLevel(&proof.proof.last_levels[step - 1][0]);
@@ -231,11 +225,9 @@ void Starks<ElementType>::computeQ(uint64_t step, Goldilocks::Element *buffer, F
     }
 
     treesGL[step - 1]->setSource(&buffer[setupCtx.starkInfo.mapOffsets[std::make_pair("cm" + to_string(step), true)]]);
-    if(setupCtx.starkInfo.starkStruct.verificationHashType == "GL") {
-        Goldilocks::Element *pBuffNodesGL = &buffer[setupCtx.starkInfo.mapOffsets[std::make_pair("mt" + to_string(step), true)]];
-        ElementType *pBuffNodes = (ElementType *)pBuffNodesGL;
-        treesGL[step - 1]->setNodes(pBuffNodes);
-    }
+    Goldilocks::Element *pBuffNodesGL = &buffer[setupCtx.starkInfo.mapOffsets[std::make_pair("mt" + to_string(step), true)]];
+    ElementType *pBuffNodes = (ElementType *)pBuffNodesGL;
+    treesGL[step - 1]->setNodes(pBuffNodes);
     
     treesGL[step - 1]->merkelize();
     treesGL[step - 1]->getRoot(&proof.proof.roots[step - 1][0]);
@@ -422,11 +414,9 @@ uint64_t xiChallengeIndex = 0;
         Goldilocks::Element *src = &params.aux_trace[setupCtx.starkInfo.mapOffsets[std::make_pair("fri_" + to_string(step + 1), true)]];
         treesFRI[step]->setSource(src);
 
-        if(setupCtx.starkInfo.starkStruct.verificationHashType == "GL") {
-            Goldilocks::Element *pBuffNodesGL = &params.aux_trace[setupCtx.starkInfo.mapOffsets[std::make_pair("mt_fri_" + to_string(step + 1), true)]];
-            ElementType *pBuffNodes = (ElementType *)pBuffNodesGL;
-            treesFRI[step]->setNodes(pBuffNodes);
-        }
+        Goldilocks::Element *pBuffNodesGL = &params.aux_trace[setupCtx.starkInfo.mapOffsets[std::make_pair("mt_fri_" + to_string(step + 1), true)]];
+        ElementType *pBuffNodes = (ElementType *)pBuffNodesGL;
+        treesFRI[step]->setNodes(pBuffNodes);
     }
 }
 

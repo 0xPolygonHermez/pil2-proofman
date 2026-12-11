@@ -308,8 +308,6 @@ fn get_prover_memory(
     let n = 1u64 << stark_struct.n_bits;
     let n_ext = 1u64 << stark_struct.n_bits_ext;
     let arity = stark_struct.merkle_tree_arity as u64;
-    let is_gl = stark_struct.verification_hash_type == "GL";
-    let is_bn128 = stark_struct.verification_hash_type == "BN128";
     let ldt = &stark_struct.low_degree_test;
     // Queries into f0 (STIR's first round is the widest), and the low-degree test's committed oracles.
     let n_queries = match ldt {
@@ -321,7 +319,7 @@ fn get_prover_memory(
 
     // Commit trees drop their leaf level when the last levels and the build's scratch allow it
     let drop_leaf_level =
-        is_gl && n_ext > arity.pow(stark_struct.last_level_verification as u32) && n_ext >= arity * arity * arity;
+        n_ext > arity.pow(stark_struct.last_level_verification as u32) && n_ext >= arity * arity * arity;
     let num_nodes_commit = |height: u64| {
         let full = get_num_nodes_mt(height, stark_struct.merkle_tree_arity);
         if drop_leaf_level {
@@ -354,11 +352,7 @@ fn get_prover_memory(
     total += values_size(&setup.airgroup_values_map);
     total += values_size(&setup.air_values_map);
     total += HASH_SIZE + 1 + GRIND_NONCE_BLOCKS_MAX; // challenge, nonce, nonce blocks
-    if is_bn128 {
-        total = total.div_ceil(4) * 4 + 12;
-    } else {
-        total += HASH_SIZE;
-    }
+    total += HASH_SIZE;
     total += n_evals as u64 * fe;
     total += setup.challenges_map.len() as u64 * fe;
     total += (n_evals + 2 * n_opening_points) as u64 * fe; // FRI constants
@@ -373,13 +367,11 @@ fn get_prover_memory(
     }
     let levels = if stark_struct.n_bits_ext == 0 {
         0
-    } else if is_bn128 {
-        (stark_struct.n_bits_ext as u64 - 1) / (arity as f64).log2().ceil() as u64 + 1
     } else {
         (stark_struct.n_bits_ext as f64 / (arity as f64).log2()).ceil() as u64
     };
     let n_siblings = levels.saturating_sub(stark_struct.last_level_verification as u64);
-    let siblings_per_level = if is_bn128 { arity * 4 } else { (arity - 1) * HASH_SIZE };
+    let siblings_per_level = (arity - 1) * HASH_SIZE;
     let n_trees = 1 + (setup.n_stages as u64 + 1) + setup.custom_commits.len() as u64;
     let n_trees_fri = ldt_trees.len() as u64;
     total += (n_trees + n_trees_fri) * (max_tree_width + n_siblings * siblings_per_level) * n_queries;
@@ -414,9 +406,7 @@ fn get_prover_memory(
     for &(log_height, width) in &ldt_trees {
         let height = 1u64 << log_height;
         total += height * width as u64;
-        if is_gl {
-            total += align(get_num_nodes_mt(height, stark_struct.merkle_tree_arity));
-        }
+        total += align(get_num_nodes_mt(height, stark_struct.merkle_tree_arity));
     }
     total = total.max(max_total);
 

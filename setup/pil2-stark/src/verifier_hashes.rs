@@ -4,7 +4,7 @@
 //! Each rule mirrors the verifier piece its test names. The transcript term is the standalone
 //! (`challengesVadcop == false`) sequence, so an aggregated air's is ~1-3% lower.
 
-use proofman_common::hash_family::{sponge_rate, transcript_out_size, transcript_pending_size, DIGEST_SIZE};
+use proofman_common::hash_family::DIGEST_SIZE;
 
 /// Goldilocks words in one BLAKE3 block: 64 bytes at 8 bytes each. The transcript's absorb
 /// rate, since a streaming BLAKE3 compresses once per filled block.
@@ -89,20 +89,16 @@ pub fn blake3_compressions(bytes: u64) -> u64 {
     blocks + (chunks - 1)
 }
 
-/// Permutations to hash `width` field elements into one digest. Poseidon absorbs `sponge_rate`
-/// per permutation (`linear_hash_seq`); Blake3 hashes the bytes in one call.
-pub fn leaf_hashes(family: &str, arity: u64, width: u64) -> u64 {
+/// Hashes to reduce `width` field elements to one digest: Blake3 hashes the bytes in one call.
+pub fn leaf_hashes(family: &str, width: u64) -> u64 {
     match family {
         "blake3" => blake3_compressions(width * 8),
-        // sponge_rate is 0 at arity 1 and underflows at 0; the trees support 2..=4.
-        _ if arity < 2 => 0,
-        _ => width.div_ceil(sponge_rate(arity)),
+        fam => panic!("no verifier hash model for {fam}"),
     }
 }
 
 /// Node hashes on one Merkle path: `ceil(log_arity(height)) - last_level_verification`, matching
-/// `MerkleTreeGL::getMerkleProofLength`. Each level is one permutation, since the sponge width is
-/// exactly `arity * DIGEST_SIZE`.
+/// `MerkleTreeGL::getMerkleProofLength`. Each level is one hash of the node's children.
 pub fn merkle_path_permutations(n_bits_height: u64, arity: u64, last_level_verification: u64) -> u64 {
     if n_bits_height == 0 {
         return 0;
@@ -150,19 +146,14 @@ pub struct TranscriptSim {
 }
 
 impl TranscriptSim {
-    /// The family is required because the absorb rate is not the same for all of them. A
-    /// sponge buffers `transcript_pending_size` elements and permutes; BLAKE3 does not --
-    /// `Blake3Transcript::put` streams into a hasher that compresses one 64-byte block,
-    /// which is eight Goldilocks words. Squeezing needs no adjustment:
-    /// `transcript_out_size(2)` is already 8, the XOF block width.
-    pub fn new(family: &str, arity: u64) -> Self {
-        Self {
-            pending: 0,
-            out: 0,
-            pending_size: if family == "blake3" { BLAKE3_ABSORB_WORDS } else { transcript_pending_size(arity) },
-            out_size: transcript_out_size(arity),
-            hashes: 0,
-        }
+    /// `Blake3Transcript::put` streams into a hasher that compresses one 64-byte block, eight
+    /// Goldilocks words, and a squeeze reads an XOF block of the same eight words.
+    pub fn new(family: &str) -> Self {
+        let words = match family {
+            "blake3" => BLAKE3_ABSORB_WORDS,
+            fam => panic!("no transcript model for {fam}"),
+        };
+        Self { pending: 0, out: 0, pending_size: words, out_size: words, hashes: 0 }
     }
 
     fn update_state(&mut self) {
@@ -477,7 +468,7 @@ pub fn verifier_hashes(geom: &VerifierGeometry, family: &str) -> HashCounts {
 
     // ── Query phase: every committed tree is opened at every query ──
     let open = |width: u64, n_bits_height: u64, leaf: &mut u64, merkle: &mut u64| {
-        *leaf += geom.n_queries * leaf_hashes(family, geom.arity, width);
+        *leaf += geom.n_queries * leaf_hashes(family, width);
         *merkle += geom.n_queries * merkle_path_permutations(n_bits_height, geom.arity, geom.last_level_verification);
         // Reducing the kept level to the root is done once for the tree, not once per query.
         *merkle += root_reduction_hashes(geom.arity, geom.last_level_verification, n_bits_height);
@@ -507,7 +498,7 @@ pub fn verifier_hashes(geom: &VerifierGeometry, family: &str) -> HashCounts {
         for r in &geom.stir_rounds {
             let leaf_width = (1u64 << r.log_folding_factor.min(63)) * FIELD_EXTENSION;
             let n_leaves_bits = r.log_domain_size.saturating_sub(r.log_folding_factor);
-            counts.fri += r.n_queries * leaf_hashes(family, geom.arity, leaf_width);
+            counts.fri += r.n_queries * leaf_hashes(family, leaf_width);
             counts.fri +=
                 r.n_queries * merkle_path_permutations(n_leaves_bits, geom.arity, geom.last_level_verification);
             counts.fri += root_reduction_hashes(geom.arity, geom.last_level_verification, n_leaves_bits);
@@ -530,12 +521,12 @@ const FIELD_EXTENSION: u64 = crate::types::FIELD_EXTENSION as u64;
 ///
 /// This is the standalone path (`challengesVadcop == false`), which a proof of a single air takes.
 fn transcript_hashes(geom: &VerifierGeometry, family: &str) -> u64 {
-    let mut t = TranscriptSim::new(family, geom.transcript_arity);
+    let mut t = TranscriptSim::new(family);
     // A hashed commit absorbs a digest of the values rather than the values, and computing that
     // digest costs a sponge of its own (`transcriptHash.getState`).
     let put_values = |t: &mut TranscriptSim, n: u64| {
         if geom.hash_commits {
-            let mut inner = TranscriptSim::new(family, geom.transcript_arity);
+            let mut inner = TranscriptSim::new(family);
             inner.put(n);
             inner.get_state();
             t.hashes += inner.hashes;
@@ -569,7 +560,7 @@ fn transcript_hashes(geom: &VerifierGeometry, family: &str) -> u64 {
     // Query indices come from transcripts of their own, each seeded with a challenge and a nonce
     // (FRI once, STIR once per round).
     let query_transcript = |t_i: u64, bits: u64| -> u64 {
-        let mut queries = TranscriptSim::new(family, geom.transcript_arity);
+        let mut queries = TranscriptSim::new(family);
         queries.put(FIELD_EXTENSION);
         queries.put(1);
         queries.get_permutations(t_i, bits);
@@ -643,7 +634,6 @@ pub fn blake3_recursion_fit(counts: &HashCounts, lanes: usize) -> Blake3Recursio
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proofman_common::hash_family::merkle_tree_arity;
 
     /// One Merkle node is 64 bytes, which is exactly one Blake3 block.
     #[test]
@@ -662,22 +652,11 @@ mod tests {
         assert_eq!(blake3_compressions(1025), 18); // 17 blocks + 1 parent
     }
 
-    /// Poseidon absorbs `rate` elements per permutation and nothing for an empty leaf.
-    #[test]
-    fn a_poseidon_leaf_costs_one_permutation_per_rate() {
-        assert_eq!(sponge_rate(4), 12);
-        assert_eq!(leaf_hashes("Poseidon1", 4, 0), 0);
-        assert_eq!(leaf_hashes("Poseidon1", 4, 1), 1);
-        assert_eq!(leaf_hashes("Poseidon1", 4, 12), 1);
-        assert_eq!(leaf_hashes("Poseidon1", 4, 13), 2);
-        assert_eq!(leaf_hashes("Poseidon2", 4, 100), 9);
-    }
-
     /// A Blake3 leaf hashes `width * 8` bytes in one call.
     #[test]
     fn a_blake3_leaf_hashes_the_whole_row() {
-        assert_eq!(leaf_hashes("blake3", 2, 8), 1); // 64 bytes
-        assert_eq!(leaf_hashes("blake3", 2, 128), 16); // 1024 bytes
+        assert_eq!(leaf_hashes("blake3", 8), 1); // 64 bytes
+        assert_eq!(leaf_hashes("blake3", 128), 16); // 1024 bytes
     }
 
     /// `ceil(log_arity(height))`, less the levels the verifier reads from the proof instead.
@@ -718,57 +697,55 @@ mod tests {
         assert_eq!(root_reduction_hashes(2, 2, 22), 3, "a 4-node one in 3");
     }
 
-    /// Absorbing exactly one buffer's worth permutes once; a partial buffer costs nothing until
+    /// Absorbing exactly one block's worth compresses once; a partial block costs nothing until
     /// something is squeezed out of it.
     #[test]
-    fn the_transcript_permutes_when_its_buffer_fills() {
-        let mut t = TranscriptSim::new("Poseidon1", 4);
-        t.put(12);
+    fn the_transcript_compresses_when_its_block_fills() {
+        let mut t = TranscriptSim::new("blake3");
+        t.put(8);
         assert_eq!(t.hashes, 1);
 
-        let mut t = TranscriptSim::new("Poseidon1", 4);
+        let mut t = TranscriptSim::new("blake3");
         t.put(5);
-        assert_eq!(t.hashes, 0, "a partial buffer has not permuted yet");
+        assert_eq!(t.hashes, 0, "a partial block has not compressed yet");
         t.get_state();
         assert_eq!(t.hashes, 1, "getState flushes it");
     }
 
-    /// `_add1` clears the output cursor, so a squeeze right after an absorb must re-permute even
-    /// though the previous permutation left a full FIFO.
+    /// `_add1` clears the output cursor, so a squeeze right after an absorb must hash again even
+    /// though the previous hash left a full XOF block.
     #[test]
     fn an_absorb_invalidates_the_squeezed_output() {
-        let mut t = TranscriptSim::new("Poseidon1", 4);
-        t.put(12); // permutes, FIFO now full
+        let mut t = TranscriptSim::new("blake3");
+        t.put(8);
         assert_eq!(t.hashes, 1);
-        t.get_field(); // 3 of 16 outputs, no new permutation needed
+        t.get_field(); // 3 of 8 outputs, no new hash needed
         assert_eq!(t.hashes, 1);
 
-        let mut t = TranscriptSim::new("Poseidon1", 4);
-        t.put(12);
-        t.put(1); // invalidates the FIFO
+        let mut t = TranscriptSim::new("blake3");
+        t.put(8);
+        t.put(1); // invalidates the output
         t.get_field();
-        assert_eq!(t.hashes, 2, "the squeeze had to permute again");
+        assert_eq!(t.hashes, 2, "the squeeze had to hash again");
     }
 
-    /// A full FIFO serves 16 squeezed elements, so five extension-field challenges need two
-    /// permutations, not one.
+    /// An XOF block serves 8 squeezed elements, so three extension-field challenges need two hashes.
     #[test]
-    fn squeezing_past_the_fifo_permutes_again() {
-        let mut t = TranscriptSim::new("Poseidon1", 4);
-        t.put(12);
-        for _ in 0..5 {
-            t.get_field(); // 15 elements
-        }
+    fn squeezing_past_the_block_hashes_again() {
+        let mut t = TranscriptSim::new("blake3");
+        t.put(8);
+        t.get_field();
+        t.get_field(); // 6 elements
         assert_eq!(t.hashes, 1);
-        t.get_field(); // 16th, 17th ...
+        t.get_field(); // 7th, 8th, 9th
         assert_eq!(t.hashes, 2);
     }
 
     fn minimal_geometry() -> VerifierGeometry {
         VerifierGeometry {
             n_bits_ext: 4,
-            arity: 4,
-            transcript_arity: 4,
+            arity: 2,
+            transcript_arity: 2,
             n_queries: 1,
             stage_widths: vec![12],
             n_constants: 12,
@@ -777,23 +754,23 @@ mod tests {
         }
     }
 
-    /// One query over two width-12 trees of height 2^4: each costs one leaf hash plus a two-level
-    /// path. Nothing else is configured, so the rest of the count is transcript only.
+    /// One query over two width-12 trees of height 2^4: each costs a 96-byte leaf (two blocks) plus a
+    /// four-level binary path. Nothing else is configured, so the rest of the count is transcript only.
     #[test]
     fn the_query_phase_is_leaf_plus_path_per_tree() {
-        let counts = verifier_hashes(&minimal_geometry(), "Poseidon1");
-        assert_eq!(counts.leaf, 2, "one leaf hash per tree");
-        assert_eq!(counts.merkle, 4, "two levels per tree");
+        let counts = verifier_hashes(&minimal_geometry(), "blake3");
+        assert_eq!(counts.leaf, 4, "two blocks per leaf, one leaf per tree");
+        assert_eq!(counts.merkle, 8, "four levels per tree");
         assert_eq!(counts.fri, 0, "a single FRI step has no folding tree");
     }
 
     /// Doubling the queries doubles the query phase and leaves the transcript alone.
     #[test]
     fn the_query_phase_scales_with_the_query_count() {
-        let one = verifier_hashes(&minimal_geometry(), "Poseidon1");
+        let one = verifier_hashes(&minimal_geometry(), "blake3");
         let mut geom = minimal_geometry();
         geom.n_queries = 8;
-        let eight = verifier_hashes(&geom, "Poseidon1");
+        let eight = verifier_hashes(&geom, "blake3");
 
         assert_eq!(eight.leaf, one.leaf * 8);
         assert_eq!(eight.merkle, one.merkle * 8);
@@ -804,10 +781,11 @@ mod tests {
     fn each_fri_step_adds_a_folding_tree() {
         let mut geom = minimal_geometry();
         geom.step_n_bits = vec![4, 2];
-        let counts = verifier_hashes(&geom, "Poseidon1");
+        let counts = verifier_hashes(&geom, "blake3");
 
-        // The step-1 tree has 2^2 groups of 2^(4-2) = 4 extension elements: width 12, 1 level.
-        assert_eq!(counts.fri, 2, "one leaf hash and one path level");
+        // The step-1 tree has 2^2 groups of 2^(4-2) = 4 extension elements: width 12 (two blocks),
+        // two binary levels.
+        assert_eq!(counts.fri, 4, "a two-block leaf and two path levels");
     }
 
     /// One hash either way: `starkVerify` runs the permutation before looking at powBits, which
@@ -815,9 +793,9 @@ mod tests {
     #[test]
     fn grinding_costs_one_hash_whatever_the_threshold() {
         let mut geom = minimal_geometry();
-        assert_eq!(verifier_hashes(&geom, "Poseidon1").grinding, 1);
+        assert_eq!(verifier_hashes(&geom, "blake3").grinding, 1);
         geom.pow_bits = 20;
-        assert_eq!(verifier_hashes(&geom, "Poseidon1").grinding, 1);
+        assert_eq!(verifier_hashes(&geom, "blake3").grinding, 1);
     }
 
     /// Measured against an instrumented native verifier: 24183 for this Blake3 geometry.
@@ -855,57 +833,6 @@ mod tests {
         assert_eq!(counts.transcript, 228, "replayed absorb/squeeze sequence");
         assert_eq!(counts.grinding, 1);
         assert_eq!(counts.total(), 23971);
-    }
-
-    /// The same air under Poseidon: identical widths and steps, arity 4 instead of 2. Also checked
-    /// against the native verifier (12396 for Poseidon1 and Poseidon2 alike). Pinned separately
-    /// because arity 4 is the case that exposes the narrower kept level -- see
-    /// `an_odd_height_keeps_a_narrower_level`.
-    #[test]
-    fn the_measured_air_under_poseidon_matches_the_native_verifier() {
-        let geom = VerifierGeometry {
-            n_bits_ext: 22,
-            arity: 4,
-            transcript_arity: 4,
-            last_level_verification: 2,
-            n_queries: 114,
-            pow_bits: 16,
-            hash_commits: true,
-            stage_widths: vec![214, 174, 6],
-            n_constants: 8,
-            custom_commit_widths: vec![],
-            step_n_bits: vec![22, 19, 16, 13, 10, 7, 5],
-            stir_rounds: vec![],
-            n_publics: 0,
-            n_evals: 531,
-            stage_challenges: vec![2, 1],
-            stage_air_values: vec![0, 0],
-            final_pol_size: 1 << 5,
-        };
-
-        for family in ["Poseidon1", "Poseidon2"] {
-            let counts = verifier_hashes(&geom, family);
-            assert_eq!(counts.leaf, 3990, "{family}");
-            assert_eq!(counts.merkle, 4124, "{family}");
-            assert_eq!(counts.fri, 4126, "{family}");
-            assert_eq!(counts.transcript, 155, "{family}");
-            assert_eq!(counts.total(), 12396, "{family}: what the native verifier reported");
-        }
-    }
-
-    /// Blake3's binary trees make paths twice as long as arity-4 Poseidon's, which is the whole
-    /// reason the family matters to this count. Each family carries its own arity, exactly as its
-    /// own `stark_struct` does -- the caller must not pair a family with a foreign geometry.
-    #[test]
-    fn the_family_changes_the_count_not_just_the_price() {
-        let poseidon = verifier_hashes(&minimal_geometry(), "Poseidon1");
-        let blake3_arity = merkle_tree_arity("blake3");
-        let blake3 = verifier_hashes(
-            &VerifierGeometry { arity: blake3_arity, transcript_arity: blake3_arity, ..minimal_geometry() },
-            "blake3",
-        );
-
-        assert_eq!(blake3.merkle, poseidon.merkle * 2, "binary paths are twice as long");
     }
 
     /// At 4 lanes the 9361-block capacity settles the question at 37444 compressions.

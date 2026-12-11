@@ -337,7 +337,7 @@ impl ProveAirCmd {
         let mut setups_vadcop: SetupsVadcop<Goldilocks> =
             SetupsVadcop::new(&pctx.global_info, false, false, self.gpu, None)?;
         setups_vadcop.total_const_pols_size = setup.const_pols_size_packed;
-        pctx.set_device_buffers(&sctx, &setups_vadcop, true, self.gpu, 1, 1, false, 0, 0, 0, 0)?;
+        pctx.set_device_buffers(&sctx, &setups_vadcop, true, self.gpu, 1, 1, 0, 0, 0, 0)?;
 
         // The proofType must match the one gen_recursive_proof_c reads the const pols under.
         let proof_type_str: &str = (*proof_type).into();

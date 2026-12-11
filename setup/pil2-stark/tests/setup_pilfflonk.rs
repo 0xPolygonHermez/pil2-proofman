@@ -31,10 +31,11 @@ use proofman_pilfflonk::{
 };
 use proofman_starks_lib_c::PilFflonkSrs;
 
-const BN128_R_BE: [u8; 32] = [
-    0x30, 0x64, 0x4e, 0x72, 0xe1, 0x31, 0xa0, 0x29, 0xb8, 0x50, 0x45, 0xb6, 0x81, 0x81, 0x58, 0x5d, 0x28, 0x33, 0xe8,
-    0x48, 0x79, 0xb9, 0x70, 0x91, 0x43, 0xe1, 0xf5, 0x93, 0xf0, 0x00, 0x00, 0x01,
-];
+/// The curve's `r`, big-endian, as a pilout spells its base field.
+fn curve_r_be() -> Vec<u8> {
+    use proofman_fields::{Field, PrimeField};
+    (proofman_fields::Bn128::NEG_ONE.as_canonical_biguint() + 1u32).to_bytes_be()
+}
 
 /// The commitment of the fixed `f` that packs `columns`, of 2^n_bits rows each, in that order, with
 /// the SRS of the key at `proving_key`: the C API's (`PilFflonkSrs::commit_fixed`), whose MSM the
@@ -127,7 +128,7 @@ fn pilout() -> pb::PilOut {
     };
     pb::PilOut {
         name: Some("tiny".into()),
-        base_field: BN128_R_BE.to_vec(),
+        base_field: curve_r_be(),
         air_groups: vec![pb::AirGroup { name: Some("TinyGroup".into()), air_group_values: vec![], airs: vec![air] }],
         num_challenges: vec![0],
         num_public_values: 1,
@@ -275,7 +276,9 @@ fn it_writes_the_proving_key_of_a_pilout() {
     );
     // The SRS holds the largest degree, a's 6.
     let srs = fs::read(gi.srs_path(&proving_key)).unwrap();
-    assert_eq!(srs.len(), 12 + 3 * 12 + 88 + 6 * 64 + 2 * 128);
+    // Header section: n8q, q, n8r, r and the rest; a G1 point is 2 coordinates, a G2 point 4.
+    let fq = 32;
+    assert_eq!(srs.len(), 12 + 3 * 12 + (56 + fq) + 6 * 2 * fq + 2 * 4 * fq);
     assert_eq!(
         gi.setup_params,
         SetupParams { max_constraint_degree: 4, extra_muls: 0, max_q_degree: 0, packing: false }

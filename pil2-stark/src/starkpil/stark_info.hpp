@@ -117,11 +117,10 @@ public:
 /// Merkle path levels one query publishes: the tree's depth less the levels the published last
 /// level replaces. Saturating, because `lastLevelVerification` can exceed a short tree's height
 /// and every caller works in unsigned arithmetic.
-inline uint64_t merkleProofLevels(uint64_t nBits, uint64_t arity, uint64_t lastLevelVerification, bool bn128)
+inline uint64_t merkleProofLevels(uint64_t nBits, uint64_t arity, uint64_t lastLevelVerification)
 {
     if (nBits == 0) return 0;
-    uint64_t levels = bn128 ? (uint64_t)std::floor((nBits - 1) / std::ceil(std::log2(arity))) + 1
-                            : (uint64_t)std::ceil(nBits / std::log2(arity));
+    uint64_t levels = (uint64_t)std::ceil(nBits / std::log2(arity));
     return levels > lastLevelVerification ? levels - lastLevelVerification : 0;
 }
 

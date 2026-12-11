@@ -4,9 +4,9 @@
 //! A circuit is compiled with the committed circom (`setup/circom`), for BN128, as setup-snark
 //! compiles the final circuit (snark_setup.rs), with the wasm for snarkjs; its witness calculator is
 //! built as setup-snark builds `final.so`, with `WitnessTracker` and the Makefile of
-//! `setup/final_snark_circom/`. The reference is the witness of the same input that snarkjs of
-//! `setup/pil2-stark/node_modules` (`npm install` there) computes from the wasm. Without Node.js or
-//! that snarkjs a test says why and passes, as plonk2pil's BN128 tests do.
+//! `setup/final_snark_circom/`. The reference is the witness of the same input that the `snarkjs`
+//! on PATH computes from the wasm. Without snarkjs a test says why and passes, as plonk2pil's BN128
+//! tests do.
 
 // Each test crate that includes it uses some of it.
 #![allow(dead_code)]
@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use pil2_stark_setup::output::witness_gen::WitnessTracker;
-use proofman_fields::Bn128;
+use proofman_fields::Bn128 as Fr;
 
 pub fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").canonicalize().expect("the repository root")
@@ -37,20 +37,18 @@ pub fn circom() -> PathBuf {
     repo_root().join("setup/circom").join(if cfg!(target_os = "macos") { "circom_mac" } else { "circom" })
 }
 
+/// The `snarkjs` command (`npm install -g snarkjs@0.7.6`), or `$SNARKJS`.
 pub fn snarkjs() -> PathBuf {
-    repo_root().join("setup/pil2-stark/node_modules/snarkjs/build/cli.cjs")
+    std::env::var_os("SNARKJS").map_or_else(|| PathBuf::from("snarkjs"), PathBuf::from)
 }
 
 /// What the reference witness needs and is missing, if anything.
 pub fn missing_prerequisite() -> Option<String> {
-    let node = Command::new("node").arg("--version").output().map(|o| o.status.success()).unwrap_or(false);
-    if !node {
-        return Some("node not on PATH".into());
+    // snarkjs without arguments prints its help: found is enough.
+    match Command::new(snarkjs()).output() {
+        Ok(_) => None,
+        Err(e) => Some(format!("{}: {e} (npm install -g snarkjs@0.7.6)", snarkjs().display())),
     }
-    if !snarkjs().is_file() {
-        return Some(format!("{} not present (npm install in setup/pil2-stark)", snarkjs().display()));
-    }
-    None
 }
 
 pub fn run(cmd: &mut Command, what: &str) {
@@ -94,14 +92,14 @@ pub fn build_final(dir: &Path, circuit: &Path, libraries: &[PathBuf]) -> Vec<u8>
 
 /// snarkjs's witness of `input` for the circuit `name` that [`build_final`] built in `dir`, from
 /// the circom wasm: a value per witness index, wire 0 the constant one.
-pub fn snarkjs_witness(dir: &Path, name: &str, input: &Path) -> Vec<Bn128> {
+pub fn snarkjs_witness(dir: &Path, name: &str, input: &Path) -> Vec<Fr> {
     let (wtns, json) = (dir.join(format!("{name}.wtns")), dir.join(format!("{name}.wtns.json")));
     let node = |args: &[&str], paths: &[&Path], what: &str| {
-        run(Command::new("node").arg(snarkjs()).args(args).args(paths), what);
+        run(Command::new(snarkjs()).args(args).args(paths), what);
     };
     let wasm = dir.join(format!("build/{name}_js/{name}.wasm"));
     node(&["wtns", "calculate"], &[&wasm, input, &wtns], "snarkjs wtns calculate");
     node(&["wtns", "export", "json"], &[&wtns, &json], "snarkjs wtns export json");
     let values: Vec<String> = serde_json::from_slice(&fs::read(&json).unwrap()).unwrap();
-    values.iter().map(|v| Bn128::from_decimal(v).expect("a canonical value")).collect()
+    values.iter().map(|v| Fr::from_decimal(v).expect("a canonical value")).collect()
 }

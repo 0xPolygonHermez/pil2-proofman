@@ -1,18 +1,7 @@
-//! Rust port of `pil2circom.js` for the **BN128** verification hash type.
-//!
-//! Generates a `stark_verifier.circom` from `starkInfo` + `verifierInfo` + options
-//! using the `circuits.bn128/stark_verifier.circom.ejs` template structure.
-//!
-//! Key differences from the GL generator (`pil2circom.rs`):
-//!
-//! - Hash primitive: `PoseidonEx` (or `CustomPoseidon` when `custom=true`)
-//! - No expression chunking (`VerifyEvaluationsChunks`/`CalculateDeepPolChunks`)
-//! - No `airgroupId` suffix on template names
-//! - No batched query verification (`VerifyQueriesBatch`) — queries loop in `StarkVerifier`
-//! - Has a `Main()` wrapper template (with SHA256 publics hash) that wraps `StarkVerifier`
-//! - `component main = Main();` (not `StarkVerifier()`)
-//! - `options.inputChallenges` does not apply to BN128
-//! - Uses `GLConst`, `GLConst3`, `GLC3` inline templates
+//! The BN128 circuit that verifies a Goldilocks STARK hashed with blake3: the recursivef of a
+//! blake3 key, which the final SNARK's circuit includes. Its arithmetic emulates Goldilocks with
+//! `{maxNum}` tags and range checks; its hashing is the Goldilocks verifier's (`gl.rs`) over the
+//! blake3 circuits of `circuits.gl/hash/blake3/`.
 
 use anyhow::{bail, Result};
 use serde_json::Value;
@@ -20,7 +9,6 @@ use tera::Tera;
 
 use super::gl_field::{gl_exp, gl_inv, gl_mul, GL_SHIFT, GL_W};
 use super::gl::Pil2CircomOptions;
-use super::transcript_bn128::TranscriptBn128;
 use crate::stark2circom::transcript::Transcript;
 use super::expressions_chunks::split_query_independent;
 use super::unroll_code::{unroll_code_bn128, UnrollCtx};
@@ -29,22 +17,6 @@ use super::unroll_code::{unroll_code_bn128, UnrollCtx};
 
 /// Embedded Tera template (BN128 stark verifier).
 const TEMPLATE_BN128: &str = include_str!("tera/stark_verifier_bn128.circom.tera");
-
-/// Generate a BN128 `stark_verifier.circom` entirely in Rust.
-pub fn gen_stark_verifier_bn128(
-    const_root: Option<&[String; 4]>,
-    stark_info: &Value,
-    verifier_info: &Value,
-    opts: &Pil2CircomOptions,
-) -> Result<String> {
-    let hash_type = stark_info["starkStruct"]["verificationHashType"].as_str().unwrap_or("GL");
-    if hash_type != "BN128" {
-        bail!("gen_stark_verifier_bn128: expected BN128 hash type, got '{hash_type}'");
-    }
-
-    let ctx = build_tera_context_bn128(stark_info, verifier_info, opts, const_root, false)?;
-    Tera::one_off(TEMPLATE_BN128, &ctx, false).map_err(|e| anyhow::anyhow!("Tera render error (BN128): {e}"))
-}
 
 /// The BN128 verifier of a Goldilocks STARK hashed with blake3: the recursivef of a blake3 key,
 /// which the final SNARK's circuit verifies. Its arithmetic is the BN128 verifier's (Goldilocks
@@ -82,7 +54,7 @@ pub fn gen_stark_verifier_bn128_blake3(
     if !uses_custom_templates(stark_info) {
         bail!("gen_stark_verifier_bn128_blake3: the blake3 gates are custom templates (merkleTreeCustom)");
     }
-    let ctx = build_tera_context_bn128(stark_info, verifier_info, opts, const_root, true)?;
+    let ctx = build_tera_context(stark_info, verifier_info, opts, const_root)?;
     Tera::one_off(TEMPLATE_BN128, &ctx, false).map_err(|e| anyhow::anyhow!("Tera render error (BN128 blake3): {e}"))
 }
 
@@ -96,12 +68,11 @@ pub(crate) fn uses_custom_templates(stark_info: &Value) -> bool {
 
 // ── Tera context builder ──────────────────────────────────────────────────────
 
-fn build_tera_context_bn128(
+fn build_tera_context(
     si: &Value,
     vi: &Value,
     opts: &Pil2CircomOptions,
     const_root: Option<&[String; 4]>,
-    blake3: bool,
 ) -> Result<tera::Context> {
     let mut ctx = tera::Context::new();
 
@@ -111,17 +82,9 @@ fn build_tera_context_bn128(
     let evals_stage = q_stage + 1;
     let fri_stage = evals_stage + 1;
     let arity = ss["merkleTreeArity"].as_u64().unwrap_or(16) as usize;
-    let custom = uses_custom_templates(si);
-    let transcript_arity = if custom { arity } else { 16usize };
     let n_bits_arity = (arity as f64).log2().ceil() as usize;
     let n_queries = ss["numQueries"].as_u64().unwrap_or(0) as usize;
     let last_level_verification = ss["lastLevelVerification"].as_u64().unwrap_or(0) as usize;
-    if last_level_verification > 0 && custom && !blake3 {
-        bail!(
-            "gen_stark_verifier_bn128: lastLevelVerification > 0 is not supported with \
-             merkleTreeCustom (circuits.bn128/custom/merklehash.circom lacks the templates)"
-        );
-    }
     let s0_last_mt_size = if last_level_verification > 0 { arity.pow(last_level_verification as u32) } else { 0 };
     let n_bits = ss["nBits"].as_u64().unwrap_or(0) as usize;
     let n_bits_ext = ss["nBitsExt"].as_u64().unwrap_or(0) as usize;
@@ -158,10 +121,6 @@ fn build_tera_context_bn128(
     let map_sections_n = &si["mapSectionsN"];
 
     let sec_len = |key: &str| -> usize { map_sections_n[key].as_u64().unwrap_or(0) as usize };
-
-    // N_Fields for BN128 (253-bit Poseidon outputs)
-    let total_bits = n_queries * step0_bits;
-    let n_fields = if total_bits == 0 { 0 } else { (total_bits - 1) / 253 + 1 };
 
     // Merkle dimensions (truncated by lastLevelVerification: all template
     // usages of merkle_levels_s0 are sibling-array dims).
@@ -263,48 +222,6 @@ fn build_tera_context_bn128(
                 })
                 .collect();
             serde_json::json!({ "stage": stage, "pols": pols })
-        })
-        .collect();
-
-    // ── custom_commits ──────────────────────────────────────────────────────
-    let custom_commits: Vec<serde_json::Value> = custom_commits_json
-        .iter()
-        .enumerate()
-        .map(|(t, cc)| {
-            let name = cc["name"].as_str().unwrap_or("").to_string();
-            let stage_widths_count = cc["stageWidths"].as_array().map_or(0, |a| a.len());
-            let section_len_0 = sec_len(&format!("{name}0"));
-            let public_values: Vec<u64> = cc["publicValues"]
-                .as_array()
-                .map_or(vec![], |a| a.clone())
-                .iter()
-                .map(|pv| pv["idx"].as_u64().unwrap_or(0))
-                .collect();
-            let commit_map_arr =
-                custom_commits_map_json.get(t).and_then(|v| v.as_array()).map_or(vec![], |a| a.clone());
-            let pols_per_stage: Vec<serde_json::Value> = (0..stage_widths_count)
-                .map(|l| {
-                    let pols: Vec<serde_json::Value> = commit_map_arr
-                        .iter()
-                        .filter(|p| p["stage"].as_u64() == Some(l as u64))
-                        .map(|p| {
-                            serde_json::json!({
-                                "stage_id": p["stageId"].as_u64().unwrap_or(0),
-                                "dim": p["dim"].as_u64().unwrap_or(1),
-                                "stage_pos": p["stagePos"].as_u64().unwrap_or(0),
-                            })
-                        })
-                        .collect();
-                    serde_json::json!({ "stage_idx": l, "pols": pols })
-                })
-                .collect();
-            serde_json::json!({
-                "name": name,
-                "section_len_0": section_len_0,
-                "stage_widths_count": stage_widths_count,
-                "pols_per_stage": pols_per_stage,
-                "public_values": public_values,
-            })
         })
         .collect();
 
@@ -420,18 +337,11 @@ fn build_tera_context_bn128(
         .unwrap_or(0);
 
     // ── constRoot string ────────────────────────────────────────────────────
-    // For BN128 the verkey is a single scalar — the caller passes it in slot 0
-    // (with slots 1-3 as "0"), so we only emit the first limb. The template uses
-    // `signal rootC <== {{ const_root_str }};` which expects a single value.
-    let const_root_str = if blake3 {
-        format!("[{}]", const_root.map(|r| r.join(",")).unwrap_or_else(|| "0,0,0,0".to_string()))
-    } else {
-        const_root.map(|r| r[0].clone()).unwrap_or_else(|| "0".to_string())
-    };
+    let const_root_str = format!("[{}]", const_root.map(|r| r.join(",")).unwrap_or_else(|| "0,0,0,0".to_string()));
 
     // ── Transcript code strings ─────────────────────────────────────────────
-    // blake3: the Goldilocks verifier's sequence (gl.rs), squeezed words decomposed with
-    // Num2Bits(64) (canonical, B3Pack in b3_field.circom). The BN128 one otherwise.
+    // The Goldilocks verifier's sequence (gl.rs), squeezed words decomposed with Num2Bits(64)
+    // (canonical, B3Pack in b3_field.circom).
     let mut transcript_code_stage = String::new();
     let mut transcript_code_fri_mid = String::new();
     let (
@@ -440,109 +350,23 @@ fn build_tera_context_bn128(
         transcript_publics_code,
         transcript_evals_code,
         transcript_last_pol_fri_code,
-    ) = if blake3 {
-        blake3_transcript(
-            &Blake3TranscriptShape {
-                n_publics,
-                hash_commits,
-                pow_bits,
-                n_queries,
-                step0_bits,
-                n_stages,
-                q_stage,
-                ev_map_len,
-                n_steps,
-                final_pol_size,
-                challenges_map: &challenges_map,
-            },
-            &mut transcript_code_stage,
-            &mut transcript_code_fri_mid,
-        )
-    } else {
-        let mut t_fri = TranscriptBn128::new(transcript_arity, custom, Some("friQueries".into()));
-        t_fri.put("challengeFRIQueries", 3);
-        if pow_bits > 0 {
-            t_fri.put_single("nonce");
-        }
-        t_fri.get_permutations("queriesL0", n_queries, step0_bits, n_fields);
-        let calculate_fri_queries_code = t_fri.get_code();
-
-        let mut t = TranscriptBn128::new(transcript_arity, custom, None);
-        let mut transcript_publics_code = String::new();
-        let mut transcript_evals_code = String::new();
-        let mut transcript_last_pol_fri_code = String::new();
-
-        t.put_single("rootC");
-        if n_publics > 0 {
-            if !hash_commits {
-                t.put("publics", n_publics);
-            } else {
-                let mut t_pub = TranscriptBn128::new(transcript_arity, custom, Some("publics".into()));
-                t_pub.put("publics", n_publics);
-                t_pub.get_field_hash("publicsHash");
-                transcript_publics_code = t_pub.get_code();
-                t.put_single("publicsHash");
-            }
-        }
-        for stage in 1..=n_stages {
-            let cnt = challenges_map.iter().filter(|c| c["stage"].as_u64() == Some(stage as u64)).count();
-            for j in 0..cnt {
-                t.get_field(&format!("challengesStage{stage}[{j}]"));
-            }
-            t.put_single(&format!("root{stage}"));
-        }
-        t.get_field("challengeQ");
-        t.put_single(&format!("root{q_stage}"));
-        t.get_field("challengeOut");
-
-        if !hash_commits {
-            for i in 0..ev_map_len {
-                t.put(&format!("evals[{i}]"), 3);
-            }
-        } else {
-            let mut t_evals = TranscriptBn128::new(transcript_arity, custom, Some("evals".into()));
-            for i in 0..ev_map_len {
-                t_evals.put(&format!("evals[{i}]"), 3);
-            }
-            t_evals.get_field_hash("evalsHash");
-            transcript_evals_code = t_evals.get_code();
-            t.put_single("evalsHash");
-        }
-        t.get_field("challengesDeep[0]");
-        t.get_field("challengesDeep[1]");
-        // r^fold_s is drawn right after the root of f_s (nothing before f_0's root): M = n_steps − 1.
-        for si_idx in 0..n_steps {
-            if si_idx > 0 {
-                t.get_field(&format!("rFold[{}]", si_idx - 1));
-            }
-            if si_idx < n_steps - 1 {
-                t.put_single(&format!("s{}_root", si_idx + 1));
-            } else if !hash_commits {
-                for j in 0..final_pol_size {
-                    t.put(&format!("finalPol[{j}]"), 3);
-                }
-            } else {
-                let mut t_fp = TranscriptBn128::new(transcript_arity, custom, Some("lastPolFRI".into()));
-                for j in 0..final_pol_size {
-                    t_fp.put(&format!("finalPol[{j}]"), 3);
-                }
-                t_fp.get_field_hash("lastPolFRIHash");
-                transcript_last_pol_fri_code = t_fp.get_code();
-                t.put_single("lastPolFRIHash");
-            }
-        }
-        // Final: challengeFRIQueries field
-        t.get_field("challengeFRIQueries");
-        let transcript_code = t.get_code();
-
-        (
-            calculate_fri_queries_code,
-            transcript_code,
-            transcript_publics_code,
-            transcript_evals_code,
-            transcript_last_pol_fri_code,
-        )
-    };
+    ) = blake3_transcript(
+        &Blake3TranscriptShape {
+            n_publics,
+            hash_commits,
+            pow_bits,
+            n_queries,
+            step0_bits,
+            n_stages,
+            q_stage,
+            ev_map_len,
+            n_steps,
+            final_pol_size,
+            challenges_map: &challenges_map,
+        },
+        &mut transcript_code_stage,
+        &mut transcript_code_fri_mid,
+    );
 
     // ── query vals joined (VerifySingleQuery → VerifyQuery) ─────────────────
     let mut query_vals_list_gl: Vec<String> = Vec::new();
@@ -553,10 +377,6 @@ fn build_tera_context_bn128(
     }
     query_vals_list_gl.push(format!("s0_vals{q_stage}GL"));
     query_vals_list_gl.push("s0_valsCGL".into());
-    for cc in &custom_commits_json {
-        let name = cc["name"].as_str().unwrap_or("");
-        query_vals_list_gl.push(format!("s0_vals_{name}_0GL"));
-    }
     let query_vals_gl_joined = query_vals_list_gl.join(", ");
     let next_step0_bits = if n_steps > 1 { steps[1] as usize } else { 0 };
     let next_vals_pol_0 = if n_steps > 1 { "s1_vals_p" } else { "finalPol" };
@@ -604,21 +424,9 @@ fn build_tera_context_bn128(
     verify_evals_inputs.push("enabled".into());
     let verify_evals_inputs_joined = verify_evals_inputs.join(", ");
 
-    // ── Main-template signal wiring ──────────────────────────────────────────
-    let sha256_bits = 160 + 64 * n_publics;
     let q_stage_cm_section_len = sec_len(&format!("cm{q_stage}"));
 
     // ── Insert all context ───────────────────────────────────────────────────
-    ctx.insert("custom", &custom);
-    // blake3: the Goldilocks verifier's hashing, roots of four words over binary trees, its query
-    // challenge challengeQueries, the main transcript's last squeeze, as gl.rs's.
-    ctx.insert("blake3", &blake3);
-    ctx.insert("rd", if blake3 { "[4]" } else { "" });
-    ctx.insert("sw", &if blake3 { 4 } else { arity });
-    ctx.insert("ll", if blake3 { "last_mt_levels" } else { "last_levels" });
-    ctx.insert("lld", if blake3 { "[4]" } else { "" });
-    ctx.insert("fri_queries_challenge", if blake3 { "challengeQueries" } else { "challengeFRIQueries" });
-    ctx.insert("skip_main", &opts.skip_main);
     ctx.insert("verkey_input", &opts.verkey_input);
     ctx.insert("enable_input", &opts.enable_input);
     ctx.insert("n_stages", &n_stages);
@@ -626,7 +434,6 @@ fn build_tera_context_bn128(
     ctx.insert("n_queries", &n_queries);
     ctx.insert("step0_bits", &step0_bits);
     ctx.insert("n_bits", &n_bits);
-    ctx.insert("n_bits_ext", &n_bits_ext);
     ctx.insert("pow_bits", &pow_bits);
     ctx.insert("q_deg", &q_deg);
     ctx.insert("hash_commits", &hash_commits);
@@ -634,29 +441,23 @@ fn build_tera_context_bn128(
     ctx.insert("n_constants", &n_constants);
     ctx.insert("ev_map_len", &ev_map_len);
     ctx.insert("n_air_group_values", &n_air_group_values);
-    ctx.insert("n_steps", &n_steps);
     ctx.insert("n_folds", &n_steps.saturating_sub(1));
     ctx.insert("arity", &arity);
-    ctx.insert("n_bits_arity", &n_bits_arity);
     ctx.insert("merkle_levels_s0", &merkle_levels_s0);
     ctx.insert("last_level_verification", &last_level_verification);
     ctx.insert("last_level_verification_gt0", &(last_level_verification > 0));
     ctx.insert("s0_last_mt_size", &s0_last_mt_size);
-    ctx.insert("transcript_arity", &transcript_arity);
     ctx.insert("final_pol_size", &final_pol_size);
     ctx.insert("final_pol_coefs", &final_pol_coefs);
     ctx.insert("query_final_coefs", &(if n_steps > 1 || !final_pol_coefs { 0 } else { final_pol_size }));
     ctx.insert("n_last_bits", &n_last_bits);
-    ctx.insert("max_deg_bits", &max_deg_bits);
     ctx.insert("max_deg_size", &max_deg_size);
-    ctx.insert("n_fields", &n_fields);
     ctx.insert("has_first_row", &has_first_row);
     ctx.insert("has_last_row", &has_last_row);
     ctx.insert("zlast_root", &zlast_root);
     ctx.insert("q_pol_ev_id", &q_pol_ev_id);
     ctx.insert("const_root_str", &const_root_str);
     ctx.insert("gl_shift", &GL_SHIFT.to_string());
-    ctx.insert("sha256_bits", &sha256_bits);
     ctx.insert("q_stage_cm_section_len", &q_stage_cm_section_len);
     ctx.insert("next_step0_bits", &next_step0_bits);
     ctx.insert("next_vals_pol_0", &next_vals_pol_0);
@@ -686,7 +487,6 @@ fn build_tera_context_bn128(
     ctx.insert("challenges_per_stage", &challenges_per_stage);
     ctx.insert("stages_info", &stages_info);
     ctx.insert("cm_pols_by_stage", &cm_pols_by_stage);
-    ctx.insert("custom_commits", &custom_commits);
     ctx.insert("fri_steps_info", &fri_steps_info);
     ctx.insert("opening_points", &opening_points);
     ctx.insert("every_frames", &every_frames);
@@ -723,7 +523,6 @@ fn blake3_transcript(
     let family = "blake3";
     let new = |name: Option<&str>| {
         let mut tr = Transcript::new(name.map(Into::into), family);
-        tr.set_drain_in_update_state(true);
         tr.set_n2b_template("Num2Bits(64)");
         tr
     };
@@ -810,21 +609,21 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn minimal_stark_info(n_stages: u64, n_queries: usize, step0_bits: usize) -> Value {
+    fn minimal_stark_info(llv: u64) -> Value {
         json!({
             "starkStruct": {
-                "verificationHashType": "BN128",
-                "numQueries": n_queries,
+                "verificationHashType": "GL",
+                "numQueries": 4,
                 "nBits": 16,
                 "nBitsExt": 17,
                 "grindingBitsQueries": 0,
-                "merkleTreeArity": 16,
-                "merkleTreeCustom": false,
-                "lastLevelVerification": 0,
+                "merkleTreeArity": 2,
+                "merkleTreeCustom": true,
+                "lastLevelVerification": llv,
                 "hashCommits": false,
-                "logDomainSizes": [step0_bits]
+                "logDomainSizes": [10, 6]
             },
-            "nStages": n_stages,
+            "nStages": 2,
             "nPublics": 0,
             "evMap": [],
             "cmPolsMap": [],
@@ -835,7 +634,7 @@ mod tests {
             "airgroupValuesMap": [],
             "airValuesMap": [],
             "proofValuesMap": [],
-            "mapSectionsN": {},
+            "mapSectionsN": {"cm1": 2, "cm2": 2, "cm3": 2},
             "openingPoints": [],
             "nConstants": 0,
             "qDeg": 1,
@@ -843,137 +642,49 @@ mod tests {
     }
 
     fn minimal_verifier_info() -> Value {
-        json!({
-            "qVerifier": { "code": [] },
-            "queryVerifier": { "code": [] }
-        })
+        json!({ "qVerifier": { "code": [] }, "queryVerifier": { "code": [] } })
+    }
+
+    fn blake3_opts() -> Pil2CircomOptions {
+        Pil2CircomOptions { skip_main: true, hash: "blake3".into(), ..Pil2CircomOptions::default() }
     }
 
     #[test]
-    fn header_non_custom() {
-        let si = minimal_stark_info(2, 10, 8);
-        let vi = minimal_verifier_info();
-        let opts = Pil2CircomOptions::default();
-        let out = gen_stark_verifier_bn128(None, &si, &vi, &opts).unwrap();
-        assert!(out.contains("include \"poseidon.circom\";"), "out:\n{out}");
-        assert!(!out.contains("custom/"), "no custom includes:\n{out}");
-        assert!(out.contains("include \"merklehash.circom\";"), "out:\n{out}");
-    }
-
-    #[test]
-    fn header_custom() {
-        let mut si = minimal_stark_info(2, 10, 8);
-        si["starkStruct"]["merkleTreeCustom"] = json!(true);
-        let vi = minimal_verifier_info();
-        let opts = Pil2CircomOptions::default();
-        let out = gen_stark_verifier_bn128(None, &si, &vi, &opts).unwrap();
-        assert!(out.contains("include \"custom/poseidon.circom\";"), "out:\n{out}");
-        assert!(out.contains("include \"custom/merklehash.circom\";"), "out:\n{out}");
-        // LessThanGoldilocks with Num2Bytes gates, and not the other one as well: they define the
-        // same templates. The final circuit's publics hash includes the same file.
-        assert!(out.contains("include \"custom/lessthangl.circom\";"), "out:\n{out}");
-        assert!(!out.contains("include \"lessthangl.circom\";"), "out:\n{out}");
+    fn the_header_includes_the_custom_and_blake3_templates() {
+        let out =
+            gen_stark_verifier_bn128_blake3(None, &minimal_stark_info(0), &minimal_verifier_info(), &blake3_opts())
+                .unwrap();
         assert!(out.starts_with("pragma circom 2.1.0;\npragma custom_templates;\n"), "out:\n{out}");
-    }
-
-    #[test]
-    fn header_skip_main_omits_sha256() {
-        let si = minimal_stark_info(2, 10, 8);
-        let vi = minimal_verifier_info();
-        let opts = Pil2CircomOptions { skip_main: true, ..Pil2CircomOptions::default() };
-        let out = gen_stark_verifier_bn128(None, &si, &vi, &opts).unwrap();
-        assert!(!out.contains("sha256"), "sha256 should be absent:\n{out}");
-        assert!(!out.contains("bitify.circom"), "bitify should be absent:\n{out}");
-    }
-
-    #[test]
-    fn header_not_skip_main_includes_sha256() {
-        let si = minimal_stark_info(2, 10, 8);
-        let vi = minimal_verifier_info();
-        let opts = Pil2CircomOptions::default();
-        let out = gen_stark_verifier_bn128(None, &si, &vi, &opts).unwrap();
-        assert!(out.contains("sha256_plonk.circom"), "out:\n{out}");
-    }
-
-    #[test]
-    fn gl_const_templates_present() {
-        let si = minimal_stark_info(2, 10, 8);
-        let vi = minimal_verifier_info();
-        let opts = Pil2CircomOptions::default();
-        let out = gen_stark_verifier_bn128(None, &si, &vi, &opts).unwrap();
+        assert!(out.contains("include \"../circuits.gl/hash/blake3/merklehash.circom\";"), "out:\n{out}");
+        // LessThanGoldilocks with Num2Bytes gates, which the final circuit's publics hash includes too.
+        assert!(out.contains("include \"custom/lessthangl.circom\";"), "out:\n{out}");
+        assert!(!out.contains("sha256"), "no Main of its own:\n{out}");
         assert!(out.contains("template GLConst(num)"), "out:\n{out}");
-        assert!(out.contains("template GLConst3(num)"), "out:\n{out}");
-        assert!(out.contains("template GLC3()"), "out:\n{out}");
-    }
-
-    fn llv_stark_info() -> Value {
-        let mut si = minimal_stark_info(2, 4, 10);
-        si["starkStruct"]["merkleTreeArity"] = json!(4);
-        si["starkStruct"]["lastLevelVerification"] = json!(2);
-        si["starkStruct"]["logDomainSizes"] = json!([10, 6]);
-        si["mapSectionsN"] = json!({"cm1": 2, "cm2": 2, "cm3": 2});
-        si
     }
 
     #[test]
-    fn llv_emits_until_level_and_root_checks() {
-        let si = llv_stark_info();
-        let vi = minimal_verifier_info();
-        let opts = Pil2CircomOptions::default();
-        let out = gen_stark_verifier_bn128(None, &si, &vi, &opts).unwrap();
-        // truncated sibling depth: full = (10-1)/2+1 = 5, minus llv 2 -> 3
-        assert!(out.contains("s0_siblingsC[3][4]"), "out:\n{out}");
-        // last-level inputs: arity^llv = 16, flat single elements
-        assert!(out.contains("s0_last_levelsC[16]"), "out:\n{out}");
-        assert!(out.contains("s0_last_levels1[16]"), "out:\n{out}");
-        assert!(out.contains("s1_last_levels[16]"), "out:\n{out}");
+    fn last_levels_are_checked_against_the_root() {
+        let out =
+            gen_stark_verifier_bn128_blake3(None, &minimal_stark_info(2), &minimal_verifier_info(), &blake3_opts())
+                .unwrap();
+        assert!(out.contains("s0_last_mt_levelsC[4][4]"), "out:\n{out}");
         assert!(out.contains("VerifyMerkleHashUntilLevel("), "out:\n{out}");
-        // root checks: s0 trees height 1<<10, fri step 1 height 1<<6
-        assert!(out.contains("VerifyMerkleRoot(2, 4, 1024)"), "out:\n{out}");
-        assert!(out.contains("VerifyMerkleRoot(2, 4, 64)"), "out:\n{out}");
-    }
-
-    #[test]
-    fn llv_zero_output_has_no_last_levels() {
-        let mut si = llv_stark_info();
-        si["starkStruct"]["lastLevelVerification"] = json!(0);
-        let vi = minimal_verifier_info();
-        let opts = Pil2CircomOptions::default();
-        let out = gen_stark_verifier_bn128(None, &si, &vi, &opts).unwrap();
-        assert!(!out.contains("last_levels"), "out:\n{out}");
+        let out =
+            gen_stark_verifier_bn128_blake3(None, &minimal_stark_info(0), &minimal_verifier_info(), &blake3_opts())
+                .unwrap();
         assert!(!out.contains("UntilLevel"), "out:\n{out}");
-        // full sibling depth restored
-        assert!(out.contains("s0_siblingsC[5][4]"), "out:\n{out}");
     }
 
+    /// Only a binary Goldilocks STARK hashed with blake3, without a Main of its own.
     #[test]
-    fn llv_with_custom_bails() {
-        let mut si = llv_stark_info();
-        si["starkStruct"]["merkleTreeCustom"] = json!(true);
-        let vi = minimal_verifier_info();
-        let opts = Pil2CircomOptions::default();
-        let result = gen_stark_verifier_bn128(None, &si, &vi, &opts);
-        assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("lastLevelVerification"));
-    }
-
-    #[test]
-    fn wrong_hash_type_returns_error() {
-        let mut si = minimal_stark_info(2, 10, 8);
-        si["starkStruct"]["verificationHashType"] = json!("GL");
-        let vi = minimal_verifier_info();
-        let opts = Pil2CircomOptions::default();
-        let result = gen_stark_verifier_bn128(None, &si, &vi, &opts);
-        assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("GL"));
-    }
-
-    #[test]
-    fn component_main_emits_main_wrapper() {
-        let si = minimal_stark_info(2, 10, 8);
-        let vi = minimal_verifier_info();
-        let opts = Pil2CircomOptions::default();
-        let out = gen_stark_verifier_bn128(None, &si, &vi, &opts).unwrap();
-        assert!(out.contains("component main = Main();"), "out:\n{out}");
+    fn what_is_not_a_blake3_recursivef_is_refused() {
+        let (si, vi) = (minimal_stark_info(0), minimal_verifier_info());
+        let other = Pil2CircomOptions { hash: "sha256".into(), ..blake3_opts() };
+        assert!(gen_stark_verifier_bn128_blake3(None, &si, &vi, &other).is_err());
+        let with_main = Pil2CircomOptions { skip_main: false, ..blake3_opts() };
+        assert!(gen_stark_verifier_bn128_blake3(None, &si, &vi, &with_main).is_err());
+        let mut arity4 = si.clone();
+        arity4["starkStruct"]["merkleTreeArity"] = json!(4);
+        assert!(gen_stark_verifier_bn128_blake3(None, &arity4, &vi, &blake3_opts()).is_err());
     }
 }

@@ -17,7 +17,7 @@ include "b3_field.circom";
     unreduced value is >= p its raw high word is 2^32 - 1 while the canonical
     high word is small -- so reading the raw pair would reject nonces the prover
     legitimately found (about 2^-32 of them). Num2Bits_strict decomposes the
-    canonical element and is exact; it also matches what the Poseidon pow does.
+    canonical element and is exact.
     It runs once per proof, so its ~64 constraints are not worth a custom gate.
 */
 template VerifyPoW(powBits) {

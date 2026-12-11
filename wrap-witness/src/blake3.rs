@@ -1,4 +1,4 @@
-//! The blocks of the blake3 BN128 wrap's AIR (plonk2pil's `pil/blake3_bn128/wrap.pil`): every column
+//! The blocks of the blake3 wrap's AIR (plonk2pil's `pil/blake3_wrap/wrap.pil`): every column
 //! of a block but the band's, which the map does not gather, expanded from the block's inputs
 //! ([`blocks_of`](crate::device::blocks_of) reads and checks them), and the two multiplicities of
 //! blake3's tables, its range-check rows' chunk cells counted into the 16-bit one.
@@ -8,7 +8,8 @@ use proofman_common::exec_format::{
     ExecFile, BLAKE3_IV, BLAKE3_SIGMA, BLAKE3_WRAP_BLOCK_ROWS, BLAKE3_WRAP_NODE_BAND_KIND,
     BLAKE3_WRAP_PARENT_BAND_KIND, BLAKE3_WRAP_RANGE_CHECK_BAND_KIND, RANGE_CHECK_CHUNK_BITS,
 };
-use proofman_fields::{Bn128, Goldilocks, PrimeField64};
+use proofman_fields::{Goldilocks, PrimeField64};
+use proofman_fields::Bn128 as Fr;
 use proofman_pilfflonk::WrapBlock;
 use rayon::prelude::*;
 
@@ -42,7 +43,7 @@ impl Blake3Bands {
     /// The blake3 bands of `exec`, `None` if it has no block, or why they are not the wrap's: a
     /// band of another kind, or blocks that are not end to end from row 0. The error completes
     /// "the exec ...".
-    pub(crate) fn of(exec: &ExecFile<Bn128>) -> Result<Option<Self>, String> {
+    pub(crate) fn of(exec: &ExecFile<Fr>) -> Result<Option<Self>, String> {
         let is_block = |k: u64| (BLAKE3_WRAP_NODE_BAND_KIND..=BLAKE3_WRAP_PARENT_BAND_KIND).contains(&k);
         if !exec.bands.iter().any(|b| is_block(b.kind)) {
             return Ok(None);

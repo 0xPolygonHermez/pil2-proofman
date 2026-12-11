@@ -60,7 +60,7 @@ json pointer2json(uint64_t *pointer, StarkInfo& starkInfo) {
         }
     }
 
-    uint64_t nSiblings = merkleProofLevels(starkInfo.starkStruct.nBitsExt, starkInfo.starkStruct.merkleTreeArity, starkInfo.starkStruct.lastLevelVerification, starkInfo.starkStruct.verificationHashType == std::string("BN128"));
+    uint64_t nSiblings = merkleProofLevels(starkInfo.starkStruct.nBitsExt, starkInfo.starkStruct.merkleTreeArity, starkInfo.starkStruct.lastLevelVerification);
     uint64_t nSiblingsPerLevel = (starkInfo.starkStruct.merkleTreeArity - 1) * 4;
 
     j["s0_siblingsC"] = json::array();
@@ -163,7 +163,7 @@ json pointer2json(uint64_t *pointer, StarkInfo& starkInfo) {
             std::string prefix = "s" + std::to_string(i + 1);
             uint64_t k = uint64_t(1) << stir.foldingFactors[i];
             uint64_t logLeaves = stir.logDomainSizes[i] - stir.foldingFactors[i];
-            uint64_t nSiblingsStir = merkleProofLevels(logLeaves, starkInfo.starkStruct.merkleTreeArity, starkInfo.starkStruct.lastLevelVerification, starkInfo.starkStruct.verificationHashType == std::string("BN128"));
+            uint64_t nSiblingsStir = merkleProofLevels(logLeaves, starkInfo.starkStruct.merkleTreeArity, starkInfo.starkStruct.lastLevelVerification);
 
             j[prefix + "_vals"] = json::array();
             j[prefix + "_siblings"] = json::array();
@@ -247,7 +247,7 @@ json pointer2json(uint64_t *pointer, StarkInfo& starkInfo) {
 
         for (uint64_t i = 0; i < starkInfo.starkStruct.nQueries; i++) {
             j["s" + std::to_string(step) + "_siblings"][i] = json::array();
-            uint64_t nSiblings = merkleProofLevels(starkInfo.starkStruct.logDomainSizes[step], starkInfo.starkStruct.merkleTreeArity, starkInfo.starkStruct.lastLevelVerification, starkInfo.starkStruct.verificationHashType == std::string("BN128"));
+            uint64_t nSiblings = merkleProofLevels(starkInfo.starkStruct.logDomainSizes[step], starkInfo.starkStruct.merkleTreeArity, starkInfo.starkStruct.lastLevelVerification);
             uint64_t nSiblingsPerLevel = (starkInfo.starkStruct.merkleTreeArity - 1) * 4;
             for(uint64_t l = 0; l < nSiblings; ++l) {
                 for(uint64_t k = 0; k < nSiblingsPerLevel; ++k) {

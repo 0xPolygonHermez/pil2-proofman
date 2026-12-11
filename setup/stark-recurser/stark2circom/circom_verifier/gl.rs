@@ -3,7 +3,7 @@
 //!
 //! Architecture
 //! ============
-//! All "hard" computation (GL field arithmetic, Poseidon1 transcript state-machine,
+//! All "hard" computation (GL field arithmetic, transcript state-machine,
 //! expression chunking and unrolling) is done in Rust.  The results are collected
 //! into a flat, serialisable [`TeraCtx`] struct which is passed to a Tera template
 //! (`circuits.gl/stark_verifier.circom.tera`) that handles all structural loops,
@@ -91,11 +91,8 @@ fn build_tera_context(
     let pow_bits = ss["grindingBitsQueries"].as_u64().unwrap_or(0);
     let q_deg = si["qDeg"].as_u64().unwrap_or(1) as usize;
     let split_linear_hash = ss["splitLinearHash"].as_bool().unwrap_or(false);
-    if split_linear_hash && opts.hash == "Poseidon1" {
-        bail!(
-            "gen_stark_verifier_gl: Poseidon1 + splitLinearHash is not supported \
-             (no hash/poseidon1/merklehash_gpu.circom / linearhash_gpu.circom exist)"
-        );
+    if let Some(refusal) = proofman_common::hash_family::family_refusal(&opts.hash) {
+        bail!("gen_stark_verifier_gl: {refusal}");
     }
     if split_linear_hash && opts.hash == "blake3" {
         bail!(
@@ -339,10 +336,7 @@ fn build_tera_context(
         })
         .collect();
 
-    // Select the transcript hash family: a Poseidon2 proof verifies with the
-    // Poseidon2 sponge, otherwise (Poseidon1 recursion) with the Poseidon1 sponge.
-    // Every transcript in the circuit must use the proof's hash family: the Poseidon families
-    // squeeze their sponge, blake3 its BLAKE3 chunk chain.
+    // Every transcript in the circuit must use the proof's hash family.
     let transcript_family = opts.hash.as_str();
 
     // ── STIR rounds info ──────────────────────────────────────────────────────
@@ -374,7 +368,6 @@ fn build_tera_context(
             // Per-round query derivation: a fresh transcript over {c_i, nonce_i}, exactly the
             // C++ deriveShiftQueries. The nonce is always absorbed, grinding checked separately.
             let mut t_q = Transcript::new(Some(format!("stirQueries{i}")), transcript_family);
-            t_q.set_drain_in_update_state(true);
             t_q.put("challengeStirQueries", 3);
             t_q.put_single("nonce");
             t_q.get_permutations("queries", t as usize, log_l as usize);
@@ -647,7 +640,6 @@ fn build_tera_context(
         String::new()
     } else {
         let mut t_fri = Transcript::new(Some("friQueries".into()), transcript_family);
-        t_fri.set_drain_in_update_state(true);
         t_fri.put("challengeFRIQueries", 3);
         if pow_bits > 0 {
             t_fri.put_single("nonce");
@@ -657,7 +649,6 @@ fn build_tera_context(
     };
 
     let mut t = Transcript::new(None, transcript_family);
-    t.set_drain_in_update_state(true);
     let mut transcript_publics_code = String::new();
     let mut transcript_evals_code = String::new();
     let mut transcript_last_pol_fri_code = String::new();
@@ -669,7 +660,6 @@ fn build_tera_context(
                 t.put("publics", n_publics as usize);
             } else {
                 let mut t_pub = Transcript::new(Some("publics".into()), transcript_family);
-                t_pub.set_drain_in_update_state(true);
                 t_pub.put("publics", n_publics as usize);
                 t_pub.get_state("publicsHash");
                 transcript_publics_code = t_pub.get_code();
@@ -728,7 +718,6 @@ fn build_tera_context(
     if hash_commits {
         transcript_code_stage = t.get_code();
         let mut t_evals = Transcript::new(Some("evals".into()), transcript_family);
-        t_evals.set_drain_in_update_state(true);
         for i in 0..ev_map_len {
             t_evals.put(&format!("evals[{i}]"), 3);
         }
@@ -777,7 +766,6 @@ fn build_tera_context(
         } else {
             transcript_code_fri_mid = t.get_code();
             let mut t_fp = Transcript::new(Some("lastPolFRI".into()), transcript_family);
-            t_fp.set_drain_in_update_state(true);
             for j in 0..final_pol_size {
                 t_fp.put(&format!("finalPol[{j}]"), 3);
             }
@@ -803,7 +791,6 @@ fn build_tera_context(
                 // Split 2: capture FRI code up to the last folding challenge.
                 transcript_code_fri_mid = t.get_code();
                 let mut t_fp = Transcript::new(Some("lastPolFRI".into()), transcript_family);
-                t_fp.set_drain_in_update_state(true);
                 for j in 0..final_pol_size {
                     t_fp.put(&format!("finalPol[{j}]"), 3);
                 }
@@ -910,7 +897,6 @@ fn build_tera_context(
     };
 
     // ── Insert all context values ─────────────────────────────────────────────
-    ctx.insert("split_linear_hash", &split_linear_hash);
     ctx.insert("n_stages", &n_stages);
     ctx.insert("q_stage", &q_stage);
     ctx.insert("n_queries", &n_queries);
@@ -1117,7 +1103,7 @@ mod tests {
     }
 
     fn render(si: &Value, input_challenges: bool) -> String {
-        let opts = Pil2CircomOptions { hash: "Poseidon2".to_string(), input_challenges, ..Default::default() };
+        let opts = Pil2CircomOptions { hash: "blake3".to_string(), input_challenges, ..Default::default() };
         gen_stark_verifier_gl(None, si, &minimal_verifier_info(), &opts).unwrap()
     }
 
@@ -1126,14 +1112,19 @@ mod tests {
     fn basic_transcript_binds_circuit_type_after_stage2_challenges() {
         let out = render(&basic_air_stark_info(), true);
         let challenge = out.find("challengesStage2[0]").unwrap_or_else(|| panic!("no stage-2 challenge:\n{out}"));
-        let absorb = out.find("37,root2[0]").unwrap_or_else(|| panic!("circuitType not absorbed before root2:\n{out}"));
+        let absorb =
+            out.find("37, root2[0]").unwrap_or_else(|| panic!("circuitType not absorbed before root2:\n{out}"));
         assert!(challenge < absorb, "circuitType absorbed before the stage-2 challenges:\n{out}");
     }
 
     #[test]
     fn recursive_transcript_has_no_circuit_type() {
         let out = render(&basic_air_stark_info(), false);
-        assert!(!out.contains("37,"), "{out}");
+        assert!(!out.contains("37, root2[0]"), "{out}");
+        // Nowhere else either: another circuitType renders the same verifier.
+        let mut other = basic_air_stark_info();
+        other["circuitType"] = json!(38);
+        assert_eq!(out, render(&other, false));
     }
 
     #[test]
@@ -1195,43 +1186,6 @@ mod tests {
     }
 
     #[test]
-    fn header_includes_merklehash() {
-        let si = minimal_stark_info(2, 10, 8);
-        let vi = minimal_verifier_info();
-        // Poseidon2 → emits hash/poseidon2/merklehash.circom.
-        let opts = Pil2CircomOptions { hash: "Poseidon2".to_string(), ..Default::default() };
-        let out = gen_stark_verifier_gl(None, &si, &vi, &opts).unwrap();
-        assert!(out.contains("pragma circom 2.1.0;"));
-        assert!(out.contains("include \"hash/poseidon2/merklehash.circom\";"));
-        assert!(out.contains("include \"hash/poseidon2/pow.circom\";"));
-        assert!(!out.contains("merklehash_gpu"));
-    }
-
-    #[test]
-    fn header_gpu_when_split_linear_hash() {
-        let mut si = minimal_stark_info(2, 10, 8);
-        si["starkStruct"]["splitLinearHash"] = json!(true);
-        let vi = minimal_verifier_info();
-        // splitLinearHash is only supported with Poseidon2.
-        let opts = Pil2CircomOptions { hash: "Poseidon2".to_string(), ..Default::default() };
-        let out = gen_stark_verifier_gl(None, &si, &vi, &opts).unwrap();
-        assert!(out.contains("include \"hash/poseidon2/merklehash_gpu.circom\";"));
-    }
-
-    #[test]
-    fn header_includes_poseidon1_when_hash_is_poseidon1() {
-        let si = minimal_stark_info(2, 10, 8);
-        let vi = minimal_verifier_info();
-        let opts = Pil2CircomOptions { hash: "Poseidon1".to_string(), ..Default::default() };
-        let out = gen_stark_verifier_gl(None, &si, &vi, &opts).unwrap();
-        assert!(out.contains("include \"hash/poseidon1/merklehash.circom\";"));
-        assert!(out.contains("include \"hash/poseidon1/pow.circom\";"));
-        assert!(out.contains("include \"tree/treeselector8.circom\";"));
-        assert!(!out.contains("hash/poseidon2/"));
-        assert!(!out.contains("treeselector4"));
-    }
-
-    #[test]
     fn header_includes_blake3_when_hash_is_blake3() {
         let si = minimal_stark_info(2, 10, 8);
         let vi = minimal_verifier_info();
@@ -1242,8 +1196,6 @@ mod tests {
         // TreeSelector selects by FRI fold bits, not Merkle arity, so blake3
         // reuses the arity-4 selector rather than needing an arity-2 one.
         assert!(out.contains("include \"tree/treeselector4.circom\";"));
-        assert!(!out.contains("hash/poseidon1/"));
-        assert!(!out.contains("hash/poseidon2/"));
     }
 
     /// blake3's transcript is a genuine BLAKE3 over the absorbed stream, with
@@ -1265,7 +1217,6 @@ mod tests {
         assert!(absorbs > finals * 4, "absorbs={absorbs} finals={finals}");
         // The sponge forms must be gone entirely.
         assert!(!out.contains("Blake3Sponge"), "got:\n{out}");
-        assert!(!out.contains("Poseidon2(4,"), "got:\n{out}");
     }
 
     #[test]
@@ -1276,6 +1227,14 @@ mod tests {
         let opts = Pil2CircomOptions { hash: "blake3".to_string(), ..Default::default() };
         let err = gen_stark_verifier_gl(None, &si, &vi, &opts).unwrap_err().to_string();
         assert!(err.contains("blake3 + splitLinearHash is not supported"), "got: {err}");
+    }
+
+    #[test]
+    fn unknown_hash_is_refused() {
+        let si = minimal_stark_info(2, 10, 8);
+        let opts = Pil2CircomOptions { hash: "sha256".to_string(), ..Default::default() };
+        let err = gen_stark_verifier_gl(None, &si, &minimal_verifier_info(), &opts).unwrap_err().to_string();
+        assert!(err.contains("unknown hash family"), "got: {err}");
     }
 
     #[test]
@@ -1339,7 +1298,7 @@ mod tests {
     fn stir_stark_info_renders() {
         let si = minimal_stir_stark_info(2);
         let vi = minimal_verifier_info();
-        let opts = Pil2CircomOptions { hash: "Poseidon2".to_string(), ..Default::default() };
+        let opts = Pil2CircomOptions { hash: "blake3".to_string(), ..Default::default() };
         let out = gen_stark_verifier_gl(None, &si, &vi, &opts).unwrap();
         assert!(out.contains("include \"stir.circom\";"), "got:\n{}", &out[..out.len().min(1500)]);
         assert!(out.contains("template calculateStirQueries_0("), "missing round-0 query template");
@@ -1364,7 +1323,7 @@ mod tests {
         let out_path = std::env::var("STIR_OUT").expect("STIR_OUT");
         let si: Value = serde_json::from_str(&std::fs::read_to_string(si_path).unwrap()).unwrap();
         let vi: Value = serde_json::from_str(&std::fs::read_to_string(vi_path).unwrap()).unwrap();
-        let opts = Pil2CircomOptions { hash: "Poseidon2".to_string(), ..Default::default() };
+        let opts = Pil2CircomOptions { hash: "blake3".to_string(), ..Default::default() };
         let out = gen_stark_verifier_gl(None, &si, &vi, &opts).unwrap();
         std::fs::write(out_path, out).unwrap();
     }

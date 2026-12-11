@@ -974,9 +974,8 @@ fn schedule(dag: &Dag, root: NodeId, seq: &HashMap<NodeId, usize>) -> Vec<NodeId
 }
 
 /// Layered order: Op nodes by longest path from the leaves, ascending, tie-broken
-/// by post-order seq. Post-order is depth-first, which on a layered DAG (Poseidon's
-/// uncommitted partial rounds: each round's 12 state values feed all 12 of the
-/// next) keeps every layer's values alive at once; the frees-first greedy scores 0
+/// by post-order seq. Post-order is depth-first, which on a layered DAG (each layer's
+/// values feeding all of the next) keeps every layer's values alive at once; the frees-first greedy scores 0
 /// for all but the last user of a value, so it degenerates to the same order.
 /// Breadth-first by depth computes one layer, then the next: live ~2 layers.
 /// Wrong for tree-shaped terms (leaf level first = huge live), so it is only a

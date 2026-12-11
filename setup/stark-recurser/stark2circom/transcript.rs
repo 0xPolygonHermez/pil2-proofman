@@ -3,11 +3,8 @@
 //! declarations for a GL Fiat-Shamir transcript.
 //!
 //! The family is fixed at construction and picks the [`Engine`]; everything else
-//! here is family-independent. The two engines are different machines, not one
-//! machine with a flag:
+//! here is family-independent. The one engine today:
 //!
-//! * [`Sponge`] — Poseidon1/Poseidon2. Absorbs 12 into a 4-cell capacity per
-//!   round, producing 16 cells: the first 4 are the next state, the rest a FIFO.
 //! * [`Blake3`] — a real BLAKE3 chunk chain, so a squeeze roots a *copy* of the
 //!   chain rather than permuting it. Mirrors `blake3core::Hasher`; see
 //!   `circuits.gl/hash/blake3/linearhash.circom` for the same thing as a template.
@@ -15,145 +12,6 @@
 /// Name suffix on emitted signals: `Some("friQueries")` makes `transcriptHash_0`
 /// into `transcriptHash_friQueries_0`.
 type Suffix<'a> = Option<&'a str>;
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Poseidon sponge engine
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// The width-16 / rate-12 Poseidon transcript sponge, for both Poseidon families.
-/// `IN_W`/`OUT_W` live here, not on `Transcript`, so the blake3 path cannot reach them.
-struct Sponge {
-    /// `true` emits `Poseidon2(4, nOuts)`, `false` `Poseidon(nOuts)`. Both take
-    /// the same `[in[12]], [capacity[4]]`, so only the template head differs.
-    poseidon2: bool,
-    /// Index of the next `transcriptHash_N` signal.
-    h_cnt: usize,
-    /// Output cells consumed from the current round.
-    hi_cnt: usize,
-    out: Vec<String>,
-    pending: Vec<String>,
-    state: [String; 4],
-    /// Rounds < `threshold` use `early_used`, the rest `late_used`.
-    early_rounds_scheme: Option<(usize, usize, usize)>,
-    /// Drain the previous round's unread cells BEFORE emitting the next
-    /// permutation, as GL `stark_verifier.circom.ejs` does. False matches
-    /// `verify_global_challenge.circom.ejs`.
-    drain_in_update_state: bool,
-}
-
-impl Sponge {
-    // The arity-4 geometry written out: 4 * (arity - 1) absorbed, 4 * arity
-    // produced. Both Poseidon families are arity 4 and blake3 does not use the
-    // sponge at all, so no caller needs these parameterised -- see
-    // proofman_common::hash_family for the general form.
-    const IN_W: usize = 12;
-    const OUT_W: usize = 16;
-
-    fn new(poseidon2: bool) -> Self {
-        Self {
-            poseidon2,
-            h_cnt: 0,
-            hi_cnt: 0,
-            out: Vec::new(),
-            pending: Vec::new(),
-            state: ["0".into(), "0".into(), "0".into(), "0".into()],
-            early_rounds_scheme: None,
-            drain_in_update_state: false,
-        }
-    }
-
-    fn signal_name(name: Suffix, idx: usize) -> String {
-        match name {
-            Some(n) => format!("transcriptHash_{n}_{idx}"),
-            None => format!("transcriptHash_{idx}"),
-        }
-    }
-
-    fn absorb(&mut self, name: Suffix, code: &mut Vec<String>, a: String) {
-        // Unread output is dropped, so a spare squeeze before this cannot shift a later challenge.
-        self.out.clear();
-        self.pending.push(a);
-        if self.pending.len() == Self::IN_W {
-            self.update_state(name, code);
-        }
-    }
-
-    fn squeeze1(&mut self, name: Suffix, code: &mut Vec<String>) -> String {
-        if self.out.is_empty() {
-            while self.pending.len() < Self::IN_W {
-                self.pending.push("0".into());
-            }
-            self.update_state(name, code);
-        }
-        let res = self.out.remove(0);
-        self.hi_cnt += 1;
-        res
-    }
-
-    /// JS: `if(this.hiCnt < 4*arity) { code.push(`for(var i = ${hiCnt}; ...`) }`
-    fn drain_unused(&mut self, name: Suffix, code: &mut Vec<String>) {
-        if self.hi_cnt >= Self::OUT_W {
-            return;
-        }
-        let out_w = Self::OUT_W;
-        let prev_sig = Self::signal_name(name, self.h_cnt - 1);
-        code.push(format!(
-            "for (var i = {}; i < {out_w}; i++) {{\n        _ <== {prev_sig}[i]; // Unused transcript values        \n    }}\n",
-            self.hi_cnt
-        ));
-    }
-
-    fn update_state(&mut self, name: Suffix, code: &mut Vec<String>) {
-        let sig = Self::signal_name(name, self.h_cnt);
-        let out_w = Self::OUT_W;
-
-        // EJS: if(hCnt > 0) { firstUnused = max(hiCnt,4); drain ... }. From
-        // max(hi_cnt, 4) because the first 4 cells are always the new state.
-        if self.drain_in_update_state && self.h_cnt > 0 {
-            let first_unused = self.hi_cnt.max(4);
-            if first_unused < out_w {
-                let prev_sig = Self::signal_name(name, self.h_cnt - 1);
-                code.push(format!(
-                    "for (var i = {first_unused}; i < {out_w}; i++) {{\n        _ <== {prev_sig}[i]; // Unused transcript values \n    }}"
-                ));
-            }
-        }
-
-        // Cells beyond `used` get `_ <== ...` drain lines.
-        let used = match self.early_rounds_scheme {
-            Some((threshold, early, late)) => {
-                if self.h_cnt < threshold {
-                    early
-                } else {
-                    late
-                }
-            }
-            None => out_w,
-        };
-
-        let hash_call = if self.poseidon2 { format!("Poseidon2(4, {out_w})") } else { format!("Poseidon({out_w})") };
-        code.push(format!(
-            "\n    signal {sig}[{out_w}] <== {hash_call}([{pending}], [{state}]);",
-            pending = self.pending.join(","),
-            state = self.state.join(","),
-        ));
-
-        if used < out_w {
-            code.push(format!("    for (var i = {used}; i < {out_w}; i++) {{"));
-            code.push(format!("        _ <== {sig}[i]; // Unused transcript values"));
-            code.push("    }\n".into());
-        }
-
-        self.out = (0..out_w).map(|i| format!("{sig}[{i}]")).collect();
-        for (i, state) in self.state.iter_mut().enumerate() {
-            *state = format!("{sig}[{i}]");
-        }
-
-        self.h_cnt += 1;
-        self.hi_cnt = 0;
-        self.pending.clear();
-    }
-}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // BLAKE3 engine
@@ -228,8 +86,8 @@ impl Blake3 {
             self.flush_block(name, code);
         }
         self.buf.push(a);
-        // The stream changed, so XOF material from the old prefix is stale. Same consequence as the
-        // sponge's out.clear(): a spare squeeze before this cannot shift a later challenge.
+        // The stream changed, so XOF material from the old prefix is stale: a spare squeeze before
+        // this cannot shift a later challenge.
         self.xof = None;
         self.xof_offset = 0;
         self.ob = 0;
@@ -342,50 +200,45 @@ impl Blake3 {
 // Engine dispatch
 // ─────────────────────────────────────────────────────────────────────────────
 
+/// One variant per setup hash family (see `proofman_common::hash_family::FAMILIES`).
 enum Engine {
-    Sponge(Sponge),
     Blake3(Blake3),
 }
 
 impl Engine {
     fn new(family: &str) -> Self {
         match family {
-            "Poseidon1" => Engine::Sponge(Sponge::new(false)),
-            "Poseidon2" => Engine::Sponge(Sponge::new(true)),
             "blake3" => Engine::Blake3(Blake3::new()),
-            fam => panic!("unknown hash family: {fam}"),
+            fam => panic!("no circom transcript for hash family {fam:?}: setups take blake3"),
         }
     }
 
     fn absorb(&mut self, name: Suffix, code: &mut Vec<String>, a: String) {
         match self {
-            Engine::Sponge(s) => s.absorb(name, code, a),
             Engine::Blake3(b) => b.absorb(name, code, a),
         }
     }
 
     fn squeeze1(&mut self, name: Suffix, code: &mut Vec<String>) -> String {
         match self {
-            Engine::Sponge(s) => s.squeeze1(name, code),
             Engine::Blake3(b) => b.squeeze1(name, code),
         }
     }
 
-    /// blake3 has no output FIFO — unread XOF words are never materialised as
-    /// signals — so there is nothing to drain.
-    fn drain_unused(&mut self, name: Suffix, code: &mut Vec<String>) {
+    /// Unread output an engine materialised as signals. blake3 has none — unread
+    /// XOF words are never signals — so there is nothing to drain.
+    fn drain_unused(&mut self, _name: Suffix, _code: &mut Vec<String>) {
         match self {
-            Engine::Sponge(s) => s.drain_unused(name, code),
             Engine::Blake3(_) => {}
         }
     }
 
-    /// The four words of a digest-shaped read. Both engines consume; for blake3
-    /// that reads `XOF[0..4]`, what the prover's `TranscriptGL::getState`
+    /// The four words of a digest-shaped read. It consumes; for blake3 that reads `XOF[0..4]`, what the prover's `TranscriptGL::getState`
     /// returns. `getState` there does not consume, which is unobservable only
     /// while the read starts at offset 0 — the assert pins that.
     fn state_words(&mut self, name: Suffix, code: &mut Vec<String>) -> [String; 4] {
-        if let Engine::Blake3(b) = self {
+        let Engine::Blake3(b) = self;
+        {
             // assert, not debug_assert: setup runs in release, and a stale XOF here emits a circuit
             // that reads XOF[4..8] where the prover reads XOF[0..4].
             assert!(
@@ -394,15 +247,6 @@ impl Engine {
             );
         }
         [self.squeeze1(name, code), self.squeeze1(name, code), self.squeeze1(name, code), self.squeeze1(name, code)]
-    }
-
-    /// Sponge-only knobs are no-ops for blake3 rather than errors: callers set
-    /// them uniformly, before knowing the family.
-    fn sponge_mut(&mut self) -> Option<&mut Sponge> {
-        match self {
-            Engine::Sponge(s) => Some(s),
-            Engine::Blake3(_) => None,
-        }
     }
 }
 
@@ -439,20 +283,6 @@ impl Transcript {
     /// The template `get_permutations` decomposes each squeezed word with (see `n2b_template`).
     pub fn set_n2b_template(&mut self, template: &'static str) {
         self.n2b_template = template;
-    }
-
-    /// See [`Sponge::drain_in_update_state`].
-    pub fn set_drain_in_update_state(&mut self, value: bool) {
-        if let Some(s) = self.engine.sponge_mut() {
-            s.drain_in_update_state = value;
-        }
-    }
-
-    /// See [`Sponge::early_rounds_scheme`].
-    pub fn set_early_rounds_override(&mut self, threshold: usize, early_used: usize, late_used: usize) {
-        if let Some(s) = self.engine.sponge_mut() {
-            s.early_rounds_scheme = Some((threshold, early_used, late_used));
-        }
     }
 
     // ── Public API ────────────────────────────────────────────────────────────
@@ -561,114 +391,62 @@ impl Transcript {
 mod tests {
     use super::*;
 
-    // ── get_permutations: single small round ─────────────────────────────────
+    // ── get_permutations: last field partial → "Unused bits" drain ──────────
 
     #[test]
-    fn get_permutations_small_single_round() {
-        // Poseidon1: input_width=12, output_width=16
-        // n_queries=1, query_bits=3 → total_bits=3, n_fields=1
-        let mut t = Transcript::new(Some("friQueries".into()), "Poseidon1");
-        // Prime with 3 items (doesn't fill input_width=12, so no Poseidon yet).
+    fn get_permutations_small_single_field() {
+        // n_queries=1, query_bits=3 → total_bits=3, n_fields=1, 3 bits from it.
+        let mut t = Transcript::new(Some("friQueries".into()), "blake3");
         t.put("challengeFRIQueries", 3);
-        // Call get_permutations — triggers round 0 with pending padded to 12.
         t.get_permutations("queriesL0", 1, 3);
         let code = t.get_code();
 
-        // Round 0 Poseidon must appear (pending was 3, padded to 12).
-        assert!(code.contains("Poseidon(16)([challengeFRIQueries[0],challengeFRIQueries[1],challengeFRIQueries[2],0,0,0,0,0,0,0,0,0], [0,0,0,0])"),
-            "code:\n{code}");
-        // N2b signal for field 0.
-        assert!(
-            code.contains("signal {binary} transcriptN2b_0[64] <== Num2Bits_strict()(transcriptHash_friQueries_0[0]);"),
-            "code:\n{code}"
-        );
-        // Drain: hi_cnt=1, 1 < 16 → drain from 1 to 16.
-        assert!(code.contains("for (var i = 1; i < 16; i++)"), "drain missing:\n{code}");
-        // Last field partial: total_bits=3, n_fields=1, bits_this_field = 3-63*0 = 3.
+        assert!(code.contains("signal {binary} transcriptN2b_0[64] <== Num2Bits_strict()("), "code:\n{code}");
+        assert!(!code.contains("transcriptN2b_1"), "one field only:\n{code}");
         assert!(code.contains("for (var j = 0; j < 3; j++)"), "bit-loop missing:\n{code}");
-        // Partial-bits drain: 3 < 63, so "Unused bits" drain.
         assert!(code.contains("for (var j = 3; j < 64; j++)"), "unused bits drain missing:\n{code}");
         assert!(!code.contains("Unused last bit"), "should be partial not last-bit:\n{code}");
-    }
-
-    // ── Poseidon2 family emits the Poseidon2 template, not Poseidon1 ─────────
-
-    #[test]
-    fn poseidon2_emits_poseidon2_template() {
-        let mut t = Transcript::new(Some("friQueries".into()), "Poseidon2");
-        t.put("challengeFRIQueries", 3);
-        t.get_permutations("queriesL0", 1, 3);
-        let code = t.get_code();
-        // Same width-16/rate-12 geometry as Poseidon1, but the `Poseidon2(4, 16)` head.
-        assert!(
-            code.contains("Poseidon2(4, 16)([challengeFRIQueries[0],challengeFRIQueries[1],challengeFRIQueries[2],0,0,0,0,0,0,0,0,0], [0,0,0,0])"),
-            "code:\n{code}"
-        );
-        assert!(!code.contains("<== Poseidon(16)("), "must not emit the Poseidon1 template:\n{code}");
     }
 
     // ── get_permutations: last field exactly 63 bits → "Unused last bit" ─────
 
     #[test]
     fn get_permutations_last_field_is_63_bits() {
-        // total_bits must = 63 * n_fields exactly → last field bits = 63.
-        // n_queries=1, query_bits=63 → total_bits=63, n_fields=1.
-        let mut t = Transcript::new(Some("friQueries".into()), "Poseidon1");
+        // n_queries=1, query_bits=63 → total_bits=63, n_fields=1, all 63 bits used.
+        let mut t = Transcript::new(Some("friQueries".into()), "blake3");
+        t.put("challengeFRIQueries", 3);
         t.get_permutations("queriesL0", 1, 63);
         let code = t.get_code();
-        // bits_this_field=63 → _ <== transcriptN2b_0[63]; // Unused last bit
         assert!(code.contains("_ <== transcriptN2b_0[63]; // Unused last bit"), "code:\n{code}");
         assert!(!code.contains("for (var j = 63; j < 64; j++)"), "should NOT have partial drain:\n{code}");
     }
 
-    // ── get_permutations: integration against FibonacciSquare ground truth ───
+    // ── get_permutations: FibonacciSquare's FRI-query geometry ───────────────
 
     #[test]
-    fn get_permutations_fibonacci_square_ground_truth() {
-        // Reproduces the calculateFRIQueries0 template for FibonacciSquare:
-        //   nQueries=229, steps[0].nBits=23, powBits=16 (nonce present)
-        // With Poseidon1: input_width=12, output_width=16.
-        let mut t = Transcript::new(Some("friQueries".into()), "Poseidon1");
+    fn get_permutations_fibonacci_square_geometry() {
+        // nQueries=229, steps[0].nBits=23: NFields = (229*23 - 1)/63 + 1 = 84.
+        let mut t = Transcript::new(Some("friQueries".into()), "blake3");
         t.put("challengeFRIQueries", 3);
         t.put_single("nonce");
         t.get_permutations("queriesL0", 229, 23);
         let code = t.get_code();
 
-        // NFields = floor((229*23 - 1)/63) + 1 = floor(5266/63) + 1 = 83+1 = 84
-        // 84 fields / 16 per round = 5.25 → 6 rounds (5 full + 4 of round 5)
-        // → signals transcriptHash_friQueries_0 .. _5
-
-        // Round 0: pending was [c[0],c[1],c[2],nonce] padded to 12 (8 zeros added).
-        assert!(
-            code.contains("Poseidon(16)([challengeFRIQueries[0],challengeFRIQueries[1],challengeFRIQueries[2],nonce,0,0,0,0,0,0,0,0], [0,0,0,0])"),
-            "round-0 Poseidon mismatch:\n{}", &code[..code.len().min(2000)]
-        );
-        // transcriptN2b_0 through transcriptN2b_83 should all be present (84 total).
         assert!(code.contains("transcriptN2b_0[64]"), "N2b_0 missing");
         assert!(code.contains("transcriptN2b_83[64]"), "N2b_83 missing");
         assert!(!code.contains("transcriptN2b_84"), "N2b_84 should not exist");
-
-        // Round 5 is the last (4 fields used: 80..83 of the 16 output cells).
-        assert!(code.contains("transcriptHash_friQueries_5"), "round-5 signal missing");
-        assert!(!code.contains("transcriptHash_friQueries_6"), "no round-6");
-
-        // Last N2b_83 comes from round 5, field index 3 (84 mod 16 = 4 → indices 0..3).
-        assert!(code.contains("Num2Bits_strict()(transcriptHash_friQueries_5[3])"), "N2b_83 source missing");
-
-        // 84 mod 16 = 4 → drain from hi_cnt=4 to 16 (12 unused fields).
-        assert!(code.contains("for (var i = 4; i < 16; i++)"), "end-of-round-5 drain missing");
-
-        // Last field has 38 bits (5267 - 63*83 = 38).
+        // Last field has 5267 - 63*83 = 38 bits; the full ones end with the unused 64th.
         assert!(code.contains("for (var j = 0; j < 38; j++)"), "last-field 38-bit loop missing");
         assert!(code.contains("for (var j = 38; j < 64; j++)"), "unused-bits drain for last field missing");
-        // All full fields (0..82) end with Unused last bit.
         assert!(code.contains("_ <== transcriptN2b_0[63]; // Unused last bit"), "unused-last-bit for N2b_0 missing");
-
-        // Bit-assignment loop uses query_bits=23.
         assert!(code.contains("if(b == 23)"), "query_bits=23 check missing");
-
-        // Comment line present.
         assert!(code.contains("From each transcript hash converted to bits"), "comment missing");
+    }
+
+    #[test]
+    #[should_panic(expected = "setups take blake3")]
+    fn unknown_family_has_no_transcript() {
+        Transcript::new(None, "sha256");
     }
 
     // ── blake3 emitter: semantic validation ──────────────────────────────────
@@ -725,6 +503,5 @@ mod tests {
 
         // The sponge forms must be gone entirely.
         assert!(!body.contains("Blake3Sponge"), "got:\n{body}");
-        assert!(!body.contains("Poseidon"), "got:\n{body}");
     }
 }

@@ -1,4 +1,3 @@
-#include "bn128.cuh"
 #include "cuda_graph_cache.cuh"
 #include "zkglobals.hpp"
 #include "proof2zkinStark.hpp"
@@ -23,13 +22,6 @@
 #include "late_arena.hpp"
 
 
-struct FinalSnarkGPU;
-extern void *initFinalSnarkProverGPU(char* zkeyFile, int gpuId);
-extern void freeFinalSnarkProverGPU(void *snark_prover);
-extern void genFinalSnarkProofGPU(void *proverSnark, void *circomWitnessFinal, uint8_t* proof, uint8_t* publicsSnark);
-extern void preAllocateFinalSnarkProverGPU(void *snark_prover, void* unified_buffer_gpu);
-extern uint64_t getFinalSnarkProverRequiredGpuSizeGPU(void *snark_prover);
-extern uint64_t getFinalSnarkProtocolIdGPU(void *snark_prover);
 #ifdef __USE_CUDA__
 #include "verify_constraints.cuh"
 #include "gen_proof.cuh"
@@ -38,8 +30,6 @@ extern uint64_t getFinalSnarkProtocolIdGPU(void *snark_prover);
 #include "blake3_goldilocks.cuh"
 #include "merkle_noleaves.cuh"
 #include "hints.cuh"
-#include "gen_recursivef_proof.cuh"
-#include "poseidon_bn128.cuh"
 #include "proofman_sumcheck.cuh"
 #include <cuda_runtime.h>
 #include <mutex>
@@ -468,12 +458,11 @@ void register_instruction_table_gpu(void *d_buffers_, uint64_t airgroupId, uint6
 }
 
 // Non-recursive areas are sized per stream from d_buffers->aux_trace_sizes, not one uniform size.
-void alloc_device_large_buffers_gpu(void *d_buffers_, uint64_t auxTraceRecursiveArea, uint64_t totalConstPols, uint64_t totalConstPolsAggregation, uint64_t unifiedBufferPadArea, uint64_t prefetchRegionArea, uint64_t phaseAAliasOffset, uint64_t lateRegionBytes, uint64_t nSlots, uint64_t slotBytes, uint64_t headroomBytes) {
+void alloc_device_large_buffers_gpu(void *d_buffers_, uint64_t auxTraceRecursiveArea, uint64_t totalConstPols, uint64_t totalConstPolsAggregation, uint64_t prefetchRegionArea, uint64_t phaseAAliasOffset, uint64_t lateRegionBytes, uint64_t nSlots, uint64_t slotBytes, uint64_t headroomBytes) {
     DeviceCommitBuffers *d_buffers = (DeviceCommitBuffers *)d_buffers_;
     uint64_t constPolsSize = totalConstPols * sizeof(Goldilocks::Element);
     uint64_t constPolsAggregationSize = totalConstPolsAggregation * sizeof(Goldilocks::Element);
     uint64_t auxTraceRecursiveSize = auxTraceRecursiveArea * sizeof(Goldilocks::Element);
-    uint64_t unifiedBufferPadSize = unifiedBufferPadArea * sizeof(Goldilocks::Element);
     uint64_t prefetchRegionSize = prefetchRegionArea * sizeof(Goldilocks::Element);
 
     uint64_t totalAuxTraceArea = 0;
@@ -521,7 +510,6 @@ void alloc_device_large_buffers_gpu(void *d_buffers_, uint64_t auxTraceRecursive
     }
     in.slots = nSlots * d_buffers->streamCommitSlotBytes;
     in.aggConst = constPolsAggregationSize;
-    in.snarkPad = unifiedBufferPadSize;
     const ubl::Layout L = ubl::plan(in);
     d_buffers->layout = L;
     const uint64_t totalGpuMemoryPerGpu = L.end;
@@ -537,7 +525,6 @@ void alloc_device_large_buffers_gpu(void *d_buffers_, uint64_t auxTraceRecursive
     zklog.info("Memory allocation per GPU:");
     zklog.info("  - Constant polynomials: " + std::to_string(constPolsSize / (1024.0 * 1024.0 * 1024.0)) + " GB");
     zklog.info("  - Constant polynomials aggregation: " + std::to_string(constPolsAggregationSize / (1024.0 * 1024.0 * 1024.0)) + " GB");
-    zklog.info("  - Snark floor padding: " + std::to_string(unifiedBufferPadSize / (1024.0 * 1024.0 * 1024.0)) + " GB");
     zklog.info("  - Prefetch region: " + std::to_string(prefetchRegionSize / (1024.0 * 1024.0 * 1024.0)) + " GB");
     zklog.info("  - Late region: " + gb(lateRegionBytes) + " GB");
     // Collapse the per-stream sizes back into "count x size" classes; they arrive grouped.
@@ -2656,257 +2643,7 @@ void calculate_const_tree_fixed_gpu(void *pSetupCtx_, uint64_t airgroupId, uint6
     sd.status = 3;
 }
 
-void tile_const_pols_gpu(void *pStarkinfo, void *pConstPols, char *constFile, void *pConstTree, char *constTreeFile, void *unified_buffer_gpu) {
-
-    StarkInfo &starkInfo = *(StarkInfo *)pStarkinfo;
-    uint64_t *h_constPols = (uint64_t *)pConstPols;
-    uint64_t *h_constTree = (uint64_t *)pConstTree;
-
-    uint64_t N = (1 << starkInfo.starkStruct.nBits);
-    uint64_t NExtended = (1 << starkInfo.starkStruct.nBitsExt);
-    uint64_t nConst = starkInfo.nConstants;
-    uint64_t sizeConstPols = N * nConst * sizeof(Goldilocks::Element);
-    uint64_t sizeConstPolsExtended = NExtended * nConst * sizeof(Goldilocks::Element);
-    uint64_t sizeConstTree = get_const_tree_size((void *)&starkInfo) * sizeof(Goldilocks::Element);
-    uint64_t sizeConstOnlyTree = sizeConstTree - sizeConstPolsExtended;
-
-    cudaStream_t stream;
-    CHECKCUDAERR(cudaStreamCreate(&stream));
-
-    gl64_t *d_helper;
-    gl64_t *d_helperAux;
-    if (unified_buffer_gpu == nullptr) {
-        CHECKCUDAERR(cudaMalloc(&d_helper, sizeConstPolsExtended));
-        CHECKCUDAERR(cudaMalloc(&d_helperAux, sizeConstPolsExtended));
-    } else {
-        gl64_t * d_unifiedBuffer = (gl64_t *)unified_buffer_gpu;
-        d_helper = d_unifiedBuffer;
-        d_helperAux = d_unifiedBuffer + sizeConstPolsExtended / sizeof(gl64_t);
-    }
-
-    Goldilocks::Element *h_helperTiled = (Goldilocks::Element *)malloc(sizeConstTree);
-
-    dim3 gridSize;
-    dim3 blockSize(32,32,1);
-    
-    // ConstPols 
-    CHECKCUDAERR(cudaMemcpy(d_helper, h_constPols, sizeConstPols, cudaMemcpyHostToDevice));
-    gridSize = dim3((N + blockSize.x - 1) / blockSize.x, (nConst + blockSize.y - 1) / blockSize.y, 1);
-    fromRowMajorToColMajor<<<gridSize, blockSize, 0, stream>>>(N, nConst, (uint64_t*)d_helper, (uint64_t*)d_helperAux, fixedLayout());
-    CHECKCUDAERR(cudaMemcpy(h_helperTiled, d_helperAux, sizeConstPols, cudaMemcpyDeviceToHost));
-    ofstream fw(constFile, std::ios::out | std::ios::binary);
-    if (!fw.is_open()) {
-        zklog.error("Failed to open file for writing: " + string(constFile));
-        exitProcess();
-    }
-    fw.write((const char *)h_helperTiled, sizeConstPols);
-    fw.close();
-
-    // ConstTree
-    CHECKCUDAERR(cudaMemcpy(d_helper, h_constTree, sizeConstPolsExtended, cudaMemcpyHostToDevice));
-    gridSize = dim3((NExtended + blockSize.x - 1) / blockSize.x, (nConst + blockSize.y - 1) / blockSize.y, 1);
-    fromRowMajorToColMajor<<<gridSize, blockSize, 0, stream>>>(NExtended, nConst, (uint64_t*)d_helper, (uint64_t*)d_helperAux, fixedLayout());
-    CHECKCUDAERR(cudaMemcpy(h_helperTiled, d_helperAux, sizeConstPolsExtended, cudaMemcpyDeviceToHost));
-    memcpy(h_helperTiled + (sizeConstPolsExtended / sizeof(Goldilocks::Element)), (uint8_t*)pConstTree + sizeConstPolsExtended, sizeConstOnlyTree);
-    ofstream fwTree(constTreeFile, std::ios::out | std::ios::binary);
-    if (!fwTree.is_open()) {
-        zklog.error("Failed to open file for writing: " + string(constTreeFile));
-        exitProcess();
-    }
-    fwTree.write((const char *)h_helperTiled, sizeConstTree);
-    fwTree.close();
-
-    free(h_helperTiled);
-    if (unified_buffer_gpu == nullptr) {
-        CHECKCUDAERR(cudaFree(d_helper));
-        CHECKCUDAERR(cudaFree(d_helperAux));
-    }
-    CHECKCUDAERR(cudaStreamDestroy(stream));
-
-}
-
-void *gen_device_buffers_recursivef_gpu(void *pSetupCtx_, uint64_t proverBufferSize, void *d_commit_buffer_,  char* verkey) {
-    SetupCtx *setupCtx = (SetupCtx *)pSetupCtx_;
-    uint32_t gpuId = 0;
-    DeviceCommitBuffers *d_commit_buffer = (DeviceCommitBuffers *)d_commit_buffer_;
-    if (d_commit_buffer != nullptr) {
-        gpuId = d_commit_buffer->my_gpu_ids[0];
-    }
-
-    // Scope sppark's GPU registry to this rank's devices before ngpus() below builds it, else a
-    // standalone SNARK-wrap process (no prior gen_device_buffers_gpu) probes every GPU on the node.
-    {
-        int ords[32];
-        uint32_t n = (d_commit_buffer != nullptr) ? d_commit_buffer->n_gpus : 1;
-        if (n > 32) n = 32;
-        for (uint32_t i = 0; i < n; i++)
-            ords[i] = (int)((d_commit_buffer != nullptr) ? d_commit_buffer->my_gpu_ids[i] : gpuId);
-        sppark_set_visible_devices(ords, (int)n);
-    }
-
-    // Force sppark's lazy GPU registry to init now, while we control the device. Its first entry
-    // point builds a static gpus_t that ends with cudaSetDevice(0), clobbering the caller's device;
-    // triggering it here and restoring the device makes later cudaSetDevice(N) stick.
-    (void)ngpus();
-    cudaSetDevice(gpuId);
-
-    DeviceRecursiveFBuffers *d_buffers = new DeviceRecursiveFBuffers();
-    d_buffers->gpuId = gpuId;
-
-    // Initialize BN128 Poseidon GPU constants for merkletree and transcript
-    PoseidonBN128GPU::initGPUConstants(&gpuId, 1);
-    uint64_t transcriptArity = setupCtx->starkInfo.starkStruct.merkleTreeCustom ? setupCtx->starkInfo.starkStruct.merkleTreeArity : 16;
-    TranscriptBN128_GPU::init_const(&gpuId, 1, transcriptArity);
-
-    uint64_t sizeConstTree = get_const_tree_size((void *)&setupCtx->starkInfo) * sizeof(Goldilocks::Element);
-    uint64_t sizeAuxTrace = proverBufferSize * sizeof(Goldilocks::Element);
-    // The trees' nodes follow the prover buffer, in the same allocation (layTreeNodes_bn128_gpu).
-    d_buffers->tree_nodes_offset = (sizeAuxTrace + 255) & ~uint64_t(255);
-    d_buffers->tree_nodes_bytes = treeNodesBytes_bn128_gpu(*setupCtx);
-    const uint64_t sizeAuxRegion = d_buffers->tree_nodes_offset + d_buffers->tree_nodes_bytes;
-
-    if (d_commit_buffer_ == nullptr) {
-        // Allocate new device buffers
-        d_buffers->owns_aux_trace = true;
-        d_buffers->owns_const_tree = true;
-        CHECKCUDAERR(cudaMalloc(&d_buffers->d_aux_trace, sizeAuxRegion));
-        CHECKCUDAERR(cudaMalloc(&d_buffers->d_const_tree, sizeConstTree));
-        d_buffers->aux_trace_size = sizeAuxRegion;
-    } else {
-        DeviceCommitBuffers *d_commit_buffer = (DeviceCommitBuffers *)d_commit_buffer_;
-        if (sizeConstTree + sizeAuxRegion > d_commit_buffer->unifiedBufferSize) {
-            zklog.error("recursiveF needs " + std::to_string(sizeConstTree + sizeAuxRegion) +
-                        " bytes of the unified buffer (const tree, prover buffer and trees' nodes), and it holds " +
-                        std::to_string(d_commit_buffer->unifiedBufferSize));
-            delete d_buffers;
-            return nullptr;
-        }
-        gl64_t *d_unifiedBuffer = d_commit_buffer->gpuMemoryBuffer[d_commit_buffer->gpus_g2l[gpuId]];
-        // Always reuse first buffer for d_aux_trace
-        d_buffers->owns_aux_trace = false;
-        d_buffers->owns_const_tree = false;
-        d_buffers->d_const_tree = d_unifiedBuffer;
-        d_buffers->d_aux_trace = d_unifiedBuffer + (sizeConstTree / 8);
-    }
-
-    RawFr rawFr;
-    RawFr::Element verkeyElement;
-    rawFr.fromString(verkeyElement, verkey);
-    
-    // Allocate GPU memory and copy verkey to device
-    CHECKCUDAERR(cudaMalloc(&d_buffers->d_verkey, sizeof(RawFr::Element)));
-    CHECKCUDAERR(cudaMemcpy(d_buffers->d_verkey, &verkeyElement, sizeof(RawFr::Element), cudaMemcpyHostToDevice));
-
-    return (void*)d_buffers;
-}   
-
-void load_fixed_pols_recursivef_gpu(void *pSetupCtx_, void *pConstTree, void *d_buffers_) {
-    SetupCtx *setupCtx = (SetupCtx *)pSetupCtx_;
-    DeviceRecursiveFBuffers *d_buffers = (DeviceRecursiveFBuffers *)d_buffers_;
-    
-    uint32_t gpuId = d_buffers->gpuId;
-    cudaSetDevice(gpuId);
-
-    uint64_t sizeConstTree = get_const_tree_size((void *)&setupCtx->starkInfo) * sizeof(Goldilocks::Element);
-
-    gl64_t * d_const_tree = (gl64_t *)d_buffers->d_const_tree;
-    uint8_t * pinnedBuffer = d_buffers->pinnedBufferConstTree;
-    uint64_t pinnedBufferSize = d_buffers->pinnedBufferSize;
-    cudaStream_t stream = d_buffers->stream_const_tree;
-    // Reset const tree loaded flag before starting a new copy
-    d_buffers->const_tree_loaded.store(false, std::memory_order_relaxed);
-    
-    // Copy const tree to device (synchronizes internally)
-    copy_to_device_in_chunks((const uint8_t*)pConstTree, (uint8_t*)d_const_tree, sizeConstTree, pinnedBuffer, pinnedBufferSize, stream);
-    CHECKCUDAERR(cudaGetLastError());
-    
-    // Signal that const tree copy is complete
-    d_buffers->const_tree_loaded.store(true, std::memory_order_release);
-    
-}
-
-void free_device_buffers_recursivef_gpu(void *d_buffers_) {
-    DeviceRecursiveFBuffers *d_buffers = (DeviceRecursiveFBuffers *)d_buffers_;
-    cudaSetDevice(d_buffers->gpuId);
-    // Fence work queued on this context before freeing the memory it references, bounded so a wedged
-    // context can't hang teardown forever. All recursivef work runs on these two streams.
-    cudaStream_t recursivef_streams[2] = { d_buffers->stream, d_buffers->stream_const_tree };
-    for (cudaStream_t st : recursivef_streams) {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-        while (cudaStreamQuery(st) == cudaErrorNotReady &&
-               std::chrono::steady_clock::now() < deadline) {
-            std::this_thread::sleep_for(std::chrono::microseconds(200));
-        }
-        if (std::chrono::steady_clock::now() >= deadline) {
-            printf("[teardown] WARNING: a recursivef stream did not drain within 10s; freeing anyway\n");
-            fflush(stdout);
-        }
-        cudaGetLastError();  // clear the sticky status left by the last query
-    }
-    if (d_buffers->owns_const_tree) {
-        CHECKCUDAERR(cudaFree(d_buffers->d_const_tree));
-    }
-    if (d_buffers->owns_aux_trace) {
-        CHECKCUDAERR(cudaFree(d_buffers->d_aux_trace));
-    }
-    delete d_buffers;
-}
-
-void *gen_recursive_proof_final_gpu(void *pSetupCtx_, uint64_t airgroupId, uint64_t airId, uint64_t instanceId, void* witness, void* aux_trace, void *pConstPols, void *pConstTree, void* pPublicInputs, char* proof_file, uint64_t proverBufferSize, void* d_buffers_) {
-    SetupCtx *setupCtx = (SetupCtx *)pSetupCtx_;
-    DeviceRecursiveFBuffers *d_buffers = (DeviceRecursiveFBuffers *)d_buffers_;
-    
-    uint32_t gpuId = d_buffers->gpuId;
-    cudaSetDevice(gpuId);
-
-    // A buffer of its own that reserve_recursivef_aux_trace_gpu could not grow nor restore.
-    const uint64_t sizeAuxRegion = d_buffers->tree_nodes_offset + d_buffers->tree_nodes_bytes;
-    if (d_buffers->owns_aux_trace && d_buffers->aux_trace_size < sizeAuxRegion) {
-        CHECKCUDAERR(cudaFree(d_buffers->d_aux_trace));
-        d_buffers->d_aux_trace = nullptr;
-        d_buffers->aux_trace_size = 0;
-        CHECKCUDAERR(cudaMalloc((void **)&d_buffers->d_aux_trace, sizeAuxRegion));
-        d_buffers->aux_trace_size = sizeAuxRegion;
-    }
-
-    uint64_t N = (1 << setupCtx->starkInfo.starkStruct.nBits);
-    uint64_t nCols = setupCtx->starkInfo.mapSectionsN["cm1"];
-    uint64_t sizeWitness = N * nCols * sizeof(Goldilocks::Element);
-    uint64_t sizePublicInputs = setupCtx->starkInfo.nPublics * sizeof(Goldilocks::Element);
-
-    gl64_t* d_aux_trace = d_buffers->d_aux_trace;
-    uint8_t* pinnedBuffer = d_buffers->pinnedBuffer;
-    uint64_t pinnedBufferSize = d_buffers->pinnedBufferSize;
-
-    dim3 gridSize;
-    dim3 blockSize(32,32,1);
-
-    // Copy and tile witness
-    uint64_t offsetCm1Extended = setupCtx->starkInfo.mapOffsets[std::make_pair("cm1", true)];
-    uint64_t offsetCm1 = setupCtx->starkInfo.mapOffsets[std::make_pair("cm1", false)];
-    gl64_t * d_witness_temp = d_aux_trace + offsetCm1Extended;
-    gl64_t * d_witness = d_aux_trace + offsetCm1;
-    copy_to_device_in_chunks((const uint8_t*)witness, (uint8_t*)d_witness_temp, sizeWitness, pinnedBuffer, pinnedBufferSize, d_buffers->stream);
-    gridSize = dim3((N + blockSize.x - 1) / blockSize.x, (nCols + blockSize.y - 1) / blockSize.y, 1);
-    fromRowMajorToColMajor<<<gridSize, blockSize, 0, d_buffers->stream>>>(N, nCols, (uint64_t*)d_witness_temp, (uint64_t*)d_witness, resolveLayout(setupCtx->starkInfo.starkStruct.nBits, nCols));
-    CHECKCUDAERR(cudaGetLastError());
-
-    // Copy public inputs
-    uint64_t offsetPublicInputs = setupCtx->starkInfo.mapOffsets[std::make_pair("publics", false)];
-    CHECKCUDAERR(cudaMemcpyAsync(d_aux_trace + offsetPublicInputs, (const gl64_t*)pPublicInputs, sizePublicInputs, cudaMemcpyHostToDevice, d_buffers->stream));
-
-    uint64_t nConst = setupCtx->starkInfo.nConstants;
-    uint64_t sizeConstPols = N * nConst * sizeof(Goldilocks::Element);
-    uint64_t offsetConstPols = setupCtx->starkInfo.mapOffsets[std::make_pair("const", false)];
-    copy_to_device_in_chunks((const uint8_t*)pConstPols, (uint8_t*)(d_aux_trace + offsetConstPols), sizeConstPols, pinnedBuffer, pinnedBufferSize, d_buffers->stream);
-    CHECKCUDAERR(cudaGetLastError());
-
-    void* result = genRecursiveProofBN128_gpu(*setupCtx, airgroupId, airId, instanceId, (Goldilocks::Element *)d_aux_trace, (Goldilocks::Element *)pPublicInputs, string(proof_file), d_buffers);
-
-    cudaStreamSynchronize(d_buffers->stream);
-
-    return result;
-}
+   
 
 void init_gpu_setup_gpu(uint64_t arity) {
     int deviceId;
@@ -3031,7 +2768,6 @@ void calculate_const_tree_gpu(void *pStarkInfo, void *pConstPolsAddress, void *p
     cudaSetDevice(deviceId);
 
     StarkInfo &starkInfo = *((StarkInfo *)pStarkInfo);
-    assert(starkInfo.starkStruct.verificationHashType == "GL");
 
     cudaStream_t stream;
     cudaStreamCreate(&stream);
@@ -4359,14 +4095,6 @@ uint32_t get_first_gpu_id_gpu(void *d_buffers_) {
     return d_buffers->my_gpu_ids[0];
 }
 
-void *get_unified_buffer_gpu_for_recursivef_gpu(void *d_buffers_, void *d_buffers_recursivef_) {
-    if (d_buffers_ == nullptr) return nullptr;
-    if (d_buffers_recursivef_ == nullptr) return get_unified_buffer_gpu_gpu(d_buffers_);
-    DeviceRecursiveFBuffers *d_bufs_rec = (DeviceRecursiveFBuffers *)d_buffers_recursivef_;
-    CHECKCUDAERR(cudaSetDevice(d_bufs_rec->gpuId));
-    return get_unified_buffer_gpu(d_buffers_);
-}
-
 // The AirInstanceInfo a request will use, whose const_pols_offset is the slot it lands on (UINT64_MAX
 // for a const-cached set, recursers included, placed at launch); nullptr when there is none.
 static const AirInstanceInfo *requestedAirInstance(DeviceCommitBuffers* d_buffers, uint64_t airgroupId, uint64_t airId, const std::string &proofType){
@@ -4804,105 +4532,5 @@ void closeStreamTimer(TimerGPU &timer, uint64_t instance_id, uint64_t airgroup_i
     TimerResetGPU(timer);
 }
 
-void *init_final_snark_prover_gpu(char* zkeyFile, void* d_buffers_recursivef) {
-    int gpuId = 0;
-    if (d_buffers_recursivef != nullptr) {
-        DeviceRecursiveFBuffers *d_bufs = (DeviceRecursiveFBuffers *)d_buffers_recursivef;
-        gpuId = d_bufs->gpuId;
-        cudaSetDevice(gpuId);
-    }
-    return initFinalSnarkProverGPU(zkeyFile, gpuId);
-}
 
-void free_final_snark_prover_gpu(void *snark_prover) {
-    freeFinalSnarkProverGPU(snark_prover);
-}
-
-uint64_t get_snark_protocol_id_gpu(void *snark_prover) {
-    return getFinalSnarkProtocolIdGPU(snark_prover);
-}
-
-void gen_final_snark_proof_gpu(void *prover, void *circomWitnessFinal, uint8_t* proof, uint8_t* publicsSnark, void* d_buffers_recursivef) {
-    if (d_buffers_recursivef != nullptr) {
-        DeviceRecursiveFBuffers *d_buffers = (DeviceRecursiveFBuffers *)d_buffers_recursivef;
-        cudaSetDevice(d_buffers->gpuId);
-    }
-    genFinalSnarkProofGPU(prover, circomWitnessFinal, proof, publicsSnark);
-}
-
-void pre_allocate_final_snark_prover_gpu(void *snark_prover, void* unified_buffer_gpu, void* d_buffers_recursivef) {
-
-    if (unified_buffer_gpu != nullptr) {
-        uint64_t requiredSize = getFinalSnarkProverRequiredGpuSizeGPU(snark_prover);
-        DeviceCommitBuffers *d_commit_buffers = gStreamCommitBuffers.load(std::memory_order_acquire);
-        uint64_t availableSize = d_commit_buffers != nullptr ? d_commit_buffers->unifiedBufferSize : 0;
-        zklog.info("Final snark prover GPU requirement: " + std::to_string(requiredSize) +
-                   " bytes; unified buffer holds " + std::to_string(availableSize) + " bytes (margin " +
-                   std::to_string((int64_t)availableSize - (int64_t)requiredSize) + ")");
-        if (requiredSize > availableSize) {
-            zklog.warning("Final snark prover does not fit the unified buffer; falling back to a dedicated allocation");
-            unified_buffer_gpu = nullptr;
-        }
-    }
-    if (d_buffers_recursivef != nullptr) {
-        DeviceRecursiveFBuffers *d_buffers = (DeviceRecursiveFBuffers *)d_buffers_recursivef;
-        cudaSetDevice(d_buffers->gpuId);
-        if (unified_buffer_gpu == nullptr && d_buffers->owns_aux_trace) {
-            uint64_t requiredSize = getFinalSnarkProverRequiredGpuSizeGPU(snark_prover);
-            if (requiredSize > 0) {
-                if (requiredSize > d_buffers->aux_trace_size) {
-                    CHECKCUDAERR(cudaFree(d_buffers->d_aux_trace));
-                    CHECKCUDAERR(cudaMalloc((void **)&d_buffers->d_aux_trace, requiredSize));
-                    d_buffers->aux_trace_size = requiredSize;
-                }
-                unified_buffer_gpu = d_buffers->d_aux_trace;
-            }
-        }
-    }
-    preAllocateFinalSnarkProverGPU(snark_prover, unified_buffer_gpu);
-}
-
-void *reserve_recursivef_aux_trace_gpu(void *d_buffers_recursivef, uint64_t bytes, uint64_t *out_bytes) {
-    *out_bytes = 0;
-    if (d_buffers_recursivef == nullptr) {
-        return nullptr;
-    }
-    DeviceRecursiveFBuffers *d_buffers = (DeviceRecursiveFBuffers *)d_buffers_recursivef;
-    if (!d_buffers->owns_aux_trace) {
-        return nullptr;
-    }
-    CHECKCUDAERR(cudaSetDevice(d_buffers->gpuId));
-    if (bytes > d_buffers->aux_trace_size) {
-        // As pre_allocate_final_snark_prover_gpu for PLONK, but refused rather than aborted when the
-        // device cannot hold it: the old buffer's bytes come back once it is freed.
-        size_t freeBytes = 0, totalBytes = 0;
-        CHECKCUDAERR(cudaMemGetInfo(&freeBytes, &totalBytes));
-        const uint64_t most = (uint64_t)freeBytes + d_buffers->aux_trace_size;
-        if (bytes > most) {
-            *out_bytes = most;
-            return nullptr;
-        }
-        const uint64_t held = d_buffers->aux_trace_size;
-        CHECKCUDAERR(cudaFree(d_buffers->d_aux_trace));
-        d_buffers->d_aux_trace = nullptr;
-        d_buffers->aux_trace_size = 0;
-        if (cudaMalloc((void **)&d_buffers->d_aux_trace, bytes) != cudaSuccess) {
-            // Refused too, with the buffer back at its size, or none if the device no longer holds
-            // that: the recursivef's next proof allocates it again (gen_recursive_proof_final_gpu).
-            cudaGetLastError();
-            d_buffers->d_aux_trace = nullptr;
-            if (held > 0 && cudaMalloc((void **)&d_buffers->d_aux_trace, held) == cudaSuccess) {
-                d_buffers->aux_trace_size = held;
-            } else {
-                cudaGetLastError();
-                d_buffers->d_aux_trace = nullptr;
-            }
-            *out_bytes = d_buffers->aux_trace_size;
-            return nullptr;
-        }
-        d_buffers->aux_trace_size = bytes;
-    }
-    *out_bytes = d_buffers->aux_trace_size;
-    return d_buffers->d_aux_trace;
-}
 #endif

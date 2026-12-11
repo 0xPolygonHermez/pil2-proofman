@@ -24,7 +24,7 @@ pub struct WitnessTracker {
     running: Arc<AtomicUsize>,
     /// Directory containing goldilocks source files (e.g. pil2-stark/src/goldilocks/src).
     /// These are copied into the temp build dir before the circom helpers so they are
-    /// available for compilation (goldilocks_base_field.hpp, poseidon2_goldilocks_constants.hpp, etc.)
+    /// available for compilation (goldilocks_base_field.hpp, blake3_goldilocks.hpp, etc.)
     goldilocks_src_dir: Option<String>,
 }
 
@@ -191,7 +191,7 @@ fn generate_witness_library(
     let tmp_path = tmp_dir.path();
 
     // Copy goldilocks sources first so circom helpers can rely on them.
-    // These provide goldilocks_base_field.hpp, poseidon2_goldilocks_constants.hpp, etc.
+    // These provide goldilocks_base_field.hpp, blake3_goldilocks.hpp, etc.
     if let Some(gdir) = goldilocks_src_dir {
         let gpath = Path::new(gdir);
         if gpath.exists() {

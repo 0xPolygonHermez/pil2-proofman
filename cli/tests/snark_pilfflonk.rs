@@ -11,8 +11,8 @@
 //!   fixture with the compiler `PIL2C_EXEC` names, which must have `--field`, and needs Node.js.
 //! - `prove_snark_wraps_a_vadcop_final_proof_in_pilfflonk`: the wrap of a real vadcop_final proof,
 //!   `prove-snark` on the `provingKeySnark/` of `setup-snark` with pilfflonk, its default, of a
-//!   blake3 key or a poseidon one (CI's), and `verify-snark` on its proof, with the same refusals;
-//!   the publics the Solidity verifier hashes are the vadcop_final proof's, as for PLONK and FFLONK.
+//!   blake3 key, and `verify-snark` on its proof, with the same refusals;
+//!   the publics the Solidity verifier hashes are the vadcop_final proof's.
 //!   It takes its inputs from the environment: `PROVE_SNARK_PROVING_KEY`, the `provingKeySnark/`,
 //!   beside the key's `provingKey/` (the recursivef's `.consttree` is written in its
 //!   `recursivef/` if it is not), and `PROVE_SNARK_PROOF`, the `vadcop_final_proof.bin`.
@@ -284,7 +284,7 @@ fn prove_snark_wraps_a_vadcop_final_proof_in_pilfflonk() {
     assert_eq!(proof.protocol_id, PILFFLONK_PROTOCOL_ID);
 
     // One public, the final circuit's publics hash, and as many bytes as a proof of the key has; the
-    // publics the Solidity verifier hashes, as for PLONK and FFLONK.
+    // publics the Solidity verifier hashes.
     let vkey_path = vkey_of(&proving_key_snark.join("final").join(PROVING_KEY_DIR));
     let vkey = Vkey::read(&vkey_path).unwrap();
     assert_eq!(vkey.n_public, 1);

@@ -164,12 +164,10 @@ pub fn gen_compressed_final_setup(config: &CompressedFinalConfig<'_>, witness_tr
 
     let plonk_opts = PlonkOptions {
         airgroup_name: Some("VadcopFinalCompressed".to_string()),
-        // blake3 follows the blowup, as vadcop_final does; poseidon keeps the packer default.
-        max_constraint_degree: (config.hash == "blake3").then(|| {
-            proofman_common::hash_family::max_constraint_degree_for_blowup(
-                proofman_common::hash_family::compressed_final_blowup_factor(config.hash),
-            )
-        }),
+        // Follows the blowup, as vadcop_final does.
+        max_constraint_degree: Some(proofman_common::hash_family::max_constraint_degree_for_blowup(
+            proofman_common::hash_family::compressed_final_blowup_factor(config.hash),
+        )),
         hash_id: config.hash.to_string(),
         merge_copies: true,
         blake3_lanes: proofman_common::hash_family::compressed_final_blake3_lanes(config.hash),
@@ -405,16 +403,4 @@ pub fn gen_compressed_final_setup(config: &CompressedFinalConfig<'_>, witness_tr
     witness_tracker.await_all()?;
 
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    /// Deriving Poseidon's blowup and grinding from the family table reproduces what it shipped with.
-    #[test]
-    fn the_derived_settings_match_the_shipped_geometry() {
-        for fam in ["Poseidon1", "Poseidon2"] {
-            assert_eq!(proofman_common::hash_family::compressed_final_blowup_factor(fam), 4, "{fam} blowup");
-            assert_eq!(proofman_common::hash_family::compressed_final_grinding_bits(fam), 22, "{fam} grinding");
-        }
-    }
 }

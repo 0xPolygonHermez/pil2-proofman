@@ -21,11 +21,6 @@ void register_instruction_table_cpu(void *d_buffers_, uint64_t airgroupId, uint6
 void free_device_buffers_cpu(void *d_buffers);
 void load_device_setup_cpu(uint64_t airgroupId, uint64_t airId, char *proofType, void *pSetupCtx_, void *d_buffers_, void *verkeyRoot_, void *packedInfo, uint64_t *execData, uint64_t execWords);
 uint64_t gen_recursive_proof_cpu(void *pSetupCtx, uint64_t airgroupId, uint64_t airId, uint64_t instanceId, void* witness, void* aux_trace, void *pConstPols, void *pConstTree, void* pPublicInputs, uint64_t* proofBuffer, char *proof_file, bool vadcop, void *d_buffers, char *constPolsPath, char *constTreePath, char *proofType, bool force_recursive_stream, char *recurser_id, uint64_t streamId_);
-void *gen_recursive_proof_final_cpu(void *pSetupCtx, uint64_t airgroupId, uint64_t airId, uint64_t instanceId, void* witness, void* aux_trace, void *pConstPols, void *pConstTree, void* pPublicInputs, char* proof_file, uint64_t proverBufferSize, void* d_buffers);
-void *init_final_snark_prover_cpu(char* zkeyFile, void* d_buffers_recursivef);
-void free_final_snark_prover_cpu(void *snark_prover);
-uint64_t get_snark_protocol_id_cpu(void *snark_prover);
-void gen_final_snark_proof_cpu(void *snark_prover, void *circomWitnessFinal, uint8_t* proof, uint8_t* publicsSnark, void* d_buffers_recursivef);
 
 // ============================================================================
 // Forward declarations: GPU backend implementations (only in unified build)
@@ -36,7 +31,6 @@ uint32_t register_host_memory_gpu(void *ptr, uint64_t size);
 void unregister_host_memory_gpu(void *ptr);
 void wait_trace_h2d_done_gpu(void *d_buffers, uint64_t stream_id, uint64_t instance_id);
 void init_gpu_setup_gpu(uint64_t arity);
-void tile_const_pols_gpu(void *pStarkInfo, void *pConstPols, char *constFile, void *pConstTree, char *constTreeFile, void *unified_buffer_gpu);
 void prepare_blocks_gpu(uint64_t* pol, uint64_t N, uint64_t nCols, void *unified_buffer_gpu);
 void calculate_const_tree_gpu(void *pStarkInfo, void *pConstPolsAddress, void *pConstTree, void *unified_buffer_gpu);
 void write_custom_commit_gpu(void *root, uint64_t arity, uint64_t nBits, uint64_t nBitsExt, uint64_t nCols, void *d_buffers_, void *buffer, char *bufferFile);
@@ -51,20 +45,17 @@ uint32_t reserve_best_stream_nonblock_gpu(void *d_buffers_, uint64_t airgroupId,
 uint32_t reserve_stream_if_free_gpu(void *d_buffers_, uint32_t streamId, uint64_t airgroupId, uint64_t airId, char *proofType, bool force_recursive);
 void release_stream_reservation_gpu(void *d_buffers_, uint32_t streamId);
 uint64_t gen_recursive_proof_gpu(void *pSetupCtx, uint64_t airgroupId, uint64_t airId, uint64_t instanceId, void* witness, void* aux_trace, void *pConstPols, void *pConstTree, void* pPublicInputs, uint64_t* proofBuffer, char *proof_file, bool vadcop, void *d_buffers, char *constPolsPath, char *constTreePath, char *proofType, bool force_recursive_stream, char *recurser_id, uint64_t streamId_);
-void *gen_recursive_proof_final_gpu(void *pSetupCtx, uint64_t airgroupId, uint64_t airId, uint64_t instanceId, void* witness, void* aux_trace, void *pConstPols, void *pConstTree, void* pPublicInputs, char* proof_file, uint64_t proverBufferSize, void* d_buffers);
 void calculate_const_tree_fixed_gpu(void *pSetupCtx_, uint64_t airgroupId, uint64_t airId, char *proofType, void *d_buffers_);
 void *gen_device_buffers_gpu(uint32_t node_rank, uint32_t node_size, const int32_t* numa_nodes, uint32_t arity, uint32_t max_n_bits_ext);
 void use_packed_trace_gpu(void *d_buffers_, bool packed);
 void register_instruction_table_gpu(void *d_buffers_, uint64_t airgroupId, uint64_t airId, uint64_t *table, uint64_t num_entries, uint64_t words_per_entry);
 void free_device_buffers_gpu(void *d_buffers);
-void *gen_device_buffers_recursivef_gpu(void *pSetupCtx_, uint64_t proverBufferSize, void *d_commit_buffers, char* verkey);
-void free_device_buffers_recursivef_gpu(void *d_buffers);
 void upload_custom_commit_packed_gpu(uint64_t airgroupId, uint64_t airId, char *proofType, char *customFile, uint64_t wordsPerRow, void *pSetupCtx_, void *d_buffers_, bool onlyFirstGPU);
 void reserve_custom_commit_slot_gpu(uint64_t airgroupId, uint64_t airId, char *proofType, uint64_t offset, uint64_t reservedWords, void *d_buffers_, bool onlyFirstGPU);
 void load_device_const_pols_gpu(uint64_t airgroupId, uint64_t airId, uint64_t initial_offset, void *d_buffers, char *constFilename, uint64_t constSize, char* proofType, bool onlyFirstGPU, bool alreadyLoaded);
 void load_device_setup_gpu(uint64_t airgroupId, uint64_t airId, char *proofType, void *pSetupCtx_, void *d_buffers_, void *verkeyRoot_, void *packedInfo, uint64_t *execData, uint64_t execWords);
 uint64_t gen_device_streams_gpu(void *d_buffers_, uint64_t n_streams, uint64_t n_recursive_streams, const uint64_t *auxTraceSizes, uint64_t maxSizeProverBufferAggregation, uint64_t maxProofSize, uint64_t merkleTreeArity);
-void alloc_device_large_buffers_gpu(void *d_buffers_, uint64_t auxTraceRecursiveArea, uint64_t totalConstPols, uint64_t totalConstPolsAggregation, uint64_t unifiedBufferPadArea, uint64_t prefetchRegionArea, uint64_t phaseAAliasOffset, uint64_t lateRegionBytes, uint64_t nSlots, uint64_t slotBytes, uint64_t headroomBytes);
+void alloc_device_large_buffers_gpu(void *d_buffers_, uint64_t auxTraceRecursiveArea, uint64_t totalConstPols, uint64_t totalConstPolsAggregation, uint64_t prefetchRegionArea, uint64_t phaseAAliasOffset, uint64_t lateRegionBytes, uint64_t nSlots, uint64_t slotBytes, uint64_t headroomBytes);
 void reset_device_streams_gpu(void *d_buffers_);
 uint64_t check_device_memory_gpu(uint32_t node_rank, uint32_t node_size);
 uint64_t get_num_gpus_gpu();
@@ -99,14 +90,6 @@ void harvest_pipeline_gpu(void *d_buffers_);
 void dump_pipeline_state_gpu(void *d_buffers_);
 int64_t commit_witness_streaming_gpu(void *d_buffers_, uint64_t slotIdx, uint64_t instanceId, uint64_t airgroupId, uint64_t airId, void *packed, uint64_t nBits, uint64_t nBitsExt, uint64_t nCols, uint64_t wordsPerRow, void *colWidths, void *root, void *params_);
 void stream_commit_pause_gpu();
-void *get_unified_buffer_gpu_for_recursivef_gpu(void *d_buffers_, void *d_buffers_recursivef_);
-void load_fixed_pols_recursivef_gpu(void *pSetupCtx_, void *pConstTree, void *d_buffers_);
-void *init_final_snark_prover_gpu(char* zkeyFile, void* d_buffers_recursivef);
-void free_final_snark_prover_gpu(void *snark_prover);
-uint64_t get_snark_protocol_id_gpu(void *snark_prover);
-void gen_final_snark_proof_gpu(void *snark_prover, void *circomWitnessFinal, uint8_t* proof, uint8_t* publicsSnark, void* d_buffers_recursivef);
-void pre_allocate_final_snark_prover_gpu(void *snark_prover, void* unified_buffer_gpu, void* d_buffers_recursivef);
-void *reserve_recursivef_aux_trace_gpu(void *d_buffers_recursivef, uint64_t bytes, uint64_t *out_bytes);
 #endif
 
 // ============================================================================
@@ -117,7 +100,6 @@ void *reserve_recursivef_aux_trace_gpu(void *d_buffers_recursivef, uint64_t byte
 StarksBackend cpu_backend = []() {
     StarksBackend backend{};
     backend.init_gpu_setup = nullptr;
-    backend.tile_const_pols = nullptr;
     backend.prepare_blocks = nullptr;
     backend.calculate_const_tree = calculate_const_tree_cpu;
     backend.write_custom_commit = write_custom_commit_cpu;
@@ -133,7 +115,6 @@ StarksBackend cpu_backend = []() {
     backend.reserve_stream_if_free = nullptr;             // default: 0 (not reserved)
     backend.release_stream_reservation = nullptr;         // default: no-op (nothing to release)
     backend.gen_recursive_proof = gen_recursive_proof_cpu;
-    backend.gen_recursive_proof_final = gen_recursive_proof_final_cpu;
     backend.calculate_const_tree_fixed = nullptr;
     backend.register_host_memory = nullptr;               // CPU: no GPU to pin for
     backend.unregister_host_memory = nullptr;
@@ -142,8 +123,6 @@ StarksBackend cpu_backend = []() {
     backend.use_packed_trace = use_packed_trace_cpu;
     backend.register_instruction_table = register_instruction_table_cpu;
     backend.free_device_buffers = free_device_buffers_cpu;
-    backend.gen_device_buffers_recursivef = nullptr;      // default: nullptr
-    backend.free_device_buffers_recursivef = nullptr;
     backend.load_device_const_pols = nullptr;
     backend.reserve_custom_commit_slot = nullptr;
     backend.upload_custom_commit_packed = nullptr;
@@ -184,14 +163,6 @@ StarksBackend cpu_backend = []() {
     backend.dump_pipeline_state = nullptr;                // default: no-op
     backend.commit_witness_streaming = nullptr;           // default: error (-1)
     backend.stream_commit_pause = nullptr;                // default: no-op
-    backend.get_unified_buffer_gpu_for_recursivef = nullptr;
-    backend.load_fixed_pols_recursivef = nullptr;
-    backend.init_final_snark_prover = init_final_snark_prover_cpu;
-    backend.free_final_snark_prover = free_final_snark_prover_cpu;
-    backend.get_snark_protocol_id = get_snark_protocol_id_cpu;
-    backend.gen_final_snark_proof = gen_final_snark_proof_cpu;
-    backend.pre_allocate_final_snark_prover = nullptr;
-    backend.reserve_recursivef_aux_trace = nullptr;       // default: nullptr, 0 bytes
     return backend;
 }();
 
@@ -199,7 +170,6 @@ StarksBackend cpu_backend = []() {
 StarksBackend gpu_backend = []() {
     StarksBackend backend{};
     backend.init_gpu_setup = init_gpu_setup_gpu;
-    backend.tile_const_pols = tile_const_pols_gpu;
     backend.prepare_blocks = prepare_blocks_gpu;
     backend.calculate_const_tree = calculate_const_tree_gpu;
     backend.write_custom_commit = write_custom_commit_gpu;
@@ -215,7 +185,6 @@ StarksBackend gpu_backend = []() {
     backend.reserve_stream_if_free = reserve_stream_if_free_gpu;
     backend.release_stream_reservation = release_stream_reservation_gpu;
     backend.gen_recursive_proof = gen_recursive_proof_gpu;
-    backend.gen_recursive_proof_final = gen_recursive_proof_final_gpu;
     backend.calculate_const_tree_fixed = calculate_const_tree_fixed_gpu;
     backend.register_host_memory = register_host_memory_gpu;
     backend.unregister_host_memory = unregister_host_memory_gpu;
@@ -224,8 +193,6 @@ StarksBackend gpu_backend = []() {
     backend.use_packed_trace = use_packed_trace_gpu;
     backend.register_instruction_table = register_instruction_table_gpu;
     backend.free_device_buffers = free_device_buffers_gpu;
-    backend.gen_device_buffers_recursivef = gen_device_buffers_recursivef_gpu;
-    backend.free_device_buffers_recursivef = free_device_buffers_recursivef_gpu;
     backend.load_device_const_pols = load_device_const_pols_gpu;
     backend.reserve_custom_commit_slot = reserve_custom_commit_slot_gpu;
     backend.upload_custom_commit_packed = upload_custom_commit_packed_gpu;
@@ -266,14 +233,6 @@ StarksBackend gpu_backend = []() {
     backend.dump_pipeline_state = dump_pipeline_state_gpu;
     backend.commit_witness_streaming = commit_witness_streaming_gpu;
     backend.stream_commit_pause = stream_commit_pause_gpu;
-    backend.get_unified_buffer_gpu_for_recursivef = get_unified_buffer_gpu_for_recursivef_gpu;
-    backend.load_fixed_pols_recursivef = load_fixed_pols_recursivef_gpu;
-    backend.init_final_snark_prover = init_final_snark_prover_gpu;
-    backend.free_final_snark_prover = free_final_snark_prover_gpu;
-    backend.get_snark_protocol_id = get_snark_protocol_id_gpu;
-    backend.gen_final_snark_proof = gen_final_snark_proof_gpu;
-    backend.pre_allocate_final_snark_prover = pre_allocate_final_snark_prover_gpu;
-    backend.reserve_recursivef_aux_trace = reserve_recursivef_aux_trace_gpu;
     return backend;
 }();
 #endif
@@ -316,11 +275,6 @@ bool set_gpu_mode(bool use_gpu) {
 void init_gpu_setup(uint64_t arity) {
     auto backend = active_backend.load(std::memory_order_acquire);
     if (backend->init_gpu_setup) backend->init_gpu_setup(arity);
-}
-
-void tile_const_pols(void *pStarkInfo, void *pConstPols, char *constFile, void *pConstTree, char *constTreeFile, void *unified_buffer_gpu) {
-    auto backend = active_backend.load(std::memory_order_acquire);
-    if (backend->tile_const_pols) backend->tile_const_pols(pStarkInfo, pConstPols, constFile, pConstTree, constTreeFile, unified_buffer_gpu);
 }
 
 void prepare_blocks(uint64_t* pol, uint64_t N, uint64_t nCols, void *unified_buffer_gpu) {
@@ -413,11 +367,6 @@ uint64_t gen_recursive_proof(void *pSetupCtx, uint64_t airgroupId, uint64_t airI
     return backend->gen_recursive_proof(pSetupCtx, airgroupId, airId, instanceId, witness, aux_trace, pConstPols, pConstTree, pPublicInputs, proofBuffer, proof_file, vadcop, d_buffers, constPolsPath, constTreePath, proofType, force_recursive_stream, recurser_id, streamId_);
 }
 
-void *gen_recursive_proof_final(void *pSetupCtx, uint64_t airgroupId, uint64_t airId, uint64_t instanceId, void* witness, void* aux_trace, void *pConstPols, void *pConstTree, void* pPublicInputs, char* proof_file, uint64_t proverBufferSize, void* d_buffers) {
-    auto backend = active_backend.load(std::memory_order_acquire);
-    return backend->gen_recursive_proof_final(pSetupCtx, airgroupId, airId, instanceId, witness, aux_trace, pConstPols, pConstTree, pPublicInputs, proof_file, proverBufferSize, d_buffers);
-}
-
 void calculate_const_tree_fixed(void *pSetupCtx_, uint64_t airgroupId, uint64_t airId, char *proofType, void *d_buffers_) {
     auto backend = active_backend.load(std::memory_order_acquire);
     if (backend->calculate_const_tree_fixed) backend->calculate_const_tree_fixed(pSetupCtx_, airgroupId, airId, proofType, d_buffers_);
@@ -459,16 +408,6 @@ void free_device_buffers(void *d_buffers) {
     backend->free_device_buffers(d_buffers);
 }
 
-void *gen_device_buffers_recursivef(void *pSetupCtx_, uint64_t proverBufferSize, void *d_commit_buffers, char* verkey) {
-    auto backend = active_backend.load(std::memory_order_acquire);
-    return backend->gen_device_buffers_recursivef ? backend->gen_device_buffers_recursivef(pSetupCtx_, proverBufferSize, d_commit_buffers, verkey) : nullptr;
-}
-
-void free_device_buffers_recursivef(void *d_buffers) {
-    auto backend = active_backend.load(std::memory_order_acquire);
-    if (backend->free_device_buffers_recursivef) backend->free_device_buffers_recursivef(d_buffers);
-}
-
 void upload_custom_commit_packed(uint64_t airgroupId, uint64_t airId, char *proofType, char *customFile, uint64_t wordsPerRow, void *pSetupCtx_, void *d_buffers_, bool onlyFirstGPU) {
     auto backend = active_backend.load(std::memory_order_acquire);
     if (backend->upload_custom_commit_packed) backend->upload_custom_commit_packed(airgroupId, airId, proofType, customFile, wordsPerRow, pSetupCtx_, d_buffers_, onlyFirstGPU);
@@ -494,9 +433,9 @@ uint64_t gen_device_streams(void *d_buffers_, uint64_t n_streams, uint64_t n_rec
     return backend->gen_device_streams ? backend->gen_device_streams(d_buffers_, n_streams, n_recursive_streams, auxTraceSizes, maxSizeProverBufferAggregation, maxProofSize, merkleTreeArity) : 1;
 }
 
-void alloc_device_large_buffers(void *d_buffers_, uint64_t auxTraceRecursiveArea, uint64_t totalConstPols, uint64_t totalConstPolsAggregation, uint64_t unifiedBufferPadArea, uint64_t prefetchRegionArea, uint64_t phaseAAliasOffset, uint64_t lateRegionBytes, uint64_t nSlots, uint64_t slotBytes, uint64_t headroomBytes) {
+void alloc_device_large_buffers(void *d_buffers_, uint64_t auxTraceRecursiveArea, uint64_t totalConstPols, uint64_t totalConstPolsAggregation, uint64_t prefetchRegionArea, uint64_t phaseAAliasOffset, uint64_t lateRegionBytes, uint64_t nSlots, uint64_t slotBytes, uint64_t headroomBytes) {
     auto backend = active_backend.load(std::memory_order_acquire);
-    if (backend->alloc_device_large_buffers) backend->alloc_device_large_buffers(d_buffers_, auxTraceRecursiveArea, totalConstPols, totalConstPolsAggregation, unifiedBufferPadArea, prefetchRegionArea, phaseAAliasOffset, lateRegionBytes, nSlots, slotBytes, headroomBytes);
+    if (backend->alloc_device_large_buffers) backend->alloc_device_large_buffers(d_buffers_, auxTraceRecursiveArea, totalConstPols, totalConstPolsAggregation, prefetchRegionArea, phaseAAliasOffset, lateRegionBytes, nSlots, slotBytes, headroomBytes);
 }
 
 void reset_device_streams(void *d_buffers_) {
@@ -689,47 +628,7 @@ void *get_first_gpu_buffer(void *d_buffers_) {
     return backend->get_first_gpu_buffer ? backend->get_first_gpu_buffer(d_buffers_) : nullptr;
 }
 
-void *get_unified_buffer_gpu_for_recursivef(void *d_buffers_, void *d_buffers_recursivef_) {
-    auto backend = active_backend.load(std::memory_order_acquire);
-    return backend->get_unified_buffer_gpu_for_recursivef ? backend->get_unified_buffer_gpu_for_recursivef(d_buffers_, d_buffers_recursivef_) : nullptr;
-}
 
-
-
-void load_fixed_pols_recursivef(void *pSetupCtx_, void *pConstTree, void *d_buffers_) {
-    auto backend = active_backend.load(std::memory_order_acquire);
-    if (backend->load_fixed_pols_recursivef) backend->load_fixed_pols_recursivef(pSetupCtx_, pConstTree, d_buffers_);
-}
 
 // Final SNARK
-void *init_final_snark_prover(char* zkeyFile, void* d_buffers_recursivef) {
-    auto backend = active_backend.load(std::memory_order_acquire);
-    return backend->init_final_snark_prover(zkeyFile, d_buffers_recursivef);
-}
 
-void free_final_snark_prover(void *snark_prover) {
-    auto backend = active_backend.load(std::memory_order_acquire);
-    backend->free_final_snark_prover(snark_prover);
-}
-
-uint64_t get_snark_protocol_id(void *snark_prover) {
-    auto backend = active_backend.load(std::memory_order_acquire);
-    return backend->get_snark_protocol_id(snark_prover);
-}
-
-void gen_final_snark_proof(void *snark_prover, void *circomWitnessFinal, uint8_t* proof, uint8_t* publicsSnark, void* d_buffers_recursivef) {
-    auto backend = active_backend.load(std::memory_order_acquire);
-    backend->gen_final_snark_proof(snark_prover, circomWitnessFinal, proof, publicsSnark, d_buffers_recursivef);
-}
-
-void pre_allocate_final_snark_prover(void *snark_prover, void* unified_buffer_gpu, void* d_buffers_recursivef) {
-    auto backend = active_backend.load(std::memory_order_acquire);
-    if (backend->pre_allocate_final_snark_prover) backend->pre_allocate_final_snark_prover(snark_prover, unified_buffer_gpu, d_buffers_recursivef);
-}
-
-void *reserve_recursivef_aux_trace(void *d_buffers_recursivef, uint64_t bytes, uint64_t *out_bytes) {
-    auto backend = active_backend.load(std::memory_order_acquire);
-    if (backend->reserve_recursivef_aux_trace) return backend->reserve_recursivef_aux_trace(d_buffers_recursivef, bytes, out_bytes);
-    *out_bytes = 0;
-    return nullptr;
-}

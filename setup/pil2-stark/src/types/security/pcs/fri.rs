@@ -596,7 +596,7 @@ mod tests {
     }
 
     #[test]
-    fn test_poseidon2_params() {
+    fn test_rate_quarter_params() {
         let fri = Fri::new(test_config(1 << 17, 0.25, 182, vec![3, 3, 3, 3, 2], 16));
         assert_eq!(fri.alpha(), 0.0);
 
@@ -699,7 +699,7 @@ mod tests {
     #[test]
     fn every_generated_geometry_reaches_the_security_target() {
         use crate::types::stark_struct::{generate_stark_struct, StarkSettings};
-        for hash in ["Poseidon1", "Poseidon2", "blake3"] {
+        for hash in proofman_common::hash_family::FAMILIES {
             for n_bits in [10usize, 17, 20, 24] {
                 for blowup in 1usize..=4 {
                     let settings = StarkSettings {

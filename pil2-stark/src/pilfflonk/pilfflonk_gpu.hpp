@@ -126,7 +126,7 @@ private:
 // then the one the thread had before is again. Every function of the GPU path that a caller reaches
 // holds one while it runs (a key's load, an instance's and an opening's calls, their device memory's
 // and streams' release, ProvingKey::requiredDeviceBytes), as the repo's other GPU entry points set
-// their device (gen_recursive_proof_final_gpu): a thread whose current device is another, as one of
+// their device: a thread whose current device is another, as one of
 // a multi-GPU process may be, proves on the GPU's device and keeps its own. Only a library built with
 // the GPU defines it, in pilfflonk_gpu.cpp.
 class DeviceScope {

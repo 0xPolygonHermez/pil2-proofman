@@ -500,9 +500,6 @@ pub fn stir_schedule_from_folds(
 /// the level count keeps what the proof carries per tree constant across arities.
 pub const LAST_LEVEL_NODES: usize = 16;
 
-/// BN128 has no `hash_family` entry, so it keeps the grinding `resolve` used to fill in.
-pub const BN128_DEFAULT_POW_BITS: usize = 16;
-
 /// Levels to skip so the kept level holds at most `LAST_LEVEL_NODES` nodes, capped at the tree's
 /// own height: every consumer subtracts this from an unsigned level count without a floor.
 pub fn default_last_level_verification(arity: usize, n_bits_ext: usize) -> usize {
@@ -534,8 +531,7 @@ pub fn default_last_level_verification(arity: usize, n_bits_ext: usize) -> usize
 ///
 /// Uniform folding is the right shape when paths are cheap: at arity 4 a fold of 3 and a fold of 4
 /// tie exactly. Arity 2 doubles every path, and that is what moves the optimum off the uniform
-/// schedule -- which is why this is scoped to the families that force a binary tree, and why
-/// poseidon keeps the fold it was tuned with and its committed verifiers encode.
+/// schedule -- which is why this is scoped to the families that force a binary tree.
 ///
 /// Terminating high is free: the terminal is where the walk STOPS, so folding further only buys
 /// leaf cost for no path saving. The DP is free to end anywhere at or below `final_degree` and will
@@ -575,7 +571,8 @@ fn optimal_fri_steps(n_bits_ext: usize, final_degree: usize, llv: usize, arity: 
 pub fn generate_stark_struct(settings: &StarkSettings, n_bits: usize, hash: &str) -> StarkStruct {
     let verification_hash_type = settings.verification_hash_type.clone().unwrap_or_else(|| "GL".to_string());
 
-    if !["GL", "BN128"].contains(&verification_hash_type.as_str()) {
+    // The BN128 recursivef is gone: every STARK is a Goldilocks one.
+    if verification_hash_type != "GL" {
         panic!("Invalid verificationHashType: {}", verification_hash_type);
     }
 
@@ -590,36 +587,30 @@ pub fn generate_stark_struct(settings: &StarkSettings, n_bits: usize, hash: &str
         }
     });
 
-    let (merkle_tree_arity, transcript_arity, merkle_tree_custom, hash_commits, last_level_verification, pow_bits) =
-        if verification_hash_type == "BN128" {
-            let mta = settings.merkle_tree_arity.unwrap_or(16);
-            let mtc = settings.merkle_tree_custom.unwrap_or(false);
-            let pb = settings.grinding_bits.unwrap_or(BN128_DEFAULT_POW_BITS);
-            let llv = settings.last_level_verification.unwrap_or(0);
-            (mta, mta, mtc, false, llv, pb)
-        } else {
-            let family_arity = proofman_common::hash_family::merkle_tree_arity(hash) as usize;
-            let mta = if proofman_common::hash_family::has_forced_tree_geometry(hash) {
-                if let Some(requested) = settings.merkle_tree_arity {
-                    if requested != family_arity {
-                        panic!("{hash} kernels only support merkle tree arity {family_arity}, settings request {requested}");
-                    }
+    let (merkle_tree_arity, transcript_arity, merkle_tree_custom, hash_commits, last_level_verification, pow_bits) = {
+        let family_arity = proofman_common::hash_family::merkle_tree_arity(hash) as usize;
+        let mta = if proofman_common::hash_family::has_forced_tree_geometry(hash) {
+            if let Some(requested) = settings.merkle_tree_arity {
+                if requested != family_arity {
+                    panic!(
+                        "{hash} kernels only support merkle tree arity {family_arity}, settings request {requested}"
+                    );
                 }
-                family_arity
-            } else {
-                settings.merkle_tree_arity.unwrap_or(family_arity)
-            };
-            // Grinding bits are what a family can afford to search for, not a constant: see
-            // hash_family::default_grinding_bits. They come straight off the query count.
-            let pb =
-                settings.grinding_bits.unwrap_or_else(|| proofman_common::hash_family::default_grinding_bits(hash));
-            // Same 16-node bottom level whatever the arity, so switching hash family does not
-            // silently change how deep every Merkle path is walked.
-            let llv = settings
-                .last_level_verification
-                .unwrap_or_else(|| default_last_level_verification(mta, n_bits + initial_blowup_factor));
-            (mta, proofman_common::hash_family::transcript_arity(hash) as usize, true, true, llv, pb)
+            }
+            family_arity
+        } else {
+            settings.merkle_tree_arity.unwrap_or(family_arity)
         };
+        // Grinding bits are what a family can afford to search for, not a constant: see
+        // hash_family::default_grinding_bits. They come straight off the query count.
+        let pb = settings.grinding_bits.unwrap_or_else(|| proofman_common::hash_family::default_grinding_bits(hash));
+        // Same 16-node bottom level whatever the arity, so switching hash family does not
+        // silently change how deep every Merkle path is walked.
+        let llv = settings
+            .last_level_verification
+            .unwrap_or_else(|| default_last_level_verification(mta, n_bits + initial_blowup_factor));
+        (mta, proofman_common::hash_family::transcript_arity(hash) as usize, true, true, llv, pb)
+    };
 
     let n_bits_ext = n_bits + initial_blowup_factor;
 
@@ -753,18 +744,13 @@ mod tests {
         assert_eq!(default_last_level_verification(2, 3), 3);
     }
 
-    /// blake3 hashes cheaply enough to grind 8 bits further than Poseidon, which is 8 bits the
-    /// query count does not have to pay for.
+    /// blake3 hashes cheaply enough to grind 24 bits, which the query count does not pay for.
     #[test]
-    fn blake3_defaults_to_more_grinding_than_poseidon() {
+    fn blake3_defaults_to_24_grinding_bits() {
         let settings = StarkSettings::default();
         assert_eq!(
             generate_stark_struct(&settings, 20, "blake3").low_degree_test.expect_fri("test").grinding_bits_queries,
             24
-        );
-        assert_eq!(
-            generate_stark_struct(&settings, 20, "Poseidon2").low_degree_test.expect_fri("test").grinding_bits_queries,
-            16
         );
     }
 
@@ -788,19 +774,18 @@ mod tests {
     #[test]
     fn test_generate_stark_struct_defaults() {
         let settings = StarkSettings::default();
-        let ss = generate_stark_struct(&settings, 20, "Poseidon1");
+        let ss = generate_stark_struct(&settings, 20, "blake3");
 
         assert_eq!(ss.n_bits, 20);
         assert_eq!(ss.n_bits_ext, 21); // 20 + 1 (default blowup)
         assert_eq!(ss.verification_hash_type, "GL");
-        assert_eq!(ss.merkle_tree_arity, 4); // Poseidon family default
-        assert_eq!(ss.transcript_arity, 4);
+        assert_eq!(ss.merkle_tree_arity, 2); // blake3 family default
+        assert_eq!(ss.transcript_arity, 2);
         assert!(ss.merkle_tree_custom);
         assert!(ss.hash_commits);
-        // Grinding is per family: Poseidon spends 16 bits, blake3 24 (see hash_family).
-        assert_eq!(ss.low_degree_test.expect_fri("test").grinding_bits_queries, 16);
-        // Poseidon is arity 4, so a 16-node bottom level is 2 levels.
-        assert_eq!(ss.last_level_verification, 2);
+        assert_eq!(ss.low_degree_test.expect_fri("test").grinding_bits_queries, 24);
+        // blake3 is arity 2, so a 16-node bottom level is 4 levels.
+        assert_eq!(ss.last_level_verification, 4);
 
         // First step should be nBitsExt
         assert_eq!(ss.low_degree_test.expect_fri("test").log_domain_sizes[0], 21);
@@ -809,27 +794,10 @@ mod tests {
     }
 
     #[test]
-    fn test_generate_stark_struct_bn128() {
-        let settings = StarkSettings {
-            verification_hash_type: Some("BN128".to_string()),
-            initial_blowup_factor: Some(2),
-            initial_folding_factor: Some(4),
-            final_degree: Some(3),
-            ..Default::default()
-        };
-        let ss = generate_stark_struct(&settings, 16, "Poseidon1");
-
-        assert_eq!(ss.n_bits, 16);
-        assert_eq!(ss.n_bits_ext, 18);
-        assert_eq!(ss.verification_hash_type, "BN128");
-        assert_eq!(ss.merkle_tree_arity, 16);
-        assert_eq!(ss.transcript_arity, 16);
-        assert!(!ss.merkle_tree_custom);
-        assert!(!ss.hash_commits);
-        // BN128 has no hash_family entry, so it keeps the grinding `resolve` used to fill in.
-        assert_eq!(ss.low_degree_test.expect_fri("test").grinding_bits_queries, BN128_DEFAULT_POW_BITS);
-        assert_eq!(ss.last_level_verification, 0);
-        assert_eq!(ss.low_degree_test.expect_fri("test").log_domain_sizes[0], 18);
+    #[should_panic(expected = "Invalid verificationHashType: BN128")]
+    fn test_generate_stark_struct_refuses_bn128() {
+        let settings = StarkSettings { verification_hash_type: Some("BN128".to_string()), ..Default::default() };
+        generate_stark_struct(&settings, 16, "blake3");
     }
 
     #[test]
@@ -840,13 +808,13 @@ mod tests {
             final_degree: Some(5),
             ..Default::default()
         };
-        let ss = generate_stark_struct(&settings, 20, "Poseidon1");
+        let ss = generate_stark_struct(&settings, 20, "blake3");
 
-        // Degrees fold by 3 down to finalDegree: 20, 17, 14, 11, 8, 5; the domain
-        // follows at constant rate 1/4 (blowup 2).
+        // Degrees fold by 4 down to finalDegree, the last fold shortened: 20, 16, 12, 8, 5; the
+        // domain follows at constant rate 1/4 (blowup 2).
         let fri = ss.low_degree_test.expect_fri("test");
         assert_eq!(fri.log_domain_sizes[0], 22);
-        assert_eq!(fri.log_degrees, vec![20, 17, 14, 11, 8, 5]);
+        assert_eq!(fri.log_degrees, vec![20, 16, 12, 8, 5]);
         let last_step = *fri.log_degrees.last().unwrap();
         assert!(
             last_step == settings.final_degree.unwrap(),
@@ -860,7 +828,7 @@ mod tests {
     #[should_panic(expected = "Invalid verificationHashType")]
     fn test_invalid_hash_type() {
         let settings = StarkSettings { verification_hash_type: Some("INVALID".to_string()), ..Default::default() };
-        generate_stark_struct(&settings, 10, "Poseidon1");
+        generate_stark_struct(&settings, 10, "blake3");
     }
 
     #[test]
@@ -868,7 +836,7 @@ mod tests {
         let ss = generate_stark_struct(&StarkSettings::default(), 20, "blake3");
         assert_eq!(ss.merkle_tree_arity, 2);
         assert_eq!(ss.transcript_arity, 2);
-        assert!(ss.merkle_tree_custom); // GL value; stored by GL trees/transcripts but only consumed on the BN128 path
+        assert!(ss.merkle_tree_custom);
     }
 
     #[test]
@@ -907,16 +875,16 @@ mod tests {
         // Nested schema: top-level keys are airgroup names, second level are air names.
         let json_str = r#"{
             "Zisk": {
-                "Poseidon2": { "initialBlowupFactor": 2 },
+                "Sha256f": { "initialBlowupFactor": 2 },
                 "Keccakf": { "grindingBits": 23, "hasCompressor": true }
             }
         }"#;
         let cfg = StarkStructsConfig::from_json_str(json_str).unwrap();
 
         // Resolves only under the matching airgroup.
-        let pos = cfg.resolve("Zisk", "Poseidon2");
-        assert_eq!(pos.initial_blowup_factor, Some(2));
-        assert_eq!(generate_stark_struct(&pos, 20, proofman_common::hash_family::DEFAULT_HASH_ID).n_bits_ext, 22); // 20 + 2
+        let sha = cfg.resolve("Zisk", "Sha256f");
+        assert_eq!(sha.initial_blowup_factor, Some(2));
+        assert_eq!(generate_stark_struct(&sha, 20, proofman_common::hash_family::DEFAULT_HASH_ID).n_bits_ext, 22); // 20 + 2
 
         let kec = cfg.resolve("Zisk", "Keccakf");
         assert_eq!(kec.grinding_bits, Some(23));
@@ -924,13 +892,9 @@ mod tests {
 
         // Wrong airgroup -> no match -> nothing configured; generate_stark_struct supplies the
         // defaults, including the family's grinding bits.
-        let miss = cfg.resolve("OtherGroup", "Poseidon2");
+        let miss = cfg.resolve("OtherGroup", "Sha256f");
         assert_eq!(miss.initial_blowup_factor, None);
         assert_eq!(miss.grinding_bits, None);
-        assert_eq!(
-            generate_stark_struct(&miss, 20, "Poseidon2").low_degree_test.expect_fri("test").grinding_bits_queries,
-            16
-        );
         assert_eq!(
             generate_stark_struct(&miss, 20, "blake3").low_degree_test.expect_fri("test").grinding_bits_queries,
             24
@@ -1021,7 +985,7 @@ mod tests {
             grinding_bits_queries: Some(vec![26, 24, 20]),
             ..Default::default()
         };
-        let ss = generate_stark_struct(&settings, 17, "Poseidon2");
+        let ss = generate_stark_struct(&settings, 17, "blake3");
         let sched = ss.low_degree_test.stir().unwrap();
         assert_eq!(sched.num_iterations(), 3, "degrees {:?}", sched.log_degrees);
         assert_eq!(sched.grinding_bits_queries, vec![26, 24, 20]);
@@ -1035,14 +999,14 @@ mod tests {
             grinding_bits_queries: Some(vec![24, 24]),
             ..Default::default()
         };
-        generate_stark_struct(&settings, 17, "Poseidon2");
+        generate_stark_struct(&settings, 17, "blake3");
     }
 
     #[test]
     #[should_panic(expected = "STIR-only")]
     fn grinding_bits_queries_is_rejected_for_fri() {
         let settings = StarkSettings { grinding_bits_queries: Some(vec![24]), ..Default::default() };
-        generate_stark_struct(&settings, 17, "Poseidon2");
+        generate_stark_struct(&settings, 17, "blake3");
     }
 
     /// The STIR schedule: degree drops by kᵢ bits, domain by one bit, rate by kᵢ−1 bits,
@@ -1091,11 +1055,8 @@ mod tests {
         let basic = generate_basic_stark_struct(&explicit, 22, "blake3");
         assert_eq!(basic.low_degree_test.stir().unwrap().grinding_bits_queries, vec![24, 20, 10, 0]);
 
-        let fri = generate_basic_stark_struct(&StarkSettings::default(), 22, "Poseidon2");
-        assert_eq!(
-            fri.low_degree_test,
-            generate_stark_struct(&StarkSettings::default(), 22, "Poseidon2").low_degree_test
-        );
+        let fri = generate_basic_stark_struct(&StarkSettings::default(), 22, "blake3");
+        assert_eq!(fri.low_degree_test, generate_stark_struct(&StarkSettings::default(), 22, "blake3").low_degree_test);
     }
 
     #[test]
@@ -1120,34 +1081,30 @@ mod tests {
     /// settings produce exactly the FRI struct of before, with no `stir` block.
     #[test]
     fn low_degree_test_selection() {
-        let fri = generate_stark_struct(&StarkSettings::default(), 17, "Poseidon2");
+        let fri = generate_stark_struct(&StarkSettings::default(), 17, "blake3");
         assert_eq!(fri.low_degree_test.kind(), LowDegreeTestKind::Fri);
         let steps: Vec<usize> = fri.low_degree_test.expect_fri("test").log_domain_sizes.clone();
-        assert_eq!(steps, vec![18, 15, 12, 9, 6]);
+        assert_eq!(steps, vec![18, 14, 10, 6]);
         assert_eq!(fri.low_degree_test.log_domain_sizes(), steps);
-        assert_eq!(fri.low_degree_test.log_folding_factors(), vec![3, 3, 3, 3]);
-        assert_eq!(fri.low_degree_test.commitment_trees(), vec![(15, 24), (12, 24), (9, 24), (6, 24)]);
+        assert_eq!(fri.low_degree_test.log_folding_factors(), vec![4, 4, 4]);
+        assert_eq!(fri.low_degree_test.commitment_trees(), vec![(14, 48), (10, 48), (6, 48)]);
         // The FRI JSON now speaks STIR notation: logDomainSizes, numQueries,
         // grindingBitsQueries — but still no marker.
         let json = serde_json::to_string(&fri).unwrap();
-        assert!(
-            json.ends_with(r#""logDomainSizes":[18,15,12,9,6],"numQueries":0,"grindingBitsQueries":16}"#),
-            "{json}"
-        );
+        assert!(json.ends_with(r#""logDomainSizes":[18,14,10,6],"numQueries":0,"grindingBitsQueries":24}"#), "{json}");
         assert!(!json.contains("lowDegreeTest"), "{json}");
         let back: StarkStruct = serde_json::from_str(&json).unwrap();
         assert_eq!(back.low_degree_test, fri.low_degree_test);
 
         let settings = StarkSettings { low_degree_test: Some(LowDegreeTestKind::Stir), ..Default::default() };
-        let stir = generate_stark_struct(&settings, 17, "Poseidon2");
+        let stir = generate_stark_struct(&settings, 17, "blake3");
         let sched = stir.low_degree_test.stir().unwrap();
-        // finalDegree means the same thing in both tests: the final polynomial's log-degree
-        // bound. STIR defaults to the family's terminal (poseidon's 5) and folds by 16, so this
-        // schedule ends at d_M = 2^5 like FRI's, in three rounds.
-        assert_eq!(sched.log_degrees, vec![17, 13, 9, 5]);
+        // STIR stops at the family's terminal (blake3's d_M = 2^7) and folds by 16, the last fold
+        // shortened to land on it: three rounds.
+        assert_eq!(sched.log_degrees, vec![17, 13, 9, 7]);
         assert_eq!(stir.low_degree_test.log_domain_sizes(), sched.log_domain_sizes);
-        assert_eq!(stir.low_degree_test.log_folding_factors(), vec![4, 4, 4]);
-        assert_eq!(stir.low_degree_test.commitment_trees(), vec![(14, 48), (13, 48), (12, 48)]);
+        assert_eq!(stir.low_degree_test.log_folding_factors(), vec![4, 4, 2]);
+        assert_eq!(stir.low_degree_test.commitment_trees(), vec![(14, 48), (13, 48), (14, 12)]);
         let json = serde_json::to_string(&stir).unwrap();
         assert!(json.contains(r#""lowDegreeTest":"STIR""#), "{json}");
         let back: StarkStruct = serde_json::from_str(&json).unwrap();

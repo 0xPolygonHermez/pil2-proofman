@@ -1,7 +1,6 @@
 //! blake3-family Plonk-to-PIL setups.
 //!
-//! Geometry differs from the poseidon families in one structural way: BLAKE3 is a **56-row block**
-//! gate hosting `LANES` permutations in parallel column groups, not a 1-to-10-row gate. See
+//! BLAKE3 is a **56-row block** gate hosting `LANES` permutations in parallel column groups. See
 //! docs/superpowers/specs/2026-08-25-blake3-recursion-air-design.md.
 
 pub mod aggregation;
