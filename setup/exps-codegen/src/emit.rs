@@ -324,8 +324,10 @@ extern "C" unsigned long long exps_min_scratch() {{ return {}ull; }}"#,
 /// function: Main b22/e10704's 4206 table ops in one function took 166 s of cicc (+76 s ptxas)
 /// while a chunk TU of 8 kernels x ~500 ops takes 5.6 s. So the program is cut the way the Q program
 /// is (`plan_chunks_ops` on the tab ops): one kernel per slice, temps crossing a cut parked in table
-/// words after the exports, and each slice in its own TU so they compile in parallel.
-const TAB_SLICE: usize = 512;
+/// words after the exports, and each slice in its own TU so they compile in parallel. 256, not 512:
+/// ptxas interleaves independent chains for ILP, and 13 tuple compressions held to one final
+/// product filled all 255 registers of a 512-op slice and spilled (the whole .exps.so is dropped).
+const TAB_SLICE: usize = 256;
 
 /// Slice plan of the table program; `None` when it fits one slice.
 fn tab_plan(ir: &Ir, sym: &str) -> Option<ChunkPlan> {
@@ -349,21 +351,23 @@ pub fn pow_region_words(ir: &Ir, sym: &str) -> u64 {
 }
 
 /// Straight-line body of one slice of the hoisted-invariants program (thread 0 of a table
-/// kernel): loads of the temps entering the slice (`live_in`: tmp, dim, table word), the ops with
-/// their exports into `pw[]`, then the temps leaving it (`live_out`). Reuses the chunk emitter, so
+/// kernel): the ops, each temp entering the slice (`live_in`: tmp, dim, table word) loaded at its
+/// first use, exports and leaving temps (`live_out`) stored when produced. Reuses the chunk emitter, so
 /// operand loads and field ops are the exact same code the per-row kernels would have run.
 fn tab_body(ir: &Ir, ops: &[Instr], live_in: &[(u64, u64, u64)], live_out: &[(u64, u64, u64)], last: bool) -> String {
     let mut lines: Vec<String> = Vec::new();
     let base = ir.pow_words();
     let mut declared: HashSet<u64> = HashSet::new();
-    for &(t, dim, w) in live_in {
+    // Live-ins are loaded at first use, not up front: one slice taking 27 g3 from the previous one
+    // and using them only at its end kept 81 words live throughout, and ptxas spilled.
+    let pending_in: HashMap<u64, (u64, u64)> = live_in.iter().map(|&(t, dim, w)| (t, (dim, w))).collect();
+    let load = |t: u64, dim: u64, w: u64| -> String {
         if dim == 1 {
-            lines.push(format!("    gl64_t t{t} = pw[{w}];"));
+            format!("    gl64_t t{t} = pw[{w}];")
         } else {
-            lines.push(format!("    g3 t{t}; t{t}.a = pw[{w}]; t{t}.b = pw[{}]; t{t}.c = pw[{}];", w + 1, w + 2));
+            format!("    g3 t{t}; t{t}.a = pw[{w}]; t{t}.b = pw[{}]; t{t}.c = pw[{}];", w + 1, w + 2)
         }
-        declared.insert(t);
-    }
+    };
     // Exported temps are stored the moment they are produced, not in a block at the end: with
     // thousands of tab ops on one thread, deferring every export kept every exported value live
     // to the end of the program and ptxas spilled them (Main b22/e10704: 16 KB of stack per
@@ -373,6 +377,10 @@ fn tab_body(ir: &Ir, ops: &[Instr], live_in: &[(u64, u64, u64)], live_out: &[(u6
     for &(tmp, idx, dim) in &ir.tab_out {
         exports.entry(tmp).or_default().push((base + idx, dim));
     }
+    // Live-outs likewise, stored when produced.
+    for &(t, dim, w) in live_out {
+        exports.entry(t).or_default().push((w, dim));
+    }
     let store = |tmp: u64, w: u64, dim: u64| -> String {
         if dim == 1 {
             format!("    pw[{w}] = t{tmp};")
@@ -381,6 +389,12 @@ fn tab_body(ir: &Ir, ops: &[Instr], live_in: &[(u64, u64, u64)], live_out: &[(u6
         }
     };
     for instr in ops {
+        for (t, _) in [&instr.a, &instr.b].into_iter().filter_map(|o| o.as_tmp()) {
+            if let Some(&(dim, w)) = pending_in.get(&t).filter(|_| !declared.contains(&t)) {
+                lines.push(load(t, dim, w));
+                declared.insert(t);
+            }
+        }
         let (l, _) = emit_op(instr, ir, &declared);
         lines.extend(l.into_iter().map(|x| format!("  {x}")));
         if let Some(tmp) = instr.dst_id.filter(|_| instr.dst_is_tmp) {
@@ -400,9 +414,6 @@ fn tab_body(ir: &Ir, ops: &[Instr], live_in: &[(u64, u64, u64)], live_out: &[(u6
                 lines.push(store(tmp, base + idx, dim));
             }
         }
-    }
-    for &(t, dim, w) in live_out {
-        lines.push(store(t, w, dim));
     }
     lines.join("\n")
 }
