@@ -46,7 +46,7 @@ use std::ops::{Add, Mul, Sub};
 
 /// The walk's steps `(j, a)`: step `(j, a)` reduces a depth-`j` claim to depth `j + a`,
 /// merging `2^a` children per node. 4-ary throughout; an odd `n_vars` starts with one
-/// binary step.
+/// binary step. The GPU walk (`ml_gkr_walk.cu`) hardcodes the same schedule.
 pub fn gkr_steps(n_vars: usize) -> Vec<(usize, usize)> {
     let mut steps = Vec::with_capacity(n_vars.div_ceil(2));
     let mut j = n_vars % 2;
@@ -683,10 +683,16 @@ pub fn eval_scalar_fraction(
     Ok((num, den))
 }
 
+/// Where the fraction tree lives: host tables, or the device (`ML_GKR_GPU=1`).
+enum BusTree {
+    Cpu(FractionTree),
+    Gpu(crate::gkr_gpu::GpuFractionTree),
+}
+
 /// Prover-side bus context, built (transcript-free) before the PIOP phases so
 /// the result airgroup value is fixed prior to any absorption that reads it.
 pub struct BusProver {
-    tree: FractionTree,
+    tree: BusTree,
     /// The instance's net bus contribution: `p_out/q_out` plus the scalar
     /// fraction — the value of the result airgroup value (`gsum_result`).
     pub result: Ext,
@@ -709,10 +715,22 @@ impl BusProver {
         let scalars = ScalarSource { publics, challenges, air_values, airgroup_values, proof_values };
         let leaves = BusLeaves::new(ir, bus, witness, consts, customs, &scalars);
         let (p, q) = leaves.materialize()?;
-        let tree = FractionTree::new_padded(p, q, bus_layout(bus).1 + ir.n_bits as usize)?;
+        let n_vars = bus_layout(bus).1 + ir.n_bits as usize;
+        tracing::debug!("bus fraction tree: {} stored leaves of 2^{}", p.len(), n_vars);
+        let gpu = match crate::gkr_gpu::gkr_gpu_requested() {
+            true => crate::gkr_gpu::GpuFractionTree::new(&p, &q, n_vars)?,
+            false => None,
+        };
+        let tree = match gpu {
+            Some(t) => BusTree::Gpu(t),
+            None => BusTree::Cpu(FractionTree::new_padded(p, q, n_vars)?),
+        };
         let (s_num, s_den) =
             eval_scalar_fraction(ir, bus, publics, challenges, air_values, airgroup_values, proof_values)?;
-        let (p_out, q_out) = tree.output();
+        let (p_out, q_out) = match &tree {
+            BusTree::Cpu(t) => t.output(),
+            BusTree::Gpu(t) => t.output(),
+        };
         let result = p_out * q_out.inverse() + s_num * s_den.inverse();
         Ok(Self { tree, result })
     }
@@ -720,8 +738,16 @@ impl BusProver {
     /// Run the GKR walk and draw the input-layer batching `μ`; the input claim is
     /// discharged by the fused zerocheck at `u_row`.
     pub fn prove(self, ir: &AirIr, bus: &BusIr, transcript: &mut MlTranscript) -> (BusProof, BusInput) {
-        debug_assert_eq!(self.tree.n_vars(), bus_layout(bus).1 + ir.n_bits as usize);
-        let (fractional, input_claims) = prove_fractional_sum(self.tree, transcript);
+        let (fractional, input_claims) = match self.tree {
+            BusTree::Cpu(t) => {
+                debug_assert_eq!(t.n_vars(), bus_layout(bus).1 + ir.n_bits as usize);
+                prove_fractional_sum(t, transcript)
+            }
+            BusTree::Gpu(t) => {
+                debug_assert_eq!(t.n_vars(), bus_layout(bus).1 + ir.n_bits as usize);
+                t.prove(transcript)
+            }
+        };
         let mu = transcript.challenge();
         (BusProof { fractional }, BusInput::new(bus, input_claims, mu))
     }
