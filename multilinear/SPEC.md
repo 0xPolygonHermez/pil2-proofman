@@ -23,7 +23,7 @@ the environment at prove time.
 | `whir_query_schedule` | from the WHIR solver (JBR regime, 128 bits, batch = all committed columns) | `security::pcs::Whir` |
 | `grinding` | from the same solver: `batching`, `folding[block][round]`, `ood[block]`, `queries[block]` | |
 | `last_level_verification` | the AIR's univariate `lastLevelVerification` | stark struct |
-| `univariate_skip_bits` | `min(3, n)` | `ML_SKIP_BITS` |
+| `univariate_skip_bits` | `min(4, n)`, raised to ≤ 6 while the lift `leaves·2^(n−l)` > 2^27 | `ml_skip_bits` |
 | `hash` | `blake3` (the only family since 1.6.0) | |
 | `n_ood_samples` | `1` (the runtime implements exactly one) | |
 

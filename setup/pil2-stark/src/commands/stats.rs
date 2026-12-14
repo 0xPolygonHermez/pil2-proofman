@@ -160,9 +160,10 @@ pub fn run_stats(opts: &StatsOptions) -> Result<()> {
             if opts.multilinear || gkr {
                 let (counts, ir) = ml_counts(&pilout, (ag_idx, air_idx), &stark_struct, opts.hash)?;
                 summary_lines.push(format!(
-                    "{airgroup_name} | {air_name} | ML{} | mlVerifierHashes: {}",
+                    "{airgroup_name} | {air_name} | ML{} | mlVerifierHashes: {} | skip bits: {}",
                     if gkr { " (GKR)" } else { "" },
-                    counts.total()
+                    counts.total(),
+                    ir.params.univariate_skip_bits,
                 ));
                 stats_lines.push(format!(
                     "Airgroup: {airgroup_name} Air: {air_name} (multilinear{})",

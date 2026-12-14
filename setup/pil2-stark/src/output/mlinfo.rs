@@ -338,8 +338,23 @@ pub fn write_ml_artifacts(ctx: &mut PipelineCtx, hash: MlHashFamily) -> Result<(
 pub const ML_FOLD_BITS: usize = 4;
 /// Folding stops once at most this many variables remain (final polynomial ≤ 2^6).
 pub const ML_FINAL_VARS: usize = 6;
-/// Univariate-skip bits of the zerocheck's first round.
-pub const ML_SKIP_BITS: usize = 3;
+/// Univariate-skip bits of the zerocheck's first round (4: the NTT-lifted skip halves the ext rounds).
+pub const ML_SKIP_BITS: usize = 4;
+/// Largest skip the setup raises an AIR to when its zerocheck lift is too big.
+pub const ML_MAX_SKIP_BITS: usize = 6;
+/// Ext entries the zerocheck lift may hold (`leaves · 2^(n−l)`); 2^27 ≈ 3.2 GB at 24 B.
+pub const ML_SKIP_LIFT_BUDGET: u64 = 1 << 27;
+
+/// The AIR's skip bits: [`ML_SKIP_BITS`], raised (up to [`ML_MAX_SKIP_BITS`]) until the lift fits the budget.
+pub fn ml_skip_bits(ir: &AirIr) -> usize {
+    let n = ir.n_bits as usize;
+    let leaves = proofman_multilinear::referenced_leaves(ir).len() as u64;
+    let mut l = ML_SKIP_BITS.min(n);
+    while l < ML_MAX_SKIP_BITS.min(n) && leaves << (n - l) > ML_SKIP_LIFT_BUDGET {
+        l += 1;
+    }
+    l
+}
 
 /// The WHIR fold schedule for an `n_bits`-variate opening: `k1` (the stage trees' fibre
 /// packing), then `ML_FOLD_BITS` per block until at most `ML_FINAL_VARS` remain.
@@ -463,7 +478,7 @@ fn ml_params_with(stark_struct: &StarkStruct, ir: &AirIr, hash: MlHashFamily, k1
             queries: solved.grinding_bits_queries.clone(),
         },
         last_level_verification: stark_struct.last_level_verification,
-        univariate_skip_bits: ML_SKIP_BITS.min(n_bits),
+        univariate_skip_bits: ml_skip_bits(ir),
         target_security_bits: TARGET_SECURITY_BITS,
         n_ood_samples: N_OOD_SAMPLES,
         hash,
@@ -635,7 +650,7 @@ mod tests {
             assert!(p.log_final_poly_len <= ML_FINAL_VARS);
             assert!(p.whir_query_schedule.windows(2).all(|w| w[0] >= w[1]), "{:?}", p.whir_query_schedule);
             assert_eq!(p.grinding.queries.len(), p.whir_fold_schedule.len());
-            assert_eq!(p.univariate_skip_bits, ML_SKIP_BITS.min(n_bits as usize));
+            assert_eq!(p.univariate_skip_bits, ml_skip_bits(&ir));
             assert!(ml_piop_security_bits(&ir, p.univariate_skip_bits) > 150.0);
         }
         assert_eq!(ml_fold_schedule(22, 4), vec![4, 4, 4, 4]);
