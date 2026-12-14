@@ -14,18 +14,19 @@
 //! `p_d(y) = p_{d+1}(0,y)·q_{d+1}(1,y) + p_{d+1}(1,y)·q_{d+1}(0,y)` and
 //! `q_d(y) = q_{d+1}(0,y)·q_{d+1}(1,y)`.
 //!
-//! The GKR walk starts from the output pair and, per layer, reduces claims
-//! `p̃_d(r), q̃_d(r)` to claims on the next layer: batch with a challenge `λ`
-//! and sumcheck
+//! The GKR walk starts from the output pair and reduces claims `p̃_d(r), q̃_d(r)`
+//! to claims two layers down (4-ary steps; one binary step first when `K` is
+//! odd, see [`gkr_steps`]): batch with a challenge `λ` and sumcheck
 //!
-//! `p̃_d(r) + λ·q̃_d(r) = Σ_{x∈{0,1}^d} eq(r,x)·[p(0,x)·q(1,x) + p(1,x)·q(0,x) + λ·q(0,x)·q(1,x)]`
+//! `p̃_d(r) + λ·q̃_d(r) = Σ_{x∈{0,1}^d} eq(r,x)·[n₀₁·q₂₃ + n₂₃·q₀₁ + λ·q₀₁·q₂₃](x)`
 //!
-//! (tables at depth `d+1`). The eq factor is handled analytically: round
-//! messages carry only the degree-2 factor `h` (evaluations at `1, 2`; `h(0)`
-//! is recovered from the Gruen inter-round check `(1−rᵢ)·h(0) + rᵢ·h(1) =
-//! claim`, exactly as the zerocheck). After the `d` rounds bind `ρ`, the
-//! prover sends the four split values `p(0,ρ), p(1,ρ), q(0,ρ), q(1,ρ)`; a
-//! fresh challenge `μ` interpolates them into single claims at `(μ, ρ)`.
+//! over the four children `(p_s, q_s)(x) = (p, q)_{d+2}(s, x)`, with
+//! `n₀₁ = p₀q₁ + p₁q₀`, `q₀₁ = q₀q₁` (likewise `23`). The eq factor is handled
+//! analytically: round messages carry only the degree-4 factor `h` (evaluations
+//! at `1..4`; `h(0)` is recovered from the Gruen inter-round check
+//! `(1−rᵢ)·h(0) + rᵢ·h(1) = claim`, exactly as the zerocheck). After the `d`
+//! rounds bind `ρ`, the prover sends the eight split values `p_s(ρ), q_s(ρ)`;
+//! fresh challenges `μ₁, μ₂` interpolate them into single claims at `(μ₁, μ₂, ρ)`.
 //!
 //! The walk terminates in MLE evaluation claims on the *input* tables at a
 //! random point, which the caller discharges (for LogUp: an eq-weighted
@@ -41,8 +42,25 @@ use crate::sumcheck::interpolate_at;
 use crate::transcript::MlTranscript;
 use proofman_fields::{Field, Goldilocks};
 use serde::{Deserialize, Serialize};
+use std::ops::{Add, Mul, Sub};
 
-/// The layered fraction-addition circuit, fully materialized.
+/// The walk's steps `(j, a)`: step `(j, a)` reduces a depth-`j` claim to depth `j + a`,
+/// merging `2^a` children per node. 4-ary throughout; an odd `n_vars` starts with one
+/// binary step.
+pub fn gkr_steps(n_vars: usize) -> Vec<(usize, usize)> {
+    let mut steps = Vec::with_capacity(n_vars.div_ceil(2));
+    let mut j = n_vars % 2;
+    if j == 1 {
+        steps.push((0, 1));
+    }
+    while j < n_vars {
+        steps.push((j, 2));
+        j += 2;
+    }
+    steps
+}
+
+/// The layered fraction-addition circuit at the depths the walk visits.
 ///
 /// Numerators of the input layer live in the base field (bus numerators are
 /// `±sel` / `mul` values); denominators and every internal layer are extension
@@ -55,8 +73,8 @@ pub struct FractionTree {
     pub input_p: Vec<Goldilocks>,
     /// Input-layer denominators: a prefix of the `2^K` entries.
     pub input_q: Vec<Ext>,
-    /// `layers[d] = (p, q)`: a prefix of the `2^d` depth-`d` node values,
-    /// for `d = 0` (output) `..= K−1`. Empty when `K = 0`.
+    /// `layers[d] = (p, q)`: a prefix of the `2^d` depth-`d` node values at every
+    /// step start `d` of [`gkr_steps`] (empty elsewhere). Empty when `K = 0`.
     layers: Vec<(Vec<Ext>, Vec<Ext>)>,
     n_vars: usize,
 }
@@ -83,20 +101,18 @@ impl FractionTree {
             return Err(MlError::Malformed("fraction tree: zero denominator in the input layer".into()));
         }
 
-        if n_vars == 0 {
-            return Ok(Self { input_p, input_q, layers: Vec::new(), n_vars });
+        let mut layers = vec![(Vec::new(), Vec::new()); n_vars];
+        for &(j, a) in gkr_steps(n_vars).iter().rev() {
+            let merged = match j + a == n_vars {
+                true => merge_children(input_p.len(), a, |k| (Ext::from_base(input_p[k]), input_q[k])),
+                false => {
+                    let (lp, lq) = &layers[j + a];
+                    merge_children(lp.len(), a, |k| (lp[k], lq[k]))
+                }
+            };
+            layers[j] = merged;
         }
-        // A missing right sibling is 0/1: the merge passes the left one through.
-        let n = input_p.len();
-        let p = map_range(n.div_ceil(2), |i| match 2 * i + 1 < n {
-            true => input_q[2 * i + 1] * input_p[2 * i] + input_q[2 * i] * input_p[2 * i + 1],
-            false => Ext::from_base(input_p[2 * i]),
-        });
-        let q = map_range(n.div_ceil(2), |i| match 2 * i + 1 < n {
-            true => input_q[2 * i] * input_q[2 * i + 1],
-            false => input_q[2 * i],
-        });
-        Ok(Self { input_p, input_q, layers: build_up((p, q), n_vars), n_vars })
+        Ok(Self { input_p, input_q, layers, n_vars })
     }
 
     /// Number of input variables `K` (`2^K` inputs, padding included).
@@ -117,40 +133,34 @@ impl FractionTree {
     }
 }
 
-/// The layers above a given depth-`n_vars−1` layer, root first (stored prefixes;
-/// a missing right sibling is `0/1`).
-fn build_up(first: (Vec<Ext>, Vec<Ext>), n_vars: usize) -> Vec<(Vec<Ext>, Vec<Ext>)> {
-    let mut layers = Vec::with_capacity(n_vars);
-    layers.push(first);
-    for _ in 1..n_vars {
-        let (lp, lq) = layers.last().unwrap();
-        let n = lp.len();
-        let p = map_range(n.div_ceil(2), |i| match 2 * i + 1 < n {
-            true => lp[2 * i] * lq[2 * i + 1] + lp[2 * i + 1] * lq[2 * i],
-            false => lp[2 * i],
-        });
-        let q = map_range(n.div_ceil(2), |i| match 2 * i + 1 < n {
-            true => lq[2 * i] * lq[2 * i + 1],
-            false => lq[2 * i],
-        });
-        layers.push((p, q));
-    }
-    layers.reverse();
-    layers
+/// Merge each run of `2^a` children of a stored prefix of `n`; missing children are `0/1`.
+fn merge_children(n: usize, a: usize, child: impl Fn(usize) -> (Ext, Ext) + Sync) -> (Vec<Ext>, Vec<Ext>) {
+    let w = 1usize << a;
+    map_range(n.div_ceil(w), |i| {
+        let (mut p, mut q) = child(w * i);
+        for k in w * i + 1..(w * i + w).min(n) {
+            let (pk, qk) = child(k);
+            p = p * qk + pk * q;
+            q *= qk;
+        }
+        (p, q)
+    })
+    .into_iter()
+    .unzip()
 }
 
-/// Prover messages of the GKR walk over a [`FractionTree`].
+/// Prover messages of the GKR walk over a [`FractionTree`], one entry per [`gkr_steps`] step.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FractionalSumcheckProof {
     /// The output fraction.
     pub p_out: Ext,
     pub q_out: Ext,
-    /// `layer_round_polys[j][round] = [h(1), h(2)]` — Gruen round messages of
-    /// the depth-`j` → depth-`j+1` sumcheck (`j` rounds at layer `j`).
+    /// `layer_round_polys[i][round] = [h(1), …, h(2^a)]` — Gruen round messages of
+    /// step `i = (j, a)` (`j` rounds).
     pub layer_round_polys: Vec<Vec<Vec<Ext>>>,
-    /// `layer_claims[j] = [p(0,ρ), p(1,ρ), q(0,ρ), q(1,ρ)]` of the
-    /// depth-`j+1` tables at the bound point `ρ`.
-    pub layer_claims: Vec<[Ext; 4]>,
+    /// `layer_claims[i] = [p(0,ρ), …, p(2^a−1,ρ), q(0,ρ), …, q(2^a−1,ρ)]` of the
+    /// depth-`j+a` tables at the bound point `ρ` (child `s` of node `x` at `x·2^a + s`).
+    pub layer_claims: Vec<Vec<Ext>>,
 }
 
 /// The claims the walk terminates in: MLE evaluations of the input
@@ -162,13 +172,34 @@ pub struct InputClaims {
     pub q: Ext,
 }
 
-/// The per-layer sumcheck oracle over the split (even/odd = `X₁ = 0/1`)
-/// tables of one tree layer, with the eq factor handled analytically
-/// (suffix tables + Gruen), as in `ZerocheckOracle`.
+/// The merged children `p + λ·q` of one node: `2` or `4` children, `p` base or extension.
+fn layer_f<T: Copy>(p: &[T], q: &[Ext], lambda: Ext) -> Ext
+where
+    Ext: Mul<T, Output = Ext> + Mul<Ext, Output = Ext>,
+{
+    match p.len() {
+        2 => q[1] * p[0] + q[0] * p[1] + lambda * (q[0] * q[1]),
+        _ => {
+            let (n01, n23) = (q[1] * p[0] + q[0] * p[1], q[3] * p[2] + q[2] * p[3]);
+            let (q01, q23) = (q[0] * q[1], q[2] * q[3]);
+            n01 * q23 + n23 * q01 + lambda * (q01 * q23)
+        }
+    }
+}
+
+/// `(p(μ), q(μ))` from the split values: `Σ_s eq(bits(s), μ)·(p_s, q_s)`.
+pub(crate) fn split_claims(vals: &[Ext], mus: &[Ext]) -> (Ext, Ext) {
+    let w = vals.len() / 2;
+    let e = eq_evals(mus);
+    (0..w).fold((Ext::ZERO, Ext::ZERO), |(p, q), s| (p + e[s] * vals[s], q + e[s] * vals[w + s]))
+}
+
+/// The per-step sumcheck oracle over the `2^a` split tables (child `s` of
+/// node `m` at `m·2^a + s`) of one tree layer, with the eq factor handled
+/// analytically (suffix tables + Gruen), as in `ZerocheckOracle`.
 struct LayerOracle {
     p: PTables,
-    q0: Vec<Ext>,
-    q1: Vec<Ext>,
+    q: Vec<Vec<Ext>>,
     lambda: Ext,
     eq_suffix: Vec<Ext>,
     /// Table length counting the virtual `0/1` tail the stored prefix omits.
@@ -183,15 +214,17 @@ fn pad_table<T: Copy>(t: &mut Vec<T>, logical: usize, pad: T) {
     t.resize(target, pad);
 }
 
-/// Even/odd split of a stored prefix, each half padded for a `logical`-long table.
-fn split_padded<T: Copy + Send + Sync>(src: &[T], logical: usize, pad: T) -> (Vec<T>, Vec<T>) {
-    let n = src.len().div_ceil(2);
+/// Stride-`w` split of a stored prefix, each table padded for a `logical`-long table.
+fn split_padded<T: Copy + Send + Sync>(src: &[T], w: usize, logical: usize, pad: T) -> Vec<Vec<T>> {
+    let n = src.len().div_ceil(w);
     let at = |k: usize| if k < src.len() { src[k] } else { pad };
-    let mut even = map_range(n, |i| at(2 * i));
-    let mut odd = map_range(n, |i| at(2 * i + 1));
-    pad_table(&mut even, logical, pad);
-    pad_table(&mut odd, logical, pad);
-    (even, odd)
+    (0..w)
+        .map(|s| {
+            let mut t = map_range(n, |m| at(w * m + s));
+            pad_table(&mut t, logical, pad);
+            t
+        })
+        .collect()
 }
 
 /// Drop the eq factor's first variable: `e'[i] = e[2i] + e[2i+1]`.
@@ -216,138 +249,128 @@ fn fold_pairs(t: &mut Vec<Ext>, r: Ext) {
 /// Numerator split tables: base field for the input layer until the first
 /// `bind` (folding by an extension challenge promotes them).
 enum PTables {
-    Base(Vec<Goldilocks>, Vec<Goldilocks>),
-    Ext(Vec<Ext>, Vec<Ext>),
+    Base(Vec<Vec<Goldilocks>>),
+    Ext(Vec<Vec<Ext>>),
+}
+
+/// `[h(1), …, h(w), stored eq mass]` over the stored pairs (`w` = number of split tables).
+fn round_sums<T>(p: &[Vec<T>], q: &[Vec<Ext>], eq: &[Ext], lambda: Ext) -> [Ext; 5]
+where
+    T: Copy + Send + Sync + Add<Output = T> + Sub<Output = T>,
+    Ext: Mul<T, Output = Ext> + Mul<Ext, Output = Ext>,
+{
+    let w = p.len();
+    let pairs = q[0].len() / 2;
+    let partials = crate::par::map_chunks(pairs, |start, end| {
+        let mut h = [Ext::ZERO; 5];
+        h[4] = eq[start..end].iter().copied().sum();
+        for i in start..end {
+            // value at X + 1 = value at X + (v1 − v0), from X = 1
+            let mut pv: [T; 4] = std::array::from_fn(|s| p[s.min(w - 1)][2 * i + 1]);
+            let pd: [T; 4] = std::array::from_fn(|s| pv[s] - p[s.min(w - 1)][2 * i]);
+            let mut qv: [Ext; 4] = std::array::from_fn(|s| q[s.min(w - 1)][2 * i + 1]);
+            let qd: [Ext; 4] = std::array::from_fn(|s| qv[s] - q[s.min(w - 1)][2 * i]);
+            for (x, hx) in h.iter_mut().enumerate().take(w) {
+                if x > 0 {
+                    for s in 0..w {
+                        pv[s] = pv[s] + pd[s];
+                        qv[s] += qd[s];
+                    }
+                }
+                *hx += eq[i] * layer_f(&pv[..w], &qv[..w], lambda);
+            }
+        }
+        h
+    });
+    let mut h = [Ext::ZERO; 5];
+    for part in partials {
+        for (hx, px) in h.iter_mut().zip(part.iter()) {
+            *hx += *px;
+        }
+    }
+    h
 }
 
 impl LayerOracle {
-    /// Oracle for the claim at `r` (`r.len() = depth − 1`) on the depth-`r.len()`
-    /// layer, over the depth-`r.len()+1` tables of `tree`.
-    fn new(tree: &FractionTree, r: &[Ext], lambda: Ext) -> Self {
-        let depth = r.len() + 1;
+    /// Oracle for step `(r.len(), a)`: the claim at `r` on the depth-`r.len()` layer,
+    /// over the depth-`r.len()+a` tables of `tree`.
+    fn new(tree: &FractionTree, r: &[Ext], a: usize, lambda: Ext) -> Self {
+        let depth = r.len() + a;
         debug_assert!(depth <= tree.n_vars());
-        let half = 1usize << r.len();
+        let (w, half) = (1usize << a, 1usize << r.len());
         let eq_suffix = if r.is_empty() { Vec::new() } else { eq_evals(&r[1..]) };
 
-        let (p, (q0, q1)) = if depth == tree.n_vars() {
-            let (p0, p1) = split_padded(&tree.input_p, half, Goldilocks::ZERO);
-            (PTables::Base(p0, p1), split_padded(&tree.input_q, half, Ext::ONE))
+        let (p, q) = if depth == tree.n_vars() {
+            let p = split_padded(&tree.input_p, w, half, Goldilocks::ZERO);
+            (PTables::Base(p), split_padded(&tree.input_q, w, half, Ext::ONE))
         } else {
             let (lp, lq) = &tree.layers[depth];
-            let (p0, p1) = split_padded(lp, half, Ext::ZERO);
-            (PTables::Ext(p0, p1), split_padded(lq, half, Ext::ONE))
+            (PTables::Ext(split_padded(lp, w, half, Ext::ZERO)), split_padded(lq, w, half, Ext::ONE))
         };
 
-        Self { p, q0, q1, lambda, eq_suffix, logical: half }
+        Self { p, q, lambda, eq_suffix, logical: half }
     }
 
-    /// Evaluations `[h(0), h(1), h(2)]` of the degree-2 non-eq factor of the
-    /// current round polynomial.
-    fn round_evals(&self) -> [Ext; 3] {
-        let pairs = self.q0.len() / 2;
-        // Parallel reduction over the stored pairs; each chunk keeps a private
-        // `h` and its eq mass (h[3]). value at X = 2 by linearity: v(2) = 2·v(1) − v(0)
-        let partials = crate::par::map_chunks(pairs, |start, end| {
-            let mut h = [Ext::ZERO; 4];
-            h[3] = self.eq_suffix[start..end].iter().copied().sum();
-            match &self.p {
-                PTables::Base(p0, p1) => {
-                    for i in start..end {
-                        let w = self.eq_suffix[i];
-                        let (a0, a1) = (p0[2 * i], p0[2 * i + 1]);
-                        let (b0, b1) = (p1[2 * i], p1[2 * i + 1]);
-                        let (c0, c1) = (self.q0[2 * i], self.q0[2 * i + 1]);
-                        let (d0, d1) = (self.q1[2 * i], self.q1[2 * i + 1]);
-                        let (a2, b2) = (a1 + a1 - a0, b1 + b1 - b0);
-                        let (c2, d2) = (c1 + c1 - c0, d1 + d1 - d0);
-                        h[0] += w * (d0 * a0 + c0 * b0 + self.lambda * (c0 * d0));
-                        h[1] += w * (d1 * a1 + c1 * b1 + self.lambda * (c1 * d1));
-                        h[2] += w * (d2 * a2 + c2 * b2 + self.lambda * (c2 * d2));
-                    }
-                }
-                PTables::Ext(p0, p1) => {
-                    for i in start..end {
-                        let w = self.eq_suffix[i];
-                        let (a0, a1) = (p0[2 * i], p0[2 * i + 1]);
-                        let (b0, b1) = (p1[2 * i], p1[2 * i + 1]);
-                        let (c0, c1) = (self.q0[2 * i], self.q0[2 * i + 1]);
-                        let (d0, d1) = (self.q1[2 * i], self.q1[2 * i + 1]);
-                        let (a2, b2) = (a1 + a1 - a0, b1 + b1 - b0);
-                        let (c2, d2) = (c1 + c1 - c0, d1 + d1 - d0);
-                        h[0] += w * (a0 * d0 + b0 * c0 + self.lambda * (c0 * d0));
-                        h[1] += w * (a1 * d1 + b1 * c1 + self.lambda * (c1 * d1));
-                        h[2] += w * (a2 * d2 + b2 * c2 + self.lambda * (c2 * d2));
-                    }
-                }
-            }
-            h
-        });
-        let mut h = [Ext::ZERO; 4];
-        for p in partials {
-            for (hx, px) in h.iter_mut().zip(p.iter()) {
-                *hx += *px;
-            }
-        }
+    /// Evaluations `[h(1), …, h(2^a)]` of the degree-`2^a` non-eq factor of the
+    /// current round polynomial (`h(0)` follows from the Gruen check).
+    fn round_evals(&self) -> Vec<Ext> {
+        let w = self.q.len();
+        let h = match &self.p {
+            PTables::Base(p) => round_sums(p, &self.q, &self.eq_suffix, self.lambda),
+            PTables::Ext(p) => round_sums(p, &self.q, &self.eq_suffix, self.lambda),
+        };
         // Virtual 0/1 pairs give λ·w at every X; their eq mass is 1 − stored mass.
-        let tail = self.lambda * (Ext::ONE - h[3]);
-        [h[0] + tail, h[1] + tail, h[2] + tail]
+        let tail = self.lambda * (Ext::ONE - h[4]);
+        h[..w].iter().map(|&v| v + tail).collect()
     }
 
     fn bind(&mut self, r: Ext) {
-        // The four tables fold in parallel; each fold streams sequentially.
         self.logical /= 2;
         let logical = self.logical;
-        let Self { p, q0, q1, eq_suffix, .. } = self;
+        let work = self.q.len() * self.q[0].len();
+        let Self { p, q, eq_suffix, .. } = self;
+        let fold = |t: &mut Vec<Ext>, pad: Ext| {
+            fold_pairs(t, r);
+            pad_table(t, logical, pad);
+        };
         crate::par::join(
             || match p {
                 // First bind: folding base tables by an extension challenge yields
                 // extension tables, so subsequent rounds run in `Ext`.
-                PTables::Base(p0, p1) => {
-                    let promote = |t: &[Goldilocks]| -> Vec<Ext> {
+                PTables::Base(tabs) => {
+                    let promote = |t: &Vec<Goldilocks>| -> Vec<Ext> {
                         let half = t.len() / 2;
                         let mut v: Vec<Ext> =
                             (0..half).map(|i| Ext::from_base(t[2 * i]) + r * (t[2 * i + 1] - t[2 * i])).collect();
                         pad_table(&mut v, logical, Ext::ZERO);
                         v
                     };
-                    let (e0, e1) = crate::par::join(|| promote(p0), || promote(p1));
-                    *p = PTables::Ext(e0, e1);
+                    *p = PTables::Ext(crate::par::map_slice(tabs, promote));
                 }
-                PTables::Ext(p0, p1) => {
-                    let fold = |t: &mut Vec<Ext>| {
-                        fold_pairs(t, r);
-                        pad_table(t, logical, Ext::ZERO);
-                    };
-                    crate::par::join(|| fold(p0), || fold(p1));
-                }
+                PTables::Ext(tabs) => crate::par::for_each_mut(tabs, work, |t| fold(t, Ext::ZERO)),
             },
-            || {
-                let fold = |t: &mut Vec<Ext>| {
-                    fold_pairs(t, r);
-                    pad_table(t, logical, Ext::ONE);
-                };
-                crate::par::join(|| fold(q0), || fold(q1));
-            },
+            || crate::par::for_each_mut(q, work, |t| fold(t, Ext::ONE)),
         );
         fold_eq(eq_suffix);
     }
 
-    /// The split values `[p(0,ρ), p(1,ρ), q(0,ρ), q(1,ρ)]` once every round
-    /// variable has been bound (tables of length 1).
-    fn final_values(&self) -> [Ext; 4] {
-        debug_assert_eq!(self.q0.len(), 1);
-        match &self.p {
-            PTables::Base(p0, p1) => [Ext::from_base(p0[0]), Ext::from_base(p1[0]), self.q0[0], self.q1[0]],
-            PTables::Ext(p0, p1) => [p0[0], p1[0], self.q0[0], self.q1[0]],
-        }
+    /// The split values `[p(s,ρ)…, q(s,ρ)…]` once every round variable has been
+    /// bound (tables of length 1).
+    fn final_values(&self) -> Vec<Ext> {
+        debug_assert_eq!(self.q[0].len(), 1);
+        let p: Vec<Ext> = match &self.p {
+            PTables::Base(tabs) => tabs.iter().map(|t| Ext::from_base(t[0])).collect(),
+            PTables::Ext(tabs) => tabs.iter().map(|t| t[0]).collect(),
+        };
+        p.into_iter().chain(self.q.iter().map(|t| t[0])).collect()
     }
 }
 
 /// Run the GKR walk over `tree`, producing the proof and the input-layer
-/// evaluation claims. Transcript order per layer `j = 0..K`: sample `λ`;
-/// `j` Gruen rounds (absorb `[h(1), h(2)]`, sample the round challenge);
-/// absorb the four split values; sample `μ`. The output pair is absorbed
-/// up front so every challenge binds it.
+/// evaluation claims. Transcript order per step `(j, a)`: sample `λ`;
+/// `j` Gruen rounds (absorb `[h(1), …, h(2^a)]`, sample the round challenge);
+/// absorb the `2^(a+1)` split values; sample `μ_1..μ_a`. The output pair is
+/// absorbed up front so every challenge binds it.
 pub fn prove_fractional_sum(
     tree: &FractionTree,
     transcript: &mut MlTranscript,
@@ -357,20 +380,20 @@ pub fn prove_fractional_sum(
     transcript.absorb_ext(&p_out);
     transcript.absorb_ext(&q_out);
 
-    let mut layer_round_polys = Vec::with_capacity(k);
-    let mut layer_claims = Vec::with_capacity(k);
+    let steps = gkr_steps(k);
+    let mut layer_round_polys = Vec::with_capacity(steps.len());
+    let mut layer_claims = Vec::with_capacity(steps.len());
     let mut point: Vec<Ext> = Vec::new();
     let (mut claim_p, mut claim_q) = (p_out, q_out);
 
-    for j in 0..k {
+    for (j, a) in steps {
         let lambda = transcript.challenge();
-        let mut oracle = LayerOracle::new(tree, &point, lambda);
+        let mut oracle = LayerOracle::new(tree, &point, a, lambda);
 
         let mut rounds = Vec::with_capacity(j);
         let mut rho = Vec::with_capacity(j);
         for _ in 0..j {
-            let evals = oracle.round_evals();
-            let sent = evals[1..].to_vec();
+            let sent = oracle.round_evals();
             transcript.absorb_exts(&sent);
             let ch = transcript.challenge();
             oracle.bind(ch);
@@ -380,17 +403,11 @@ pub fn prove_fractional_sum(
 
         let vals = oracle.final_values();
         transcript.absorb_exts(&vals);
-        let mu = transcript.challenge();
-        let [p0, p1, q0, q1] = vals;
-        claim_p = p0 + mu * (p1 - p0);
-        claim_q = q0 + mu * (q1 - q0);
+        let mus: Vec<Ext> = (0..a).map(|_| transcript.challenge()).collect();
+        (claim_p, claim_q) = split_claims(&vals, &mus);
 
-        // The next claim point: the split variable is X₁, so μ is prepended.
-        let mut next = Vec::with_capacity(j + 1);
-        next.push(mu);
-        next.extend(rho);
-        point = next;
-
+        // The next claim point: the split variables are the low ones, so μ is prepended.
+        point = mus.into_iter().chain(rho).collect();
         layer_round_polys.push(rounds);
         layer_claims.push(vals);
     }
@@ -409,8 +426,9 @@ pub fn verify_fractional_sum(
     n_vars: usize,
     transcript: &mut MlTranscript,
 ) -> Result<InputClaims, MlError> {
-    if proof.layer_round_polys.len() != n_vars || proof.layer_claims.len() != n_vars {
-        return Err(MlError::Malformed(format!("fractional sumcheck: expected {n_vars} layers")));
+    let steps = gkr_steps(n_vars);
+    if proof.layer_round_polys.len() != steps.len() || proof.layer_claims.len() != steps.len() {
+        return Err(MlError::Malformed(format!("fractional sumcheck: expected {} steps", steps.len())));
     }
     if proof.q_out.is_zero() {
         return Err(MlError::Malformed("fractional sumcheck: zero output denominator".into()));
@@ -422,19 +440,20 @@ pub fn verify_fractional_sum(
     let mut point: Vec<Ext> = Vec::new();
     let (mut claim_p, mut claim_q) = (proof.p_out, proof.q_out);
 
-    for j in 0..n_vars {
+    for (step, &(j, a)) in steps.iter().enumerate() {
+        let w = 1usize << a;
         let lambda = transcript.challenge();
         let mut claim = claim_p + lambda * claim_q;
 
-        let rounds = &proof.layer_round_polys[j];
+        let rounds = &proof.layer_round_polys[step];
         if rounds.len() != j {
-            return Err(MlError::Malformed(format!("fractional sumcheck layer {j}: expected {j} rounds")));
+            return Err(MlError::Malformed(format!("fractional sumcheck step {step}: expected {j} rounds")));
         }
         let mut rho = Vec::with_capacity(j);
         for (i, sent) in rounds.iter().enumerate() {
-            if sent.len() != 2 {
+            if sent.len() != w {
                 return Err(MlError::Malformed(format!(
-                    "fractional sumcheck layer {j} round {i}: expected 2 evaluations"
+                    "fractional sumcheck step {step} round {i}: expected {w} evaluations"
                 )));
             }
             transcript.absorb_exts(sent);
@@ -442,28 +461,30 @@ pub fn verify_fractional_sum(
             // Gruen: sent[0] = h(1); recover h(0) = (claim − rᵢ·h(1)) / (1 − rᵢ).
             let ri = point[i];
             let h0 = (claim - ri * sent[0]) * (Ext::ONE - ri).inverse();
-            claim = interpolate_at(&[h0, sent[0], sent[1]], ch);
+            let evals: Vec<Ext> = std::iter::once(h0).chain(sent.iter().copied()).collect();
+            claim = interpolate_at(&evals, ch);
             rho.push(ch);
         }
 
-        // Final check of the layer sumcheck: the eq factor is absorbed by the
+        // Final check of the step sumcheck: the eq factor is absorbed by the
         // Gruen rounds, so the claim equals the batched merge on the split values.
-        let [p0, p1, q0, q1] = proof.layer_claims[j];
-        if claim != p0 * q1 + p1 * q0 + lambda * (q0 * q1) {
+        let vals = &proof.layer_claims[step];
+        if vals.len() != 2 * w {
+            return Err(MlError::Malformed(format!(
+                "fractional sumcheck step {step}: expected {} split values",
+                2 * w
+            )));
+        }
+        if claim != layer_f(&vals[..w], &vals[w..], lambda) {
             return Err(MlError::FinalCheck(format!(
-                "fractional sumcheck layer {j}: claim inconsistent with split values"
+                "fractional sumcheck step {step}: claim inconsistent with split values"
             )));
         }
 
-        transcript.absorb_exts(&proof.layer_claims[j]);
-        let mu = transcript.challenge();
-        claim_p = p0 + mu * (p1 - p0);
-        claim_q = q0 + mu * (q1 - q0);
-
-        let mut next = Vec::with_capacity(j + 1);
-        next.push(mu);
-        next.extend(rho);
-        point = next;
+        transcript.absorb_exts(vals);
+        let mus: Vec<Ext> = (0..a).map(|_| transcript.challenge()).collect();
+        (claim_p, claim_q) = split_claims(vals, &mus);
+        point = mus.into_iter().chain(rho).collect();
     }
 
     Ok(InputClaims { point, p: claim_p, q: claim_q })
@@ -816,7 +837,7 @@ mod tests {
     /// claims must equal the true input-table MLEs at the returned point.
     #[test]
     fn gkr_roundtrip_matches_input_mles() {
-        for k in [1usize, 2, 3, 6, 9] {
+        for k in [1usize, 2, 3, 4, 6, 9] {
             let (p, q) = random_inputs(k);
             let tree = FractionTree::new(p.clone(), q.clone()).expect("build");
 
@@ -857,16 +878,17 @@ mod tests {
         t2.q_out += Ext::ONE;
         assert!(rejected(&t2), "tampered q_out");
 
+        let last = gkr_steps(k).len() - 1;
         let mut t3 = proof.clone();
-        t3.layer_round_polys[k - 1][0][0] += Ext::ONE;
+        t3.layer_round_polys[last][0][3] += Ext::ONE;
         assert!(rejected(&t3), "tampered round polynomial");
 
         let mut t4 = proof.clone();
-        t4.layer_claims[2][1] += Ext::ONE;
+        t4.layer_claims[1][6] += Ext::ONE;
         assert!(rejected(&t4), "tampered split value");
 
         let mut t5 = proof.clone();
-        t5.layer_claims[k - 1][3] += Ext::ONE;
+        t5.layer_claims[last][3] += Ext::ONE;
         assert!(rejected(&t5), "tampered input-layer split value");
     }
 }

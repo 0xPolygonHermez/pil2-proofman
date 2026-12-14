@@ -551,14 +551,17 @@ pub fn ml_verifier_hashes_with(ir: &proofman_multilinear::AirIr, opening: &MlOpe
         let cap = bus.terms.len().next_power_of_two() as u64;
         let k = cap.trailing_zeros() as u64 + n_piop;
         t.put(2 * ext);
-        for j in 0..k {
+        for (j, a) in proofman_multilinear::gkr_steps(k as usize) {
+            let w = 1u64 << a;
             t.get_field();
             for _ in 0..j {
-                t.put(2 * ext);
+                t.put(w * ext);
                 t.get_field();
             }
-            t.put(4 * ext);
-            t.get_field();
+            t.put(2 * w * ext);
+            for _ in 0..a {
+                t.get_field();
+            }
         }
         t.get_field(); // mu
         t.get_field(); // alpha

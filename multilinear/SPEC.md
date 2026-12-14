@@ -126,7 +126,9 @@ then
     absorb  air values of stage ≥ 2; every airgroup value (the bus result included)
 bus (LogUp-GKR, if the AIR has one):
     absorb p_out, q_out
-    per layer j = 0..K−1:  squeeze λ; j rounds {absorb [h(1),h(2)]; squeeze}; absorb 4 split values; squeeze μ
+    per step (j, a) of gkr_steps(K)  (a = 1 first if K is odd, then a = 2: 4-ary; j = bits bound so far):
+        squeeze λ; j rounds {absorb [h(1)..h(2^a)]; squeeze ρ}; absorb 2·2^a split values; squeeze a μ's
+        (next point = μ's ‖ ρ)
     squeeze μ (p/q batching)                       → input point (u_row ‖ u_term)
 r = u_row with a bus, else squeeze r ∈ E^n;  squeeze α;  squeeze β (bus only)
 zerocheck, fused with the bus input layer (degree d = max(constraint, bus term)):
