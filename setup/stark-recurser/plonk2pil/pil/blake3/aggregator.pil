@@ -179,7 +179,8 @@ airtemplate Aggregator (const int N, const int nPublics, const int nPublicsStart
         const int PUBLICS_ID = 2000;
         const int nPubFull = nPublics / 18;
         const int nPubLast = nPublics % 18;
-        col fixed PUBLICS_IDX = [0:nPublicsStart, 1..(nPubFull + 1), 0...];
+        const int nPubRows = nPubFull + (nPubLast > 0 ? 1 : 0);
+        col fixed PUBLICS_IDX = [0:nPublicsStart, 1..nPubRows, 0...];
         if (nPubFull > 0) {
             col fixed PUBLICS_FULL = [0:nPublicsStart, 1:nPubFull, 0...];
             permutation_assumes(PUBLICS_ID, [PUBLICS_IDX, ...a], sel: PUBLICS_FULL, sel_is_binary: 1, bus_type: PIOP_BUS_PROD);
@@ -195,7 +196,7 @@ airtemplate Aggregator (const int N, const int nPublics, const int nPublicsStart
             }
             permutation_assumes(PUBLICS_ID, last, sel: PUBLICS_LAST, sel_is_binary: 1, bus_type: PIOP_BUS_PROD);
         }
-        for (int r = 0; r < nPubFull + (nPubLast > 0 ? 1 : 0); r++) {
+        for (int r = 0; r < nPubRows; r++) {
             const int w = r < nPubFull ? 18 : nPubLast;
             expr t[19];
             t[0] = r + 1;
