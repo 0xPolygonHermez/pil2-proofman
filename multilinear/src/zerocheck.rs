@@ -105,7 +105,6 @@ pub fn kernel_index_of_offset(ir: &AirIr, offset: i32) -> usize {
     ir.offset_index(offset).expect("offset not in opening_offsets")
 }
 
-
 /// Index of the corner kernel for a boundary.
 pub fn kernel_index_of_boundary(ir: &AirIr, kernels: &[KernelSpec], boundary: Boundary) -> usize {
     let n_rows = 1u64 << ir.n_bits;
@@ -396,7 +395,7 @@ impl<'a> ZerocheckOracle<'a> {
         let n_tables = base.len();
 
         let d_pts = d_subgroup(l);
-        let extra_nodes = coset_nodes(n_pts - np);
+        let extra_nodes = skip_nodes(l, n_pts - np);
         // Lagrange weights over D at the coset nodes: base-field points, so base-field weights.
         let lags_base: Vec<Vec<Goldilocks>> =
             extra_nodes.iter().map(|&z| lagrange_d(l, z).iter().map(|e| e.value[0]).collect()).collect();
@@ -543,12 +542,18 @@ fn rotate_shifted(col: &[Goldilocks], s: i32) -> Vec<Goldilocks> {
     rotate_table(col, -(s as i64))
 }
 
-/// `n` distinct extra interpolation nodes for the univariate-skip round
-/// polynomial: a coset `SHIFT·{ω^0, ω^1, …}` of a subgroup large enough to hold
-/// them.
-fn coset_nodes(n: usize) -> Vec<Ext> {
-    if n == 0 {
-        return Vec::new();
+/// `n` distinct extra interpolation nodes for the univariate-skip round polynomial over
+/// `D = <ω>`, `|D| = 2^l`, `ω = 2^(192/2^l)`: node `k` is `2^(c+1)·ω^i` (`c = k / 2^l`,
+/// `i = k mod 2^l`), whole cosets of `D` whose points are all powers of two, so a GPU can
+/// extend each leaf with an iNTT plus shifted NTTs that only shift. The nodes are
+/// prover-internal (the round is sent at `Z = 0..deg`); past the cosets that exist
+/// (`2^c ∉ D` needs `c mod 192/2^l ≠ 0`) a `SHIFT` coset is used instead.
+fn skip_nodes(l: usize, n: usize) -> Vec<Ext> {
+    let np = 1usize << l;
+    let period = 192 / np; // 2^e ∈ D ⟺ period | e
+    if n.div_ceil(np) < period {
+        let two = Goldilocks::new(2);
+        return (0..n).map(|k| Ext::from_base(pow_u64(two, (k / np + 1 + (k % np) * period) as u64))).collect();
     }
     let bits = (n as u64).next_power_of_two().trailing_zeros() as usize;
     let omega = Goldilocks::new(Goldilocks::W[bits]);
@@ -560,6 +565,18 @@ fn coset_nodes(n: usize) -> Vec<Ext> {
             z
         })
         .collect()
+}
+
+fn pow_u64(mut b: Goldilocks, mut e: u64) -> Goldilocks {
+    let mut r = Goldilocks::ONE;
+    while e > 0 {
+        if e & 1 == 1 {
+            r *= b;
+        }
+        b *= b;
+        e >>= 1;
+    }
+    r
 }
 
 impl SumcheckOracle for ZerocheckOracle<'_> {
@@ -745,6 +762,30 @@ impl LeafSource for ClaimsAtCorner<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Skip nodes are distinct, off D, and (while they exist) whole power-of-two cosets of D.
+    #[test]
+    fn skip_nodes_are_pow2_cosets() {
+        for l in 1..=6 {
+            let np = 1usize << l;
+            let d: std::collections::HashSet<u64> = d_subgroup(l).iter().map(|x| x.as_canonical_u64()).collect();
+            for deg in 2..=12 {
+                let n = deg * (np - 1) + 1 - np;
+                let nodes: Vec<u64> = skip_nodes(l, n).iter().map(|z| z.value[0].as_canonical_u64()).collect();
+                let set: std::collections::HashSet<u64> = nodes.iter().copied().collect();
+                assert_eq!(set.len(), n, "l={l} deg={deg}: distinct");
+                assert!(nodes.iter().all(|z| !d.contains(z)), "l={l} deg={deg}: off D");
+                if n.div_ceil(np) < 192 / np {
+                    let omega = pow_u64(Goldilocks::new(2), (192 / np) as u64);
+                    assert!(d.contains(&omega.as_canonical_u64()));
+                    for (k, &z) in nodes.iter().enumerate() {
+                        let want = pow_u64(Goldilocks::new(2), (k / np + 1) as u64) * pow_u64(omega, (k % np) as u64);
+                        assert_eq!(z, want.as_canonical_u64(), "l={l} deg={deg} k={k}");
+                    }
+                }
+            }
+        }
+    }
     use crate::evaluator::test_air::{fib_ir, fib_trace};
     use crate::hypercube::mle_eval;
     use crate::sumcheck::interpolate_at;
