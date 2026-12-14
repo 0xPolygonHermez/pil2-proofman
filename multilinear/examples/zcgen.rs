@@ -5,7 +5,9 @@
 //!                 and the IR runs in the base field
 //!   zc_eval_ext   a later round: leaves are interpolated at X from their folded extension tables
 //! Both return sum_i w_i * C_i over the EveryRow constraints. Usage:
-//!   cargo run --release -p proofman-multilinear --example zcgen -- <air.mlinfo.bin> <out.cuh>
+//!   cargo run --release -p proofman-multilinear --example zcgen -- <air.mlinfo.bin> <out.cuh> [chunk]
+//! ZC_SMEM=1 makes zc_eval_base read each chunk's leaves from shared memory (`ZS(slot)`, staged
+//! by the harness from `ZC4_LEAF`); multilinear/gpu-bench times it.
 use std::collections::HashMap;
 use std::fmt::Write;
 
@@ -25,6 +27,9 @@ struct Gen<'a> {
     emitted: Vec<bool>,
     temp_ty: Vec<Ty>,
     out: String,
+    /// Base leaves come from the CTA's shared-memory staging (`ZS(slot)`), not inline lifts.
+    smem: bool,
+    chunk_leaves: Vec<usize>,
 }
 
 impl Gen<'_> {
@@ -36,6 +41,9 @@ impl Gen<'_> {
             let (c, off) = self.leaf_col[j];
             if self.ext_mode {
                 writeln!(self.out, "    E L{j} = ZC_INTERP({j});").unwrap();
+            } else if self.smem {
+                self.chunk_leaves.push(j);
+                writeln!(self.out, "    gl64_t L{j} = ZS({});", self.chunk_leaves.len() - 1).unwrap();
             } else {
                 writeln!(self.out, "    gl64_t L{j} = ZC_LIFT({c}, {off}, {j});").unwrap();
             }
@@ -60,6 +68,8 @@ impl Gen<'_> {
     /// One `__noinline__` function per `chunk` live instructions, so nvcc optimizes small pieces.
     /// Temps used past their chunk live in per-thread slot arrays (slots reused after the last use);
     /// leaves are re-lifted in every chunk that reads them; roots accumulate where they are defined.
+    /// With `smem`, also emits each chunk's leaf list and `ZC4_BODY`, which stages a chunk's
+    /// leaves in shared memory before calling it.
     #[allow(clippy::too_many_arguments)]
     fn function(
         mut self,
@@ -113,7 +123,9 @@ impl Gen<'_> {
         let mut release: Vec<Vec<usize>> = vec![Vec::new(); n_chunks + 1];
         let mut out = String::new();
         let mut calls = String::new();
+        let mut leaves_per_chunk: Vec<Vec<usize>> = Vec::new();
         for c in 0..n_chunks {
+            self.chunk_leaves.clear();
             for &t in &release[c] {
                 if self.temp_ty[t] == Ty::E {
                     free_e.push(slot[t])
@@ -185,6 +197,34 @@ impl Gen<'_> {
             }
             writeln!(out, "__device__ __noinline__ void {name}_c{c}({sig}, gl64_t* __restrict__ XB, E* __restrict__ XE, E& acc) {{\n{}}}", self.out).unwrap();
             writeln!(calls, "    {name}_c{c}({args}, XB, XE, acc);").unwrap();
+            leaves_per_chunk.push(std::mem::take(&mut self.chunk_leaves));
+        }
+        if self.smem {
+            let maxl = leaves_per_chunk.iter().map(|l| l.len()).max().unwrap_or(0).max(1);
+            let n: Vec<String> = leaves_per_chunk.iter().map(|l| l.len().to_string()).collect();
+            let rows: Vec<String> = leaves_per_chunk
+                .iter()
+                .map(|l| {
+                    if l.is_empty() {
+                        "{0}".into()
+                    } else {
+                        format!("{{{}}}", l.iter().map(|j| j.to_string()).collect::<Vec<_>>().join(","))
+                    }
+                })
+                .collect();
+            let sargs = args.replace(", lag,", ", lagS,");
+            let body: String = (0..n_chunks)
+                .map(|c| format!(" __syncthreads(); zc4_stage(cols, mask, x0, {c}, S); __syncthreads(); {name}_c{c}({sargs}, XB, XE, acc);"))
+                .collect();
+            writeln!(
+                out,
+                "#define ZC4_NCH {n_chunks}\n#define ZC4_MAXL {maxl}\n#define ZC4_XB {}\n#define ZC4_XE {}\n__constant__ int ZC4_N[] = {{{}}};\n__constant__ short ZC4_LEAF[][ZC4_MAXL] = {{{}}};\n#define ZC4_BODY{body}",
+                nb.max(1),
+                ne.max(1),
+                n.join(","),
+                rows.join(",")
+            )
+            .unwrap();
         }
         format!(
             "{out}__device__ __forceinline__ E {name}({sig}) {{\n    gl64_t XB[{}]; E XE[{}]; E acc = EZ;\n{calls}    return acc;\n}}\n// {name}: {n_chunks} chunks, slots {nb} base + {ne} ext\n",
@@ -455,6 +495,8 @@ fn main() {
         emitted: vec![false; leaves.len()],
         temp_ty: vec![Ty::B; ir.n_temps as usize + 1],
         out: String::new(),
+        smem: false,
+        chunk_leaves: Vec::new(),
     };
     let common = "const gl64_t* __restrict__ pubs, const E* __restrict__ chal, const E* __restrict__ airv, \
                   const E* __restrict__ agv, const E* __restrict__ pv, const E* __restrict__ w";
@@ -502,7 +544,8 @@ fn main() {
     .unwrap();
     let chunk: usize = args.get(3).and_then(|v| v.parse().ok()).unwrap_or(1500);
     let common_args = "pubs, chal, airv, agv, pv, w";
-    src += &mk(false).function(
+    let smem = std::env::var("ZC_SMEM").is_ok();
+    src += &Gen { smem, ..mk(false) }.function(
         "zc_eval_base",
         &format!(
             "const gl64_t* __restrict__ const* cols, long row0, long mask, const gl64_t* __restrict__ lag, {common}"
