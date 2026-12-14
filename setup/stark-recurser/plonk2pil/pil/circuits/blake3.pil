@@ -175,7 +175,7 @@ function blake3Lanes(const int LANES, const expr BLOCK_ID, const expr SEL,
 
         /*
             Range checks: every 16-bit limb on every row -- vb and vd need none, the XOR table bounds
-            their bytes, and `bits(16)` is only a hint.
+            their bytes, nor does va once the boundary is bound, and `bits(16)` is only a hint.
 
             Per row rather than only where a column is fresh input, because add2/add3 are sound only
             if their operands are under 2^32 LOCALLY, and because it measured cheaper (nEvals
@@ -185,7 +185,11 @@ function blake3Lanes(const int LANES, const expr BLOCK_ID, const expr SEL,
         for (int i = 0; i < 2; i++) {
             blake3RangeCheck16(RANGE_ID, SEL, x[l][i], 1);
             blake3RangeCheck16(RANGE_ID, SEL, y[l][i], 1);
-            blake3RangeCheck16(RANGE_ID, SEL, va[l][i], 1);
+            // With the boundary bound, va_packed is tied on every clock to XOR-bounded bytes:
+            // (4)'va'' on 4..55, the cv bytes the feedforward looks up on 0..3.
+            if (BIND_BOUNDARY == 0) {
+                blake3RangeCheck16(RANGE_ID, SEL, va[l][i], 1);
+            }
             if (VC_AT_IV == 0) {
                 blake3RangeCheck16(RANGE_ID, SEL, air.vc[l][i], 1);
             }
@@ -667,13 +671,14 @@ function blake3NodeBoundary(const int LANES, const int lane,
     }
 }
 
-// The clock hosting half h (bytes 2h, 2h+1) of feedforward word i = 4g + k. Each (g, h) takes a run
-// of four clocks that follows the diagonal mixing's rotation (srcClk[g][k] = 52 + (k - g) mod 4), so
-// every source byte the run reads sits at ONE fixed shift, as it did at one word per clock.
+// Host clock of half h (bytes 2h, 2h+1) of feedforward word i, at [2i + h]: the old runs of four
+// clocks (one source shift per run) reordered so the cv reads land inside the shifts the output
+// binding already opens -- opening points 54 -> 48, evals 1131 -> 1107. Mirrored by out_clock().
+const int BLAKE3_FF_HOST[32] = [48,52, 49,53, 50,54, 51,55, 43,47, 40,44, 41,45, 42,46, 26,30, 27,31, 24,28, 25,29, 32,36, 33,37, 34,38, 35,39];
+
 function blake3OutClock(const int CLOCKS, const int i, const int h): int {
-    const int g = i / 4;
-    const int k = i % 4;
-    return CLOCKS - 32 + 8 * g + 4 * h + (k - g + 4) % 4;
+    if (CLOCKS != 56) error(`BLAKE3_FF_HOST assumes 56 clocks, got ${CLOCKS}`);
+    return BLAKE3_FF_HOST[2 * i + h];
 }
 
 // Byte b of feedforward word i, read from row R: column b%2 of half b/2's clock.
