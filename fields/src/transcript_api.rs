@@ -3,9 +3,7 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
-use crate::{
-    Blake3Transcript, PrimeField64, BLAKE3_TRANSCRIPT_STATE_WORDS, BLAKE3_TRANSCRIPT_XOF_WORDS,
-};
+use crate::{Blake3Transcript, PrimeField64, BLAKE3_TRANSCRIPT_STATE_WORDS, BLAKE3_TRANSCRIPT_XOF_WORDS};
 
 pub enum TranscriptDyn<F: PrimeField64> {
     Blake3(Box<Blake3Transcript<F>>),

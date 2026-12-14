@@ -751,7 +751,6 @@ mod tests {
         );
     }
 
-
     /// The project's verifier of a program whose publics end with its verification key, extending
     /// `verifier`.
     fn project_verifier(verifier: &SnarkVerifier) -> String {
