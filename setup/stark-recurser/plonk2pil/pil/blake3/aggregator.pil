@@ -1,7 +1,5 @@
 require "std_constants.pil";
 require "std_connection.pil";
-require "std_permutation.pil";
-require "std_direct.pil";
 
 require "circuits/common.pil";
 require "circuits/cmul.pil";
@@ -173,38 +171,16 @@ airtemplate Aggregator (const int N, const int nPublics, const int nPublicsStart
     col fixed SELECTVAL_ARITY2 = [[0:air.CLOCKS]:selValAt, [0:LANES, 1:INTERIOR,          0:LANES]:nSelValBlocks, 0...];
     col fixed PLONK            = [[0:air.CLOCKS]:plonkAt,  [0:LANES, 1:INTERIOR,          0:LANES]:nPlonkBlocks,  0...];
 
-    // Publics: one permutation term per public row against direct terms built from publics[],
-    // instead of one constraint per public (each paid a challenge fold on every extended row).
+    // publics[18k + c] on a[c] at row nPublicsStart + k. The (k)'PUBLICS_ROW are disjoint, so one
+    // constraint per column is equivalent to one per public.
     if (nPublics > 0) {
-        const int PUBLICS_ID = 2000;
-        const int nPubFull = nPublics / 18;
-        const int nPubLast = nPublics % 18;
-        const int nPubRows = nPubFull + (nPubLast > 0 ? 1 : 0);
-        col fixed PUBLICS_IDX = [0:nPublicsStart, 1..nPubRows, 0...];
-        if (nPubFull > 0) {
-            col fixed PUBLICS_FULL = [0:nPublicsStart, 1:nPubFull, 0...];
-            permutation_assumes(PUBLICS_ID, [PUBLICS_IDX, ...a], sel: PUBLICS_FULL, sel_is_binary: 1, bus_type: PIOP_BUS_PROD);
-        }
-        if (nPubLast > 0) {
-            col fixed PUBLICS_LAST = [0:(nPublicsStart + nPubFull), 1, 0...];
-            // one tuple width per opid: the cells past nPubLast are zero on both sides, so unbound
-            expr last[19];
-            last[0] = PUBLICS_IDX;
-            for (int c = 0; c < 18; c++) {
-                last[c + 1] = 0;
-                if (c < nPubLast) last[c + 1] = a[c];
+        col fixed PUBLICS_ROW = [0:nPublicsStart, 1, 0...];
+        for (int c = 0; c < 18 && c < nPublics; c++) {
+            expr e = 0;
+            for (int k = 0; 18 * k + c < nPublics; k++) {
+                e += (k)'PUBLICS_ROW * (a[c] - publics[18 * k + c]);
             }
-            permutation_assumes(PUBLICS_ID, last, sel: PUBLICS_LAST, sel_is_binary: 1, bus_type: PIOP_BUS_PROD);
-        }
-        for (int r = 0; r < nPubRows; r++) {
-            const int w = r < nPubFull ? 18 : nPubLast;
-            expr t[19];
-            t[0] = r + 1;
-            for (int c = 0; c < 18; c++) {
-                t[c + 1] = 0;
-                if (c < w) t[c + 1] = publics[18 * r + c];
-            }
-            direct_update_proves(PUBLICS_ID, t, bus_type: PIOP_BUS_PROD);
+            e === 0;
         }
     }
 
