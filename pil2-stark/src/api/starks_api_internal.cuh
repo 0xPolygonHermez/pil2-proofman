@@ -5,7 +5,7 @@
 #include <cstdint>
 #include <cuda_runtime.h>
 
-enum class Layout : uint8_t;  // full definition in poseidon_gpu_common.cuh
+enum class Layout : uint8_t;  // full definition in goldilocks_trace_layout.cuh
 
 void buildMerkleTreeGPU(uint32_t arity, uint64_t *d_tree, uint64_t *d_input,
                          uint64_t nCols, uint64_t nRows, Layout layout, cudaStream_t stream);

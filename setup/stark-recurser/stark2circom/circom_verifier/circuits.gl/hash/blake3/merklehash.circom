@@ -7,9 +7,8 @@ include "utils.circom";
 include "selectval.circom";
 
 /*
-    Blake3 merkle-hash verification. Mirrors hash/poseidon2/merklehash.circom
-    template for template so the generated verifier can swap families, with the
-    arity-4 sponge node hash replaced by the arity-2 Blake3 node hash.
+    Blake3 merkle-hash verification. Keeps the template interface the generated
+    verifier calls for any hash family, with the arity-2 Blake3 node hash.
 
     - eSize: Size of the extended field (usually 3 for Fp^3, or 1)
     - elementsInLinear: number of values making up one leaf
@@ -188,8 +187,7 @@ template VerifyMerkleRoot(nLevels, arity, height) {
 
 /*
     Reduce a level of the merkle tree up to its root. Blake3 nodes absorb both
-    children in one compression, so unlike the Poseidon version there is no
-    capacity slot to route the last child into.
+    children in one compression.
 */
 template CalculateLevelMT(nLevels, arity, num_nodes_level) {
     assert(arity == 2);

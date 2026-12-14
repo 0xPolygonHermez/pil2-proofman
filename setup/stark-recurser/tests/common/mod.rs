@@ -2,9 +2,8 @@
 //! the circuit's witness, a scratch directory of its own and the reader of a `.wtns` file.
 //!
 //! A circuit is compiled with the committed circom (`setup/circom`), so its r1cs cannot go stale,
-//! and its witness is computed by the circom-generated wasm and the snarkjs of
-//! `setup/pil2-stark/node_modules` (`npm install` there). Without Node.js or that snarkjs a test
-//! says why and passes, as the circom tests of `stark2circom` do.
+//! and its witness is computed by the circom-generated wasm and the `snarkjs` on PATH. Without
+//! snarkjs a test says why and passes, as the circom tests of `stark2circom` do.
 
 // Each test crate that includes it uses some of it.
 #![allow(dead_code)]
@@ -31,25 +30,23 @@ pub fn circom() -> PathBuf {
     repo_root().join("setup/circom").join(if cfg!(target_os = "macos") { "circom_mac" } else { "circom" })
 }
 
-/// The circom library of the BN128 verifier, whose `custom/` has the `PoseidonT` gate.
+/// The circom library of the BN128 verifier, whose `custom/` has the range-check gates.
 pub fn circuits_bn128() -> PathBuf {
     manifest().join("stark2circom/circom_verifier/circuits.bn128")
 }
 
+/// The `snarkjs` command (`npm install -g snarkjs@0.7.6`), or `$SNARKJS`.
 pub fn snarkjs() -> PathBuf {
-    repo_root().join("setup/pil2-stark/node_modules/snarkjs/build/cli.cjs")
+    std::env::var_os("SNARKJS").map_or_else(|| PathBuf::from("snarkjs"), PathBuf::from)
 }
 
 /// What the witness needs and is missing, if anything.
 pub fn missing_prerequisite() -> Option<String> {
-    let node = Command::new("node").arg("--version").output().map(|o| o.status.success()).unwrap_or(false);
-    if !node {
-        return Some("node not on PATH".into());
+    // snarkjs without arguments prints its help: found is enough.
+    match Command::new(snarkjs()).output() {
+        Ok(_) => None,
+        Err(e) => Some(format!("{}: {e} (npm install -g snarkjs@0.7.6)", snarkjs().display())),
     }
-    if !snarkjs().is_file() {
-        return Some(format!("{} not present (npm install in setup/pil2-stark)", snarkjs().display()));
-    }
-    None
 }
 
 /// A directory of the test's own under the temporary directory, removed when dropped.
@@ -101,8 +98,7 @@ pub fn compile_and_witness(dir: &Path, src: &Path, input: &Path) -> (Vec<u8>, Ve
     );
     let wtns = dir.join(format!("{name}.wtns"));
     run(
-        Command::new("node")
-            .arg(snarkjs())
+        Command::new(snarkjs())
             .args(["wtns", "calculate"])
             .arg(dir.join(format!("{name}_js/{name}.wasm")))
             .arg(input)

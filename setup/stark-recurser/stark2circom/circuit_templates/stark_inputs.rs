@@ -13,12 +13,6 @@ fn log2_usize(x: usize) -> usize {
     (x as f64).log2() as usize
 }
 
-/// Merkle tree siblings depth for BN128:
-/// `floor((nBits - 1) / log2(arity)) + 1 - lastLevelVerification`
-pub fn siblings_depth_bn128(n_bits: usize, arity: usize, last_level_verification: usize) -> usize {
-    ((n_bits.saturating_sub(1)) / log2_usize(arity) + 1).saturating_sub(last_level_verification)
-}
-
 /// Merkle tree siblings depth for GL:
 /// `ceil(nBits / log2(arity)) - lastLevelVerification`
 pub fn siblings_depth_gl(n_bits: usize, arity: usize, last_level_verification: usize) -> usize {
@@ -40,7 +34,7 @@ pub fn arity_pow(arity: usize, power: usize) -> usize {
 pub struct StarkInputOptions {
     /// Emit `signal input {prefix_}publics[nPublics]` when true.
     pub add_publics: bool,
-    /// Enable `final` mode (BN128 root signal is scalar, not array[4], for final).
+    /// The final circuit's verifier, a `StarkVerifier` of no airgroup.
     pub is_final: bool,
     /// Emit `parallel` keyword on the `StarkVerifier` component (for recursive2).
     pub parallel: bool,
@@ -63,14 +57,13 @@ pub fn define_stark_inputs(stark_info: &Value, prefix: &str, opts: &StarkInputOp
     let prefix_ = if prefix.is_empty() { String::new() } else { format!("{prefix}_") };
 
     let ss = &stark_info["starkStruct"];
-    let hash_type = ss["verificationHashType"].as_str().unwrap_or("GL");
-    let is_bn128 = hash_type == "BN128";
+    // Every STARK a circuit verifies is a Goldilocks one: the BN128 recursivef is gone.
+    assert_eq!(ss["verificationHashType"].as_str().unwrap_or("GL"), "GL", "only Goldilocks STARKs are verified");
     let arity = ss["merkleTreeArity"].as_u64().unwrap_or(2) as usize;
     let llv = ss["lastLevelVerification"].as_u64().unwrap_or(0) as usize;
     // A STIR stark info opens the stage trees at its round-1 queries (t₀); its own proof
     // section is declared below in the exact flat-buffer order.
     let is_stir = ss["lowDegreeTest"].as_str() == Some("STIR");
-    assert!(!(is_stir && is_bn128), "STIR is not supported for BN128 proofs");
     let stir_num_queries: Vec<usize> = if is_stir {
         ss["numQueries"]
             .as_array()
@@ -98,14 +91,7 @@ pub fn define_stark_inputs(stark_info: &Value, prefix: &str, opts: &StarkInputOp
 
     let ev_map_len = stark_info["evMap"].as_array().map(|a| a.len()).unwrap_or(0);
 
-    // Helpers for signal arrays (GL/BN128 root shape differs).
-    let root_signal = |name: &str| -> String {
-        if is_bn128 {
-            format!("    signal input {prefix_}{name};\n")
-        } else {
-            format!("    signal input {prefix_}{name}[4];\n")
-        }
-    };
+    let root_signal = |name: &str| -> String { format!("    signal input {prefix_}{name}[4];\n") };
 
     // ── publics / airgroupvalues / airvalues ──────────────────────────────────
     if opts.add_publics && n_publics > 0 {
@@ -130,14 +116,7 @@ pub fn define_stark_inputs(stark_info: &Value, prefix: &str, opts: &StarkInputOp
     out.push_str(&format!("    signal input {prefix_}s0_valsC[{n_queries}][{n_constants}];\n"));
 
     // s0_siblingsC
-    if is_bn128 {
-        let d = siblings_depth_bn128(steps[0] as usize, arity, llv);
-        out.push_str(&format!("    signal input {prefix_}s0_siblingsC[{n_queries}][{d}][{arity}];\n"));
-        if llv > 0 {
-            let last_count = arity_pow(arity, llv);
-            out.push_str(&format!("    signal input {prefix_}s0_last_levelsC[{last_count}];\n"));
-        }
-    } else {
+    {
         let d = siblings_depth_gl(steps[0] as usize, arity, llv);
         let leaf_w = (arity - 1) * 4;
         out.push_str(&format!("    signal input {prefix_}s0_siblingsC[{n_queries}][{d}][{leaf_w}];\n"));
@@ -153,21 +132,12 @@ pub fn define_stark_inputs(stark_info: &Value, prefix: &str, opts: &StarkInputOp
         let cc_name = cc["name"].as_str().unwrap_or("");
         let width = cc["stageWidths"].as_array().and_then(|a| a.first()).and_then(|v| v.as_u64()).unwrap_or(0) as usize;
         out.push_str(&format!("    signal input {prefix_}s0_vals_{cc_name}_0[{n_queries}][{width}];\n"));
-        if is_bn128 {
-            let d = siblings_depth_bn128(steps[0] as usize, arity, llv);
-            out.push_str(&format!("    signal input {prefix_}s0_siblings_{cc_name}_0[{n_queries}][{d}][{arity}];\n"));
-            if llv > 0 {
-                let last_count = arity_pow(arity, llv);
-                out.push_str(&format!("    signal input {prefix_}s0_last_levels_{cc_name}_0[{last_count}];\n"));
-            }
-        } else {
-            let d = siblings_depth_gl(steps[0] as usize, arity, llv);
-            let leaf_w = (arity - 1) * 4;
-            out.push_str(&format!("    signal input {prefix_}s0_siblings_{cc_name}_0[{n_queries}][{d}][{leaf_w}];\n"));
-            if llv > 0 {
-                let last_count = arity_pow(arity, llv);
-                out.push_str(&format!("    signal input {prefix_}s0_last_mt_levels_{cc_name}_0[{last_count}][4];\n"));
-            }
+        let d = siblings_depth_gl(steps[0] as usize, arity, llv);
+        let leaf_w = (arity - 1) * 4;
+        out.push_str(&format!("    signal input {prefix_}s0_siblings_{cc_name}_0[{n_queries}][{d}][{leaf_w}];\n"));
+        if llv > 0 {
+            let last_count = arity_pow(arity, llv);
+            out.push_str(&format!("    signal input {prefix_}s0_last_mt_levels_{cc_name}_0[{last_count}][4];\n"));
         }
     }
 
@@ -178,21 +148,12 @@ pub fn define_stark_inputs(stark_info: &Value, prefix: &str, opts: &StarkInputOp
         let width = map_sections[&key].as_u64().unwrap_or(0) as usize;
         if width > 0 {
             out.push_str(&format!("    signal input {prefix_}s0_vals{s}[{n_queries}][{width}];\n"));
-            if is_bn128 {
-                let d = siblings_depth_bn128(steps[0] as usize, arity, llv);
-                out.push_str(&format!("    signal input {prefix_}s0_siblings{s}[{n_queries}][{d}][{arity}];\n"));
-                if llv > 0 {
-                    let last_count = arity_pow(arity, llv);
-                    out.push_str(&format!("    signal input {prefix_}s0_last_levels{s}[{last_count}];\n"));
-                }
-            } else {
-                let d = siblings_depth_gl(steps[0] as usize, arity, llv);
-                let leaf_w = (arity - 1) * 4;
-                out.push_str(&format!("    signal input {prefix_}s0_siblings{s}[{n_queries}][{d}][{leaf_w}];\n"));
-                if llv > 0 {
-                    let last_count = arity_pow(arity, llv);
-                    out.push_str(&format!("    signal input {prefix_}s0_last_mt_levels{s}[{last_count}][4];\n"));
-                }
+            let d = siblings_depth_gl(steps[0] as usize, arity, llv);
+            let leaf_w = (arity - 1) * 4;
+            out.push_str(&format!("    signal input {prefix_}s0_siblings{s}[{n_queries}][{d}][{leaf_w}];\n"));
+            if llv > 0 {
+                let last_count = arity_pow(arity, llv);
+                out.push_str(&format!("    signal input {prefix_}s0_last_mt_levels{s}[{last_count}][4];\n"));
             }
         }
     }
@@ -241,23 +202,12 @@ pub fn define_stark_inputs(stark_info: &Value, prefix: &str, opts: &StarkInputOp
         for s in 1..steps.len() {
             let fold_vals = (1usize << (steps[s - 1] as usize - steps[s] as usize)) * 3;
             out.push_str(&format!("    signal input {prefix_}s{s}_vals[{n_queries}][{fold_vals}];\n"));
-            if is_bn128 {
-                let d = siblings_depth_bn128(steps[s] as usize, arity, llv);
-                if d > 0 {
-                    out.push_str(&format!("    signal input {prefix_}s{s}_siblings[{n_queries}][{d}][{arity}];\n"));
-                }
-                if llv > 0 {
-                    let last_count = arity_pow(arity, llv);
-                    out.push_str(&format!("    signal input {prefix_}s{s}_last_levels[{last_count}];\n"));
-                }
-            } else {
-                let d = siblings_depth_gl(steps[s] as usize, arity, llv);
-                let leaf_w = (arity - 1) * 4;
-                out.push_str(&format!("    signal input {prefix_}s{s}_siblings[{n_queries}][{d}][{leaf_w}];\n"));
-                if llv > 0 {
-                    let last_count = arity_pow(arity, llv);
-                    out.push_str(&format!("    signal input {prefix_}s{s}_last_mt_levels[{last_count}][4];\n"));
-                }
+            let d = siblings_depth_gl(steps[s] as usize, arity, llv);
+            let leaf_w = (arity - 1) * 4;
+            out.push_str(&format!("    signal input {prefix_}s{s}_siblings[{n_queries}][{d}][{leaf_w}];\n"));
+            if llv > 0 {
+                let last_count = arity_pow(arity, llv);
+                out.push_str(&format!("    signal input {prefix_}s{s}_last_mt_levels[{last_count}][4];\n"));
             }
         }
 
@@ -317,8 +267,6 @@ pub fn assign_stark_inputs(
 
     let ss = &stark_info["starkStruct"];
     let llv = ss["lastLevelVerification"].as_u64().unwrap_or(0) as usize;
-    let is_bn128 = ss["verificationHashType"].as_str().unwrap_or("GL") == "BN128";
-    let arity = ss["merkleTreeArity"].as_u64().unwrap_or(2) as usize;
     let n_stages = stark_info["nStages"].as_u64().unwrap_or(0) as usize;
     let n_publics = stark_info["nPublics"].as_u64().unwrap_or(0) as usize;
     let airgroup_id = stark_info["airgroupId"].as_u64();
@@ -379,11 +327,7 @@ pub fn assign_stark_inputs(
     out.push_str(&format!("    {component_name}.s0_valsC <== {prefix_}s0_valsC;\n"));
     out.push_str(&format!("    {component_name}.s0_siblingsC <== {prefix_}s0_siblingsC;\n"));
     if llv > 0 {
-        if is_bn128 {
-            out.push_str(&format!("    {component_name}.s0_last_levelsC <== {prefix_}s0_last_levelsC;\n"));
-        } else {
-            out.push_str(&format!("    {component_name}.s0_last_mt_levelsC <== {prefix_}s0_last_mt_levelsC;\n"));
-        }
+        out.push_str(&format!("    {component_name}.s0_last_mt_levelsC <== {prefix_}s0_last_mt_levelsC;\n"));
     }
 
     // custom commits
@@ -392,15 +336,9 @@ pub fn assign_stark_inputs(
         out.push_str(&format!("    {component_name}.s0_vals_{cc_name}_0 <== {prefix_}s0_vals_{cc_name}_0;\n"));
         out.push_str(&format!("    {component_name}.s0_siblings_{cc_name}_0 <== {prefix_}s0_siblings_{cc_name}_0;\n"));
         if llv > 0 {
-            if is_bn128 {
-                out.push_str(&format!(
-                    "    {component_name}.s0_last_levels_{cc_name}_0 <== {prefix_}s0_last_levels_{cc_name}_0;\n"
-                ));
-            } else {
-                out.push_str(&format!(
-                    "    {component_name}.s0_last_mt_levels_{cc_name}_0 <== {prefix_}s0_last_mt_levels_{cc_name}_0;\n"
-                ));
-            }
+            out.push_str(&format!(
+                "    {component_name}.s0_last_mt_levels_{cc_name}_0 <== {prefix_}s0_last_mt_levels_{cc_name}_0;\n"
+            ));
         }
     }
 
@@ -412,13 +350,9 @@ pub fn assign_stark_inputs(
             out.push_str(&format!("    {component_name}.s0_vals{s} <== {prefix_}s0_vals{s};\n"));
             out.push_str(&format!("    {component_name}.s0_siblings{s} <== {prefix_}s0_siblings{s};\n"));
             if llv > 0 {
-                if is_bn128 {
-                    out.push_str(&format!("    {component_name}.s0_last_levels{s} <== {prefix_}s0_last_levels{s};\n"));
-                } else {
-                    out.push_str(&format!(
-                        "    {component_name}.s0_last_mt_levels{s} <== {prefix_}s0_last_mt_levels{s};\n"
-                    ));
-                }
+                out.push_str(&format!(
+                    "    {component_name}.s0_last_mt_levels{s} <== {prefix_}s0_last_mt_levels{s};\n"
+                ));
             }
         }
     }
@@ -451,20 +385,11 @@ pub fn assign_stark_inputs(
             out.push_str(&format!("    {component_name}.s{s}_root <== {prefix_}s{s}_root;\n"));
         }
         // FRI step vals/siblings
-        for (s, step) in steps.iter().enumerate().skip(1) {
+        for s in 1..steps.len() {
             out.push_str(&format!("    {component_name}.s{s}_vals <== {prefix_}s{s}_vals;\n"));
-            let skip_siblings = is_bn128 && siblings_depth_bn128(*step as usize, arity, llv) == 0;
-            if !skip_siblings {
-                out.push_str(&format!("    {component_name}.s{s}_siblings <== {prefix_}s{s}_siblings;\n"));
-            }
+            out.push_str(&format!("    {component_name}.s{s}_siblings <== {prefix_}s{s}_siblings;\n"));
             if llv > 0 {
-                if is_bn128 {
-                    out.push_str(&format!("    {component_name}.s{s}_last_levels <== {prefix_}s{s}_last_levels;\n"));
-                } else {
-                    out.push_str(&format!(
-                        "    {component_name}.s{s}_last_mt_levels <== {prefix_}s{s}_last_mt_levels;\n"
-                    ));
-                }
+                out.push_str(&format!("    {component_name}.s{s}_last_mt_levels <== {prefix_}s{s}_last_mt_levels;\n"));
             }
         }
 
@@ -494,11 +419,11 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn bn128_stark_info(llv: u64) -> Value {
+    fn gl_stark_info(llv: u64) -> Value {
         json!({
             "starkStruct": {
-                "verificationHashType": "BN128",
-                "merkleTreeArity": 4,
+                "verificationHashType": "GL",
+                "merkleTreeArity": 2,
                 "lastLevelVerification": llv,
                 "numQueries": 4,
                 "grindingBitsQueries": 0,
@@ -517,60 +442,31 @@ mod tests {
     }
 
     #[test]
-    fn bn128_depth_subtracts_llv() {
-        assert_eq!(siblings_depth_bn128(10, 4, 0), 5);
-        assert_eq!(siblings_depth_bn128(10, 4, 2), 3);
-        assert_eq!(siblings_depth_bn128(3, 4, 2), 0);
+    fn last_levels_are_declared_and_wired() {
+        let si = gl_stark_info(2);
+        let opts = StarkInputOptions { is_final: true, ..Default::default() };
+        let define = define_stark_inputs(&si, "", &opts);
+        assert!(define.contains("signal input s0_siblingsC[4][8][4];"), "out:\n{define}");
+        assert!(define.contains("signal input s0_last_mt_levelsC[4][4];"), "out:\n{define}");
+        assert!(define.contains("signal input s1_last_mt_levels[4][4];"), "out:\n{define}");
+        let assign = assign_stark_inputs("sV", "", &si, &opts, &EnableInput::None);
+        assert!(assign.contains("sV.s0_last_mt_levels1 <== s0_last_mt_levels1;"), "out:\n{assign}");
+        assert!(assign.contains("sV.s1_last_mt_levels <== s1_last_mt_levels;"), "out:\n{assign}");
     }
 
     #[test]
-    fn bn128_define_emits_last_levels() {
-        let si = bn128_stark_info(2);
-        let out = define_stark_inputs(
-            &si,
-            "",
-            &StarkInputOptions { add_publics: false, is_final: true, parallel: false, shared_publics: false },
-        );
-        assert!(out.contains("signal input s0_siblingsC[4][3][4];"), "out:\n{out}");
-        assert!(out.contains("signal input s0_last_levelsC[16];"), "out:\n{out}");
-        assert!(out.contains("signal input s0_last_levels1[16];"), "out:\n{out}");
-        assert!(out.contains("signal input s1_last_levels[16];"), "out:\n{out}");
-    }
-
-    #[test]
-    fn bn128_define_llv_zero_unchanged() {
-        let si = bn128_stark_info(0);
-        let out = define_stark_inputs(
-            &si,
-            "",
-            &StarkInputOptions { add_publics: false, is_final: true, parallel: false, shared_publics: false },
-        );
-        assert!(out.contains("signal input s0_siblingsC[4][5][4];"), "out:\n{out}");
-        assert!(!out.contains("last_levels"), "out:\n{out}");
-    }
-
-    #[test]
-    fn bn128_assign_wires_last_levels() {
-        let si = bn128_stark_info(2);
-        let out = assign_stark_inputs(
-            "sV",
-            "",
-            &si,
-            &StarkInputOptions { add_publics: false, is_final: true, parallel: false, shared_publics: false },
-            &EnableInput::None,
-        );
-        assert!(out.contains("sV.s0_last_levelsC <== s0_last_levelsC;"), "out:\n{out}");
-        assert!(out.contains("sV.s0_last_levels1 <== s0_last_levels1;"), "out:\n{out}");
-        assert!(out.contains("sV.s1_last_levels <== s1_last_levels;"), "out:\n{out}");
-        // GL naming must NOT appear for BN128
-        assert!(!out.contains("last_mt_levels"), "out:\n{out}");
+    #[should_panic(expected = "only Goldilocks STARKs")]
+    fn a_bn128_stark_is_refused() {
+        let mut si = gl_stark_info(0);
+        si["starkStruct"]["verificationHashType"] = json!("BN128");
+        define_stark_inputs(&si, "", &StarkInputOptions::default());
     }
 
     /// A recursive1 folding k proofs of one air shares the template's publics; the ZisK recurser
     /// verifies two unrelated proofs and must read each one's own.
     #[test]
     fn publics_are_shared_only_when_asked() {
-        let mut si = bn128_stark_info(0);
+        let mut si = gl_stark_info(0);
         si["nPublics"] = json!(3);
         let assign = |shared| {
             let opts = StarkInputOptions { add_publics: true, shared_publics: shared, ..Default::default() };

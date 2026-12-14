@@ -6,18 +6,10 @@ include "cinv.circom";
 include "bitify.circom";
 include "fft.circom";
 include "evalpol.circom";
-{% if hash == "Poseidon1" %}include "hash/poseidon1/pow.circom";
-include "tree/treeselector8.circom";
-{% if split_linear_hash %}include "hash/poseidon1/merklehash_gpu.circom";
-{% else %}include "hash/poseidon1/merklehash.circom";
-{% endif %}{% elif hash == "blake3" %}include "hash/blake3/pow.circom";
+{% if hash == "blake3" %}include "hash/blake3/pow.circom";
 include "tree/treeselector4.circom";
 include "hash/blake3/merklehash.circom";
-{% else %}include "hash/poseidon2/pow.circom";
-include "tree/treeselector4.circom";
-{% if split_linear_hash %}include "hash/poseidon2/merklehash_gpu.circom";
-{% else %}include "hash/poseidon2/merklehash.circom";
-{% endif %}{% endif %}{% if is_stir %}include "stir.circom";
+{% endif %}{% if is_stir %}include "stir.circom";
 {% endif %}
 {% if not is_stir %}/*
     FRI query derivation: {{ n_queries }} indices into L_0 ({{ step0_bits }} bits each) from a

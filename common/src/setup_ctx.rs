@@ -207,8 +207,7 @@ impl<F: PrimeField64> SetupsVadcop<F> {
                 None
             };
 
-            // A Goldilocks STARK of the key's own family, the layer after the vadcop_final; the
-            // poseidon families' recursivef is setup-snark's (BN128) and the SnarkWrapper's.
+            // A Goldilocks STARK of the key's own family, the layer after the vadcop_final.
             let path = final_snark
                 .filter(|_| global_info.hash == "blake3")
                 .map(|snark| snark.join("recursivef").join("recursivef"))

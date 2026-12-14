@@ -1,4 +1,4 @@
-//! The blake3 BN128 wrap's witness of `tests/fixtures/blake3_wrap.circom`, a Node of each `over`, a
+//! The blake3 wrap's witness of `tests/fixtures/blake3_wrap.circom`, a Node of each `over`, a
 //! Node with a free `d_inv`, a chunk and a parent Compress and a range check, wrapped by plonk2pil and
 //! set up with the official ptau of the tests (`tests/common`, `wrap_key`):
 //!
@@ -10,7 +10,7 @@
 //!   seed. Without a GPU it says so and passes, and fails with PILFFLONK_GPU=1, as pil2-stark's
 //!   GPU tests do.
 //!
-//! Both need `PIL2C_EXEC` and, as the other tests here, Node.js and snarkjs:
+//! Both need `PIL2C_EXEC` and, as the other tests here, snarkjs:
 //!
 //! ```text
 //! PIL2C_EXEC=<pil2-compiler>/src/pil.js cargo test --release -p pilfflonk-wrap-witness --test device \
@@ -31,15 +31,16 @@ use pil2_stark_recurser::plonk2pil::{plonk2pil, PlonkResult};
 use pilfflonk_wrap_witness::{WrapArtifacts, WrapWitness};
 use proofman_common::exec_format::blake3_wrap_cols::{A, D_INV};
 use proofman_common::exec_format::BLAKE3_WRAP_BLOCK_ROWS;
-use proofman_common::hash_family::BLAKE3_BN128_WRAP_FAMILY;
-use proofman_fields::{Bn128, Field, QuotientMap};
+use proofman_common::hash_family::BLAKE3_WRAP_FAMILY;
+use proofman_fields::{Field, QuotientMap};
+use proofman_fields::Bn128 as Fr;
 use proofman_pilfflonk::{
     check, gpu_available, prove, prove_exec, stage_columns, stage_columns_exec, CheckOptions, Device, FrBytes,
     ProveOptions, ProvingKey, Witness, WitnessSource,
 };
 
 use common::{build_final, circuits_bn128, missing_prerequisite, repo_root};
-use pil2_stark_recurser::plonk2pil::setups::blake3_bn128::wrap as blake3_wrap;
+use pil2_stark_recurser::plonk2pil::setups::blake3_wrap::wrap as blake3_wrap;
 use wrap_key::set_up_key_with;
 
 /// The circuit's files, its wrap and its key, built once for the tests of this binary.
@@ -82,8 +83,8 @@ fn build_circuit() -> Circuit {
         repo_root().join("setup/pil2-stark/node_modules/circomlib/circuits"),
     ];
     let r1cs = build_final(&dir, &fixtures.join("blake3_wrap.circom"), &libraries);
-    let options = PlonkOptions { hash_id: BLAKE3_BN128_WRAP_FAMILY.into(), ..Default::default() };
-    let res: PlonkResult<Bn128> = plonk2pil(&r1cs, "wrap", &options).unwrap();
+    let options = PlonkOptions { hash_id: BLAKE3_WRAP_FAMILY.into(), ..Default::default() };
+    let res: PlonkResult<Fr> = plonk2pil(&r1cs, "wrap", &options).unwrap();
     let exec: Vec<u8> = res.exec.iter().flat_map(|w| w.to_le_bytes()).collect();
     fs::write(dir.join("final/final.exec"), exec).unwrap();
     let key_dir = dir.join("key");
@@ -103,10 +104,10 @@ fn build_circuit() -> Circuit {
 
 /// The digest rows of the Node blocks (rows 56..59 of each, which come first), as (row, over).
 fn digest_rows(witness: &Witness, n_nodes: usize) -> Vec<(usize, bool)> {
-    let cell = |row, col| Bn128::from(witness.instances[0].stage1.get(row, col).unwrap());
+    let cell = |row, col| Fr::from(witness.instances[0].stage1.get(row, col).unwrap());
     (0..n_nodes)
         .flat_map(|b| (0..4).map(move |k| b * BLAKE3_WRAP_BLOCK_ROWS + 56 + k))
-        .map(|row| (row, cell(row, A + 1) == Bn128::ONE))
+        .map(|row| (row, cell(row, A + 1) == Fr::ONE))
         .collect()
 }
 
@@ -124,20 +125,20 @@ fn the_witness_checks_and_binds_its_inverses() {
     let bound =
         rows.iter().find(|(row, over)| !over && witness.instances[0].stage1.get(*row, D_INV).unwrap() != FrBytes::ZERO);
     let bound = bound.expect("a word below p whose d_inv is bound").0;
-    let changed = |row: usize, col: usize, value: Bn128| {
+    let changed = |row: usize, col: usize, value: Fr| {
         let mut wrong = witness.clone();
         wrong.instances[0].stage1.set(row, col, value.into()).unwrap();
         check(&pk, &wrong, &CheckOptions::default()).unwrap().holds()
     };
-    let d_inv = |row| Bn128::from(witness.instances[0].stage1.get(row, D_INV).unwrap());
-    assert!(!changed(over, D_INV, d_inv(over) + Bn128::ONE), "a wrong 1/C0 passes");
-    assert!(!changed(bound, D_INV, d_inv(bound) + Bn128::ONE), "a wrong 1/(C1 - (2^32 - 1)) passes");
+    let d_inv = |row| Fr::from(witness.instances[0].stage1.get(row, D_INV).unwrap());
+    assert!(!changed(over, D_INV, d_inv(over) + Fr::ONE), "a wrong 1/C0 passes");
+    assert!(!changed(bound, D_INV, d_inv(bound) + Fr::ONE), "a wrong 1/(C1 - (2^32 - 1)) passes");
     // The other packing of a word over p, `over` 0 with out = C: refused, as it is not below p.
-    let out = Bn128::from(witness.instances[0].stage1.get(over, A).unwrap());
-    let p = Bn128::from_int(0xFFFF_FFFF_0000_0001u64);
+    let out = Fr::from(witness.instances[0].stage1.get(over, A).unwrap());
+    let p = Fr::from_int(0xFFFF_FFFF_0000_0001u64);
     let mut wrong = witness.clone();
     wrong.instances[0].stage1.set(over, A, (out + p).into()).unwrap();
-    wrong.instances[0].stage1.set(over, A + 1, Bn128::ZERO.into()).unwrap();
+    wrong.instances[0].stage1.set(over, A + 1, Fr::ZERO.into()).unwrap();
     assert!(!check(&pk, &wrong, &CheckOptions::default()).unwrap().holds(), "an unreduced digest word passes");
 }
 

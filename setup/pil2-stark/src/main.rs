@@ -95,11 +95,12 @@ struct SetupArgs {
     #[arg(short = 'o', long)]
     output: Option<String>,
 
+    /// Hash family: blake3.
     #[arg(long, default_value = proofman_common::hash_family::DEFAULT_HASH_ID)]
     hash: String,
 
-    /// Proofs each recursive2 circuit aggregates: 2, 3 or 4. Defaults per hash family --
-    /// 2 for blake3, 3 for poseidon -- see hash_family::default_aggregation_arity.
+    /// Proofs each recursive2 circuit aggregates: 2, 3 or 4. Defaults per hash family (2 for
+    /// blake3) -- see hash_family::default_aggregation_arity.
     #[arg(long)]
     agg_arity: Option<usize>,
 
@@ -111,9 +112,8 @@ struct SetupArgs {
     #[arg(long, env = "RECURSIVE_N_BITS")]
     recursive_n_bits: Option<usize>,
 
-    /// Build the `vadcop_final_compressed` stage. Defaults per hash family: on for poseidon, off
-    /// for blake3, where it measured a 2% smaller proof for a whole extra recursion layer. A key
-    /// built without it can gain it later with `setup-compressed-final`.
+    /// Build the `vadcop_final_compressed` stage: on by default, `--compressed-final false` skips it.
+    /// A key built without it can gain it later with `setup-compressed-final`.
     #[arg(long)]
     compressed_final: Option<bool>,
 
@@ -205,8 +205,7 @@ struct SetupSnarkArgs {
     #[arg(long)]
     powers_of_tau: Option<String>,
 
-    /// Final SNARK type: pilfflonk (default), plonk or fflonk. PLONK and FFLONK take a key of a
-    /// poseidon family only (setup --hash Poseidon1 or Poseidon2)
+    /// Final SNARK type: pilfflonk, the only one (PLONK and FFLONK are no longer supported)
     #[arg(long, default_value = "pilfflonk")]
     final_snark: String,
 
@@ -360,6 +359,7 @@ struct SetupRecursiveTestArgs {
     #[arg(short = 't', long, default_value = "aggregation")]
     r#type: String,
 
+    /// Hash family: blake3.
     #[arg(long, default_value = proofman_common::hash_family::DEFAULT_HASH_ID)]
     hash: String,
 
@@ -498,8 +498,8 @@ fn main() -> anyhow::Result<()> {
                 recursive_jobs
             );
 
-            if !proofman_common::hash_family::is_known_family(&args.hash) {
-                anyhow::bail!("unknown --hash {:?}; known: {:?}", args.hash, proofman_common::hash_family::FAMILIES);
+            if let Some(refusal) = proofman_common::hash_family::family_refusal(&args.hash) {
+                anyhow::bail!("--hash {}: {refusal}", args.hash);
             }
 
             let agg_arity =
@@ -558,8 +558,8 @@ fn main() -> anyhow::Result<()> {
 
         Commands::Stats(args) => {
             tracing::info!("proofman-setup stats: starting");
-            if !proofman_common::hash_family::is_known_family(&args.hash) {
-                anyhow::bail!("unknown --hash {:?}; known: {:?}", args.hash, proofman_common::hash_family::FAMILIES);
+            if let Some(refusal) = proofman_common::hash_family::family_refusal(&args.hash) {
+                anyhow::bail!("--hash {}: {refusal}", args.hash);
             }
             let opts = StatsOptions {
                 proving_key_path: args.proving_key,
@@ -686,8 +686,8 @@ fn main() -> anyhow::Result<()> {
             tracing::info!("  circom: {}", args.circom_path);
             tracing::info!("  name: {}", args.circom_name);
             tracing::info!("  type: {}", args.r#type);
-            if !proofman_common::hash_family::is_known_family(&args.hash) {
-                anyhow::bail!("unknown --hash {:?}; known: {:?}", args.hash, proofman_common::hash_family::FAMILIES);
+            if let Some(refusal) = proofman_common::hash_family::family_refusal(&args.hash) {
+                anyhow::bail!("--hash {}: {refusal}", args.hash);
             }
             let build_dir = args.build_dir.clone();
             if let Some(b) = args.blowup {

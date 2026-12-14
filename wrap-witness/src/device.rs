@@ -10,7 +10,8 @@ use proofman_common::exec_format::{
     ExecFile, BLAKE3_IV, BLAKE3_WRAP_BLOCK_ROWS, BLAKE3_WRAP_NODE_BAND_KIND, BLAKE3_WRAP_PARENT_BAND_KIND,
     BLAKE3_WRAP_RANGE_CHECK_CELLS, BLAKE3_WRAP_RANGE_CHECK_SLOTS, RANGE_CHECK_CHUNK_BITS,
 };
-use proofman_fields::{Bn128, Field, Goldilocks, PrimeField64, QuotientMap};
+use proofman_fields::{Field, Goldilocks, PrimeField64, QuotientMap};
+use proofman_fields::Bn128 as Fr;
 use proofman_pilfflonk::{ExecStatic, ExecWitness, FrBytes, WrapBlock};
 use rayon::prelude::*;
 
@@ -42,7 +43,7 @@ pub(crate) struct ProofParts {
 }
 
 impl ExecParts {
-    pub(crate) fn of(exec: &ExecFile<Bn128>) -> WrapWitnessResult<Self> {
+    pub(crate) fn of(exec: &ExecFile<Fr>) -> WrapWitnessResult<Self> {
         let mismatch = |e: String| WrapWitnessError::Mismatch(format!("the exec {e}"));
         let n_vars = exec.layout.n_vars().ok_or_else(|| mismatch("records no wire count".into()))?;
         let (level, n_levels) = addition_levels(exec, n_vars)?;
@@ -101,7 +102,7 @@ impl ExecParts {
     /// bands are `bands`; and its `n_publics` publics. Refuses what [`blocks_of`] refuses.
     pub(crate) fn witness(
         &self,
-        exec: &ExecFile<Bn128>,
+        exec: &ExecFile<Fr>,
         bands: &Blake3Bands,
         wires: Vec<u8>,
         n_publics: usize,
@@ -123,7 +124,7 @@ impl ExecParts {
 /// Refuses a witness of another compile of the circuit, a block input cell that is not a word or not
 /// canonical, an output the block does not compute, and a range-check chunk not below 2^16.
 pub(crate) fn blocks_of(
-    exec: &ExecFile<Bn128>,
+    exec: &ExecFile<Fr>,
     bands: &Blake3Bands,
     wires: &[u8],
 ) -> WrapWitnessResult<(Vec<WrapBlock>, Vec<u32>)> {
@@ -200,7 +201,7 @@ pub(crate) fn blocks_of(
                     blk.m[2 * t + 1] = (w >> 32) as u32;
                     // The canonical split's 1/(hi - (2^32 - 1)), at lo = 0 a don't-care.
                     if blk.m[2 * t] != 0 {
-                        let d = Bn128::from_int(u64::from(blk.m[2 * t + 1])) - Bn128::from_int(0xFFFF_FFFFu64);
+                        let d = Fr::from_int(u64::from(blk.m[2 * t + 1])) - Fr::from_int(0xFFFF_FFFFu64);
                         assert!(!d.is_zero(), "canonical: hi < 2^32 - 1 or lo = 0");
                         inverses.push((Inverse::Word(t), d));
                     }
@@ -215,9 +216,9 @@ pub(crate) fn blocks_of(
                     blk.over[k] = u32::from(over);
                     // The digest's canonicity: 1/C0 when over, else 1/(C1 - (2^32 - 1)), free at C0 = 0.
                     let d = if over {
-                        Some(Bn128::from_int(u64::from(c0)))
+                        Some(Fr::from_int(u64::from(c0)))
                     } else if c0 != 0 {
-                        Some(Bn128::from_int(u64::from(c1)) - Bn128::from_int(0xFFFF_FFFFu64))
+                        Some(Fr::from_int(u64::from(c1)) - Fr::from_int(0xFFFF_FFFFu64))
                     } else {
                         None
                     };
@@ -288,13 +289,13 @@ enum Inverse {
 
 /// Writes the inverses of a block's denominators, none zero, with one inversion (Montgomery's
 /// trick): a block has up to 12, and an inversion costs some 380 multiplications.
-fn write_inverses(inverses: &[(Inverse, Bn128)], blk: &mut WrapBlock) {
+fn write_inverses(inverses: &[(Inverse, Fr)], blk: &mut WrapBlock) {
     if inverses.is_empty() {
         return;
     }
     // prefix[i] = d_0 ⋯ d_{i-1}; then, from the last, 1/d_i = prefix[i] · 1/(d_0 ⋯ d_i).
     let mut prefix = Vec::with_capacity(inverses.len());
-    let mut product = Bn128::ONE;
+    let mut product = Fr::ONE;
     for &(_, d) in inverses {
         prefix.push(product);
         product *= d;

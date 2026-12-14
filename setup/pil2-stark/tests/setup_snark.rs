@@ -28,10 +28,16 @@ impl Drop for TestDir {
 /// In `dir`, the build dir of a blake3 key "fibo" whose vadcop_final's files are there but its
 /// verkey is no root (an object), with a recursivef if `recursivef`.
 fn blake3_build_dir(dir: &Path, recursivef: bool) {
+    build_dir(dir, "blake3", recursivef)
+}
+
+/// [`blake3_build_dir`] of a key of `hash`.
+fn build_dir(dir: &Path, hash: &str, recursivef: bool) {
     let proving_key = dir.join("provingKey");
     let vadcop_final = proving_key.join("fibo/vadcop_final");
     fs::create_dir_all(&vadcop_final).unwrap();
-    fs::write(proving_key.join("pilout.globalInfo.json"), r#"{"name": "fibo", "hash": "blake3"}"#).unwrap();
+    let global_info = format!(r#"{{"name": "fibo", "hash": "{hash}"}}"#);
+    fs::write(proving_key.join("pilout.globalInfo.json"), global_info).unwrap();
     for file in ["verkey", "starkinfo", "verifierinfo"] {
         fs::write(vadcop_final.join(format!("vadcop_final.{file}.json")), "{}").unwrap();
     }
@@ -55,8 +61,8 @@ fn setup_snark(dir: &Path, args: &[&str]) -> (Output, String) {
 
 /// Without `--final-snark`, a blake3 key is wrapped in pilfflonk, so setup-snark takes it and runs
 /// setup-recursivef's step on a key without a recursivef (here it fails on the verkey), and reuses
-/// the recursivef of one that has it (and fails on the verkey itself). PLONK and FFLONK are refused
-/// before the step.
+/// the recursivef of one that has it (and fails on the verkey itself). PLONK and FFLONK, no longer
+/// supported, are refused before the step.
 #[test]
 fn by_default_a_blake3_key_gets_its_recursivef_set_up_unless_it_has_one() {
     let (step, verkey) = ("setup-recursivef's step on the blake3 key", "Failed to parse vadcop_final.verkey.json");
@@ -69,7 +75,7 @@ fn by_default_a_blake3_key_gets_its_recursivef_set_up_unless_it_has_one() {
     for final_snark in ["fflonk", "plonk"] {
         let (out, text) = setup_snark(&missing.0, &["--final-snark", final_snark]);
         assert!(!out.status.success(), "{final_snark}: {text}");
-        assert!(text.contains("with --final-snark pilfflonk only") && !text.contains(step), "{final_snark}: {text}");
+        assert!(text.contains("no longer supported") && !text.contains(step), "{final_snark}: {text}");
     }
 
     let set_up = TestDir::new("with_recursivef");
@@ -78,4 +84,16 @@ fn by_default_a_blake3_key_gets_its_recursivef_set_up_unless_it_has_one() {
     assert!(!out.status.success(), "{text}");
     assert!(text.contains("reusing the blake3 key's recursivef") && text.contains(verkey), "{text}");
     assert!(!text.contains(step), "{text}");
+}
+
+/// The final SNARK wraps blake3 keys only: a Poseidon one is refused before anything is set up.
+#[test]
+fn a_poseidon_key_is_refused() {
+    for hash in ["Poseidon1", "Poseidon2"] {
+        let dir = TestDir::new(hash);
+        build_dir(&dir.0, hash, false);
+        let (out, text) = setup_snark(&dir.0, &[]);
+        assert!(!out.status.success(), "{hash}: {text}");
+        assert!(text.contains("wraps blake3 proving keys only") && !text.contains("recursivef"), "{hash}: {text}");
+    }
 }

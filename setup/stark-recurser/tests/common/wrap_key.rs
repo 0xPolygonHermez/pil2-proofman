@@ -1,5 +1,5 @@
-//! The pilfflonk key of a plonk2pil wrap, which the tests of the wrap (`tests/poseidon_bn128_wrap.rs`)
-//! and of its witness (`wrap-witness/tests`) set up alike: plonk2pil's PIL compiled with
+//! The pilfflonk key of a plonk2pil wrap, which the tests of its witness (`wrap-witness/tests`) set
+//! up alike: plonk2pil's PIL compiled with
 //! `PIL2C_EXEC` over BN128, and set up with plonk2pil's fixed columns and the family's knobs
 //! (`wrap::EXTRA_MULS`, and `wrap::MAX_CONSTRAINT_DEGREE` in the PIL). Included with `#[path]` from
 //! outside this crate, so it reads nothing of `common` and is told where the repository is.
@@ -11,11 +11,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use pil2_stark_recurser::plonk2pil::setups::poseidon_bn128::wrap::EXTRA_MULS;
+use pil2_stark_recurser::plonk2pil::setups::blake3_wrap::wrap::{EXTRA_MULS, MAX_CONSTRAINT_DEGREE};
 use pil2_stark_recurser::plonk2pil::PlonkResult;
-use pilfflonk_setup::command::{DEFAULT_MAX_CONSTRAINT_DEGREE, DEFAULT_MAX_Q_DEGREE, PROVING_KEY_DIR};
+use pilfflonk_setup::command::{DEFAULT_MAX_Q_DEGREE, PROVING_KEY_DIR};
 use pilfflonk_setup::{run_setup_pilfflonk_with_external_fixed, ExternalFixedColumn, SetupPilfflonkOptions};
-use proofman_fields::Bn128;
+use proofman_fields::Bn128 as Fr;
 use proofman_pilfflonk::FrBytes;
 
 #[path = "../../../../pilfflonk/tests/data/ptau.rs"]
@@ -23,18 +23,17 @@ mod ptau;
 
 /// Compiles the PIL of `res` in `dir` and sets it up there: the key's directory, `provingKey/`.
 /// `repo_root` is the repository's root, where plonk2pil's PIL and the std are.
-pub fn set_up_key(repo_root: &Path, dir: &Path, res: &PlonkResult<Bn128>) -> PathBuf {
-    // More powers than the layout's largest degree, 13·N + 12 for L1 at the family's knobs.
-    set_up_key_with(repo_root, dir, res, 14 << res.n_bits, EXTRA_MULS, DEFAULT_MAX_CONSTRAINT_DEGREE)
+pub fn set_up_key(repo_root: &Path, dir: &Path, res: &PlonkResult<Fr>) -> PathBuf {
+    // More powers than the layout's largest degree, 32·N + 31 at the blake3 wrap's knobs.
+    set_up_key_with(repo_root, dir, res, 33 << res.n_bits, EXTRA_MULS, MAX_CONSTRAINT_DEGREE as u64)
 }
 
 /// [`set_up_key`] with an official ptau of at least `n_g1` powers, at least the layout's largest
-/// degree, and the family's `extra_muls` and `max_constraint_degree` (the blake3 wrap's are not the
-/// poseidon one's).
+/// degree, and the given `extra_muls` and `max_constraint_degree`.
 pub fn set_up_key_with(
     repo_root: &Path,
     dir: &Path,
-    res: &PlonkResult<Bn128>,
+    res: &PlonkResult<Fr>,
     n_g1: usize,
     extra_muls: u64,
     max_constraint_degree: u64,

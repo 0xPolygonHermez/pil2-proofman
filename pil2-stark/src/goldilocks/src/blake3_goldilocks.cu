@@ -25,7 +25,7 @@ __device__ __forceinline__ void b3_gather_block(const uint64_t *in, uint32_t bas
         {
             uint32_t col = base_col + (uint32_t)k;
             // getBufferOffset handles RowMajor / ColMajor / ColMajorTiled per the
-            // runtime layout (resolveLayout / fixedLayout), same as the Poseidon path.
+            // runtime layout (resolveLayout / fixedLayout).
             uint64_t off = getBufferOffset(row, col, nRows, nCols, layout);
             // Canonicalize: the LDE trace cells live in [0, 2^64); the verifier
             // re-hashes the mod-p value from the proof, so BLAKE3 must too.

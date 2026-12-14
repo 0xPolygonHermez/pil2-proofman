@@ -12,8 +12,8 @@
 #include "starks_gpu.cuh"
 #include "transcriptGL.cuh"
 #include "merkleTreeGL.hpp"
-#include "poseidon2_goldilocks.cuh"
 #include "blake3_goldilocks.hpp"
+#include "grinding_launch.hpp"
 #include "goldilocks_trace_layout.cuh"
 #include "starks_api_internal.cuh"
 #include "stir_gpu.cuh"
@@ -45,7 +45,7 @@ StirParams blake3Stir(std::vector<uint64_t> k, std::vector<uint64_t> d, std::vec
     StirParams p;
     p.logFoldingFactors = k; p.logDegrees = d; p.logDomainSizes = L; p.numOodSamples = 1;
     p.numQueries = t; p.grindingBitsQueries.assign(k.size(), 24);
-    p.merkleTreeArity = 2; p.lastLevelVerification = 4; p.merkleTreeCustom = true; p.transcriptArity = 2; p.hashCommits = true;
+    p.merkleTreeArity = 2; p.lastLevelVerification = 4; p.transcriptArity = 2; p.hashCommits = true;
     return p;
 }
 
@@ -91,7 +91,7 @@ void blake3Grind(uint64_t &nonce, const uint64_t *c, uint32_t bits)
 
 MerkleTreeGL tree(const StirParams &p, uint64_t height, uint64_t width)
 {
-    return MerkleTreeGL(p.merkleTreeArity, p.lastLevelVerification, p.merkleTreeCustom, height, width, false, false);
+    return MerkleTreeGL(p.merkleTreeArity, p.lastLevelVerification, height, width, false, false);
 }
 
 // ---- GPU STIR, laid out as test_stir_gpu.cu's proveOnGpu ------------------------------------------
@@ -127,8 +127,8 @@ struct StirGpu {
         CHECKCUDAERR(cudaMemcpy(pristine->p, f0.data(), fSize * 8, cudaMemcpyHostToDevice));
         io = StirGpuIo{b, l, b + oF, (uint64_t *)(b + oRaw), (uint64_t *)(b + oPerm), (uint64_t *)(b + oNonce),
                        (uint64_t *)(b + oBlocks), (uint64_t *)(b + oIn), b + oQ, stride};
-        t = std::make_unique<TranscriptGL_GPU>(p.transcriptArity, p.merkleTreeCustom, s);
-        h = std::make_unique<TranscriptGL_GPU>(p.transcriptArity, p.merkleTreeCustom, s);
+        t = std::make_unique<TranscriptGL_GPU>(s);
+        h = std::make_unique<TranscriptGL_GPU>(s);
         seed = std::make_unique<DevBuf>(4);
         CHECKCUDAERR(cudaMemcpy(seed->p, SEED, 4 * 8, cudaMemcpyHostToDevice));
         timer.init(s);
@@ -180,8 +180,8 @@ struct FriGpu {
         base = std::make_unique<DevBuf>(at);
         pristine = std::make_unique<DevBuf>(fSize);
         CHECKCUDAERR(cudaMemcpy(pristine->p, f0.data(), fSize * 8, cudaMemcpyHostToDevice));
-        t = std::make_unique<TranscriptGL_GPU>(g.transcriptArity, g.merkleTreeCustom, s);
-        h = std::make_unique<TranscriptGL_GPU>(g.transcriptArity, g.merkleTreeCustom, s);
+        t = std::make_unique<TranscriptGL_GPU>(s);
+        h = std::make_unique<TranscriptGL_GPU>(s);
         seed = std::make_unique<DevBuf>(4);
         CHECKCUDAERR(cudaMemcpy(seed->p, SEED, 4 * 8, cudaMemcpyHostToDevice));
         timer.init(s);
@@ -442,10 +442,6 @@ protected:
     {
         define_hash_family(HashFamily::Blake3);
         NTTGoldilocksGPU::initConstants(23);
-        int dev = 0; CHECKCUDAERR(cudaGetDevice(&dev));
-        uint32_t gpuId = (uint32_t)dev;
-        TranscriptGL_GPU::init_const(&gpuId, 1, 2);
-        Poseidon2GoldilocksGPUGrinding::initConstants(&gpuId, 1);   // also loads the Merkle widths
         TimerGPU::prewarmEvents(256);
     }
 };
@@ -511,13 +507,13 @@ TEST_F(StirBench, DISABLED_BenchSanityBlake3PermutationsMatchCpu)
 {
     // nBits 20/22/17/13 do not divide 63, so queries straddle field boundaries.
     for (auto [n, nBits] : std::vector<std::pair<uint64_t, uint64_t>>{{211, 20}, {53, 22}, {7, 17}, {300, 13}, {1, 21}}) {
-        TranscriptGL cpu(2, true);
+        TranscriptGL cpu;
         cpu.put((Goldilocks::Element *)SEED, 4);
         std::vector<uint64_t> want(n);
         cpu.getPermutations(want.data(), n, nBits);
         uint64_t wantNext[3]; cpu.getField(wantNext);
 
-        TranscriptGL_GPU gpu(2, true, 0);
+        TranscriptGL_GPU gpu(0);
         DevBuf seed(4), res(n), scratch((n * nBits + 62) / 63 + 1), next(3);
         CHECKCUDAERR(cudaMemcpy(seed.p, SEED, 4 * sizeof(uint64_t), cudaMemcpyHostToDevice));
         gpu.put((Goldilocks::Element *)seed.p, 4, 0);

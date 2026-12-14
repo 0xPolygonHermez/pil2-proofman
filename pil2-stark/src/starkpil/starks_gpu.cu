@@ -1113,7 +1113,7 @@ __global__ void moduleQueries(uint64_t* d_queriesL0, uint64_t nQueries, uint64_t
 void proveLeafQueries_gpu(gl64_t *d_buff, const gl64_t *treeSrc, const gl64_t *treeNodes, uint64_t width, uint64_t height,
                           const uint64_t *d_idx, uint64_t nQueries, uint64_t arity, uint64_t lastLevel, cudaStream_t stream) {
     // Same expression as writeProof's sibling count.
-    uint64_t buffSize = width + merkleProofLevels(log2(height), arity, lastLevel, false) * (arity - 1) * HASH_SIZE;
+    uint64_t buffSize = width + merkleProofLevels(log2(height), arity, lastLevel) * (arity - 1) * HASH_SIZE;
     dim3 nThreads(32, 32);
     dim3 nBlocks((width + nThreads.x - 1) / nThreads.x, (nQueries + nThreads.y - 1) / nThreads.y);
     getTreeTracePols<<<nBlocks, nThreads, 0, stream>>>((gl64_t *)treeSrc, width, (uint64_t *)d_idx, nQueries, d_buff, buffSize);
@@ -1352,7 +1352,7 @@ void writeProof(SetupCtx &setupCtx, Goldilocks::Element *proof_buffer_pinned, ui
     Goldilocks::Element *finalPol = airValues + starkInfo.airValuesSize;
     Goldilocks::Element *nonce = finalPol + finalPolDegree * FIELD_EXTENSION;
 
-    uint64_t nSiblings = merkleProofLevels(starkInfo.starkStruct.nBitsExt, arity, lastLevelVerification, false);
+    uint64_t nSiblings = merkleProofLevels(starkInfo.starkStruct.nBitsExt, arity, lastLevelVerification);
     uint64_t siblingWords = nSiblings * (arity - 1) * HASH_SIZE;
 
     // Address of query `q` in tree `tree` within the query openings block.
@@ -1423,7 +1423,7 @@ void writeProof(SetupCtx &setupCtx, Goldilocks::Element *proof_buffer_pinned, ui
         for (uint64_t i = 0; i < M; ++i) emit(friHeadersBase + i * treeHeaderStride, HASH_SIZE);
         for (uint64_t i = 0; i < M; ++i) {
             uint64_t width = (1ULL << sx.foldingFactors[i]) * FIELD_EXTENSION;
-            uint64_t sib = merkleProofLevels(sx.logDomainSizes[i] - sx.foldingFactors[i], arity, lastLevelVerification, false) * (arity - 1) * HASH_SIZE;
+            uint64_t sib = merkleProofLevels(sx.logDomainSizes[i] - sx.foldingFactors[i], arity, lastLevelVerification) * (arity - 1) * HASH_SIZE;
             const Goldilocks::Element *qb = queries + (nTrees + i) * nQueries * starkInfo.maxProofBuffSize;
             for (uint64_t q = 0; q < sx.numQueries[i]; ++q) emit(qb + q * (width + sib), width);
             for (uint64_t q = 0; q < sx.numQueries[i]; ++q) emit(qb + q * (width + sib) + width, sib);
@@ -1441,7 +1441,7 @@ void writeProof(SetupCtx &setupCtx, Goldilocks::Element *proof_buffer_pinned, ui
         for (uint64_t step = 1; step < starkInfo.starkStruct.logDomainSizes.size(); ++step) {
             uint64_t stepIndex = step - 1;
             uint64_t width = (1ULL << (starkInfo.starkStruct.logDomainSizes[step - 1] - starkInfo.starkStruct.logDomainSizes[step])) * FIELD_EXTENSION;
-            uint64_t stepSiblings = merkleProofLevels(starkInfo.starkStruct.logDomainSizes[step], arity, lastLevelVerification, false);
+            uint64_t stepSiblings = merkleProofLevels(starkInfo.starkStruct.logDomainSizes[step], arity, lastLevelVerification);
             uint64_t stepSiblingWords = stepSiblings * (arity - 1) * HASH_SIZE;
             uint64_t buffSize = width + stepSiblingWords;
             Goldilocks::Element *queriesFRI = queries + (nTrees + stepIndex) * nQueries * starkInfo.maxProofBuffSize;

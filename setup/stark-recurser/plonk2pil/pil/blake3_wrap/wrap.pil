@@ -8,7 +8,7 @@ require "circuits/plonk.pil";
 require "circuits/num2bytes.pil";
 
 // ============================================================================
-// BLAKE3 BN128 WRAP
+// BLAKE3 WRAP
 //
 // The AIR of the final SNARK wrap of a blake3 proving key, over BN128, proved with pilfflonk: the
 // circom verifier of the blake3 recursivef (`final.circom`) as PLONK gates and the custom gates

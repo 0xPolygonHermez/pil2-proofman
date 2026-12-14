@@ -145,7 +145,7 @@ pub(crate) fn write_global_constraints(
         pilout_name,
         settings_map,
         proofman_common::hash_family::DEFAULT_HASH_ID,
-        proofman_common::global_info::fallback_aggregation_arity(),
+        proofman_common::hash_family::default_aggregation_arity(proofman_common::hash_family::DEFAULT_HASH_ID),
         // Same reason as the hash and the arity above: this JSON is dropped, so the value is
         // never read back and any of the two would do.
         true,
@@ -315,7 +315,7 @@ mod agg_arity_tests {
                 &pilout,
                 "t",
                 &settings,
-                "Poseidon2",
+                "blake3",
                 arity,
                 true,
                 None,
@@ -329,13 +329,13 @@ mod agg_arity_tests {
     fn the_builder_emits_the_setup_version_only_when_given() {
         let pilout = pb::PilOut::default();
         let settings = StarkStructsConfig::default();
-        let v = super::build_global_info_json(&pilout, "t", &settings, "Poseidon2", 3, true, None, &Default::default());
+        let v = super::build_global_info_json(&pilout, "t", &settings, "blake3", 3, true, None, &Default::default());
         assert!(v.get("setupVersion").is_none());
         let v = super::build_global_info_json(
             &pilout,
             "t",
             &settings,
-            "Poseidon2",
+            "blake3",
             3,
             true,
             Some("1.4.0"),
@@ -372,7 +372,7 @@ mod tests {
 
         let build_dir = "/tmp/r39_test_global_info";
         let _ = std::fs::remove_dir_all(build_dir);
-        write_global_info(&pilout, &pilout_name, build_dir, &settings_map, "Poseidon2", 3, true).unwrap();
+        write_global_info(&pilout, &pilout_name, build_dir, &settings_map, "blake3", 3, true).unwrap();
 
         let gi_str = std::fs::read_to_string(format!("{}/provingKey/pilout.globalInfo.json", build_dir)).unwrap();
         let gi: serde_json::Value = serde_json::from_str(&gi_str).unwrap();

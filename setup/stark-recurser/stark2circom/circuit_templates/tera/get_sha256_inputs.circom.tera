@@ -1,4 +1,4 @@
-include "{% if custom_templates %}custom/{% endif %}lessthangl.circom";
+include "custom/lessthangl.circom";
 include "sha256_plonk.circom";
 include "bitify.circom";
 

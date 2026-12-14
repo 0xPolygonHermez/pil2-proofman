@@ -92,10 +92,6 @@ void calculateWitnessSTD_gpu(SetupCtx& setupCtx, StepsParams& h_params, StepsPar
 // cm1Upper: this proof's upper stage-1 tree from its slot commit; uploaded instead of built.
 void genProof_gpu(SetupCtx& setupCtx, gl64_t *d_aux_trace, gl64_t *d_const_pols, gl64_t *d_const_tree, uint32_t stream_id, uint64_t instance_id, DeviceCommitBuffers *d_buffers, AirInstanceInfo *air_instance_info, TimerGPU &timer, cudaStream_t stream, bool recursive = false, bool reuse_constants = false, bool fixedTreePending = false, const Cm1UpperTree *cm1Upper = nullptr) {
     const bool stirLdt = setupCtx.starkInfo.starkStruct.lowDegreeTest == LowDegreeTestKind::STIR;
-    if (stirLdt && setupCtx.starkInfo.starkStruct.verificationHashType != "GL") {
-        zklog.error("genProof_gpu: STIR supports GL verification hashes only");
-        exitProcess();
-    }
     // On a basic air `recursive` means selfContained, whose cm1 root must precede stage 2.
     if (recursive && setupCtx.starkInfo.inplaceStageCommit) {
         zklog.error("genProof_gpu: self-contained proofs of basic airs are not supported by the "
@@ -187,7 +183,7 @@ void genProof_gpu(SetupCtx& setupCtx, gl64_t *d_aux_trace, gl64_t *d_const_pols,
             starks.treesGL[setupCtx.starkInfo.nStages + 2 + i]->setNodes(&pCustomCommitsFixed[(N + NExtended) * nCols]);
     }
 
-    uint64_t nFieldElements = setupCtx.starkInfo.starkStruct.verificationHashType == std::string("BN128") ? 1 : HASH_SIZE;
+    uint64_t nFieldElements = HASH_SIZE;
     
     uint64_t offsetCm1 = setupCtx.starkInfo.mapOffsets[std::make_pair("cm1", false)];
     uint64_t offsetPublicInputs = setupCtx.starkInfo.mapOffsets[std::make_pair("publics", false)];
@@ -472,10 +468,8 @@ void genProof_gpu(SetupCtx& setupCtx, gl64_t *d_aux_trace, gl64_t *d_const_pols,
             Goldilocks::Element *src = h_params.aux_trace + setupCtx.starkInfo.mapOffsets[std::make_pair("fri_" + to_string(step + 1), true)];
             starks.treesFRI[step]->setSource(src);
 
-            if(setupCtx.starkInfo.starkStruct.verificationHashType == "GL") {
-                Goldilocks::Element *pBuffNodesGL = h_params.aux_trace + setupCtx.starkInfo.mapOffsets[std::make_pair("mt_fri_" + to_string(step + 1), true)];
-                starks.treesFRI[step]->setNodes(pBuffNodesGL);
-            }
+            Goldilocks::Element *pBuffNodesGL = h_params.aux_trace + setupCtx.starkInfo.mapOffsets[std::make_pair("mt_fri_" + to_string(step + 1), true)];
+            starks.treesFRI[step]->setNodes(pBuffNodesGL);
         }
 
         uint64_t nBitsExt =  setupCtx.starkInfo.starkStruct.logDomainSizes[0];
