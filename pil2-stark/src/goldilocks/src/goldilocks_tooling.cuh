@@ -128,7 +128,7 @@ struct AirInstanceInfo {
     uint64_t *d_gate_bands = nullptr;   // n_gate_bands * 3 words: {row, kind, payload}
     uint64_t  n_gate_bands = 0;
     // The band section's aux word: setup parameters no kernel can recover from the trace (BLAKE3
-    // packs LANES and the band width here; Poseidon writes 0).
+    // packs LANES and the band width here).
     uint64_t  gate_band_aux = 0;
     // gate_bands::Family, kept untyped so this header does not depend on starkpil.
     uint64_t  gate_band_family = 0;
@@ -453,7 +453,6 @@ struct StreamData{
     uint64_t airId; 
     int64_t instanceId;
     string proofType;
-    uint64_t arity;
 
     // Which fixed columns this stream's aux trace holds, not which air it last served: airs
     // with identical fixed share a const-pols slot, so the offset is the key. constAggBuffer
@@ -515,7 +514,7 @@ struct StreamData{
 
     std::mutex mutex_stream_selection;
 
-    void initialize(uint64_t max_size_proof, uint32_t gpuId_, uint32_t localStreamId_, bool recursive_, uint64_t merkleTreeArity){
+    void initialize(uint64_t max_size_proof, uint32_t gpuId_, uint32_t localStreamId_, bool recursive_){
         uint64_t maxExps = PINNED_EXPS_SLOTS;
         cudaSetDevice(gpuId_);
         CHECKCUDAERR(cudaStreamCreate(&stream));
@@ -566,19 +565,13 @@ struct StreamData{
         proofBuffer = nullptr;
         airgroupId = UINT64_MAX;
         airId = UINT64_MAX;
-        arity = merkleTreeArity;
 
     #ifdef USE_CUDA_GRAPH
         graph_cache = std::make_unique<CudaGraphCache>();
     #endif
 
-        transcript = new TranscriptGL_GPU(merkleTreeArity,
-                                    true,
-                                    stream);
-
-        transcript_helper = new TranscriptGL_GPU(merkleTreeArity,
-                                           true,
-                                           stream);
+        transcript = new TranscriptGL_GPU(stream);
+        transcript_helper = new TranscriptGL_GPU(stream);
 
         CHECKCUDAERR(cudaMalloc(&params, sizeof(StepsParams)));
         CHECKCUDAERR(cudaMalloc(&d_destParams, 2 * sizeof(DestParamsGPU)));

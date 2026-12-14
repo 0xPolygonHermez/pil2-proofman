@@ -156,7 +156,7 @@ bool starkVerify(json jproof, StarkInfo& starkInfo, ExpressionsBin& expressionsB
     // Stage challenges, then for FRI one r^fold per fold (M = domains − 1) and the query seed.
     Goldilocks::Element challenges[(starkInfo.challengesMap.size() + starkInfo.starkStruct.logDomainSizes.size()) * FIELD_EXTENSION];
 
-    TranscriptType transcript(starkInfo.starkStruct.transcriptArity, starkInfo.starkStruct.merkleTreeCustom);
+    TranscriptType transcript;
     if(!challengesVadcop) {
         transcript.put(&verkey[0], nFieldElements);
         if(starkInfo.nPublics > 0) {
@@ -164,7 +164,7 @@ bool starkVerify(json jproof, StarkInfo& starkInfo, ExpressionsBin& expressionsB
                 transcript.put(&publics[0], starkInfo.nPublics);
             } else {
                 ElementType hash[nFieldElements];
-                TranscriptType transcriptHash(starkInfo.starkStruct.transcriptArity, starkInfo.starkStruct.merkleTreeCustom);
+                TranscriptType transcriptHash;
                 transcriptHash.put(&publics[0], starkInfo.nPublics);
                 transcriptHash.getState(hash);
                 transcript.put(hash, nFieldElements);
@@ -238,7 +238,7 @@ bool starkVerify(json jproof, StarkInfo& starkInfo, ExpressionsBin& expressionsB
         transcript.put(&evals[0], starkInfo.evMap.size()  * FIELD_EXTENSION);
     } else {
         ElementType hash[nFieldElements];
-        TranscriptType transcriptHash(starkInfo.starkStruct.transcriptArity, starkInfo.starkStruct.merkleTreeCustom);
+        TranscriptType transcriptHash;
         transcriptHash.put(&evals[0], starkInfo.evMap.size()  * FIELD_EXTENSION);
         transcriptHash.getState(hash);
         transcript.put(hash, nFieldElements);
@@ -311,7 +311,7 @@ bool starkVerify(json jproof, StarkInfo& starkInfo, ExpressionsBin& expressionsB
                 transcript.put(&finalPolCoefs[0],finalPolSize*FIELD_EXTENSION);
             } else {
                 ElementType hash[nFieldElements];
-                TranscriptType transcriptHash(starkInfo.starkStruct.transcriptArity, starkInfo.starkStruct.merkleTreeCustom);
+                TranscriptType transcriptHash;
                 transcriptHash.put(&finalPolCoefs[0], finalPolSize*FIELD_EXTENSION);
                 transcriptHash.getState(hash);
                 transcript.put(hash, nFieldElements);
@@ -328,8 +328,6 @@ bool starkVerify(json jproof, StarkInfo& starkInfo, ExpressionsBin& expressionsB
     // STARK grinding contract: x[0..2] = FIELD_EXTENSION challenge,
     // x[3] = nonce, x[4..W-1] = 0.
     constexpr uint32_t W = 8;
-    static_assert(PoseidonGoldilocksGrinding::SPONGE_WIDTH == W && Poseidon2GoldilocksGrinding::SPONGE_WIDTH == W,
-                  "stark_verify: grinding SPONGE_WIDTH must be 8 for both families");
     Goldilocks::Element result[W];
     Goldilocks::Element x[W] = {};
     x[0] = challenge[0]; x[1] = challenge[1]; x[2] = challenge[2];
@@ -341,7 +339,7 @@ bool starkVerify(json jproof, StarkInfo& starkInfo, ExpressionsBin& expressionsB
         return false;
     }
 
-    TranscriptType transcriptPermutation(starkInfo.starkStruct.transcriptArity, starkInfo.starkStruct.merkleTreeCustom);
+    TranscriptType transcriptPermutation;
     transcriptPermutation.put(challenge, FIELD_EXTENSION);    
     transcriptPermutation.put(&nonce, 1);
     transcriptPermutation.getPermutations(queriesL0, starkInfo.starkStruct.nQueries, starkInfo.starkStruct.logDomainSizes[0]);
@@ -529,7 +527,7 @@ bool starkVerify(json jproof, StarkInfo& starkInfo, ExpressionsBin& expressionsB
         zklog.trace("Verifying stage " +  to_string(s + 1) + " Merkle tree");
         std::string section = "cm" + to_string(s + 1);
         uint64_t nCols = starkInfo.mapSectionsN[section];
-        MerkleTreeType tree(starkInfo.starkStruct.merkleTreeArity, starkInfo.starkStruct.lastLevelVerification, starkInfo.starkStruct.merkleTreeCustom, 1 << starkInfo.starkStruct.nBitsExt, nCols);
+        MerkleTreeType tree(starkInfo.starkStruct.merkleTreeArity, starkInfo.starkStruct.lastLevelVerification, 1 << starkInfo.starkStruct.nBitsExt, nCols);
         ElementType root[nFieldElements];
         ElementType level[nFieldElements * numNodesLevel];
         for(uint64_t j = 0; j < nFieldElements; ++j) {
@@ -584,7 +582,7 @@ bool starkVerify(json jproof, StarkInfo& starkInfo, ExpressionsBin& expressionsB
     }
 
     zklog.trace("Verifying constant Merkle tree");
-    MerkleTreeType treeC(starkInfo.starkStruct.merkleTreeArity, starkInfo.starkStruct.lastLevelVerification, starkInfo.starkStruct.merkleTreeCustom, 1 << starkInfo.starkStruct.nBitsExt, starkInfo.nConstants);
+    MerkleTreeType treeC(starkInfo.starkStruct.merkleTreeArity, starkInfo.starkStruct.lastLevelVerification, 1 << starkInfo.starkStruct.nBitsExt, starkInfo.nConstants);
 
     ElementType levelC[nFieldElements * numNodesLevel];
     for(uint64_t i = 0; i < numNodesLevel; ++i) {
@@ -638,7 +636,7 @@ bool starkVerify(json jproof, StarkInfo& starkInfo, ExpressionsBin& expressionsB
         std::string section = starkInfo.customCommits[c].name + "0";
         zklog.trace("Verifying custom commit " + section + " Merkle tree root");
         uint64_t nCols = starkInfo.mapSectionsN[section];
-        MerkleTreeType tree(starkInfo.starkStruct.merkleTreeArity, starkInfo.starkStruct.lastLevelVerification, starkInfo.starkStruct.merkleTreeCustom, 1 << starkInfo.starkStruct.nBitsExt, nCols);
+        MerkleTreeType tree(starkInfo.starkStruct.merkleTreeArity, starkInfo.starkStruct.lastLevelVerification, 1 << starkInfo.starkStruct.nBitsExt, nCols);
         ElementType root[nFieldElements];
         ElementType level[nFieldElements * numNodesLevel];
         for(uint64_t j = 0; j < nFieldElements; ++j) {
@@ -697,7 +695,7 @@ bool starkVerify(json jproof, StarkInfo& starkInfo, ExpressionsBin& expressionsB
         for (uint64_t step=1; step< starkInfo.starkStruct.logDomainSizes.size(); step++) {
             uint64_t nGroups = 1 << starkInfo.starkStruct.logDomainSizes[step];
             uint64_t groupSize = (1 << starkInfo.starkStruct.logDomainSizes[step - 1]) / nGroups;
-            MerkleTreeType treeFRI(starkInfo.starkStruct.merkleTreeArity, starkInfo.starkStruct.lastLevelVerification, starkInfo.starkStruct.merkleTreeCustom, nGroups, groupSize * FIELD_EXTENSION);
+            MerkleTreeType treeFRI(starkInfo.starkStruct.merkleTreeArity, starkInfo.starkStruct.lastLevelVerification, nGroups, groupSize * FIELD_EXTENSION);
             ElementType root[nFieldElements];
             ElementType level[nFieldElements * numNodesLevel];
             for(uint64_t j = 0; j < nFieldElements; ++j) {

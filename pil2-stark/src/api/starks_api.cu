@@ -25,8 +25,6 @@
 #ifdef __USE_CUDA__
 #include "verify_constraints.cuh"
 #include "gen_proof.cuh"
-#include "poseidon_goldilocks.cuh"
-#include "poseidon2_goldilocks.cuh"
 #include "blake3_goldilocks.cuh"
 #include "merkle_noleaves.cuh"
 #include "hints.cuh"
@@ -65,18 +63,14 @@ void closeStreamTimer(TimerGPU &timer, uint64_t instanceId, uint64_t airgroupId,
 void get_proof(DeviceCommitBuffers *d_buffers, uint64_t streamId);
 
 
-// Calls fn with a null pointer to the active hash family's GPU class for this arity.
+// Calls fn with a null pointer to the active hash family's GPU class.
 template <class Fn>
-static void withGpuHashFamily(uint32_t arity, Fn &&fn)
+static void withGpuHashFamily(Fn &&fn)
 {
-    if (get_hash_family() == HashFamily::Blake3) { fn((Blake3GoldilocksGPU *)nullptr); return; }
-    const bool p1 = get_hash_family() == HashFamily::Poseidon1;
-    switch (arity) {
-    case 2: p1 ? fn((PoseidonGoldilocksGPU<8> *)nullptr) : fn((Poseidon2GoldilocksGPU<8> *)nullptr); return;
-    case 3: p1 ? fn((PoseidonGoldilocksGPU<12> *)nullptr) : fn((Poseidon2GoldilocksGPU<12> *)nullptr); return;
-    case 4: p1 ? fn((PoseidonGoldilocksGPU<16> *)nullptr) : fn((Poseidon2GoldilocksGPU<16> *)nullptr); return;
+    switch (get_hash_family()) {
+    case HashFamily::Blake3: fn((Blake3GoldilocksGPU *)nullptr); return;
     default:
-        zklog.error("Poseidon Merkle trees support arity 2, 3 or 4");
+        zklog.error(std::string("No GPU Merkle tree for hash family ") + toString(get_hash_family()));
         exitProcess();
         exit(-1);
     }
@@ -95,7 +89,7 @@ static bool cm1UpperTreeEligible(const StarkInfo &si, StreamCommitHash hash)
 void buildMerkleTreeGPU(uint32_t arity, uint64_t *d_tree, uint64_t *d_input,
                          uint64_t nCols, uint64_t nRows, Layout layout, cudaStream_t stream)
 {
-    withGpuHashFamily(arity, [&](auto *h) {
+    withGpuHashFamily([&](auto *h) {
         std::remove_pointer_t<decltype(h)>::merkletree(arity, d_tree, d_input, nCols, nRows, layout, stream);
     });
 }
@@ -103,7 +97,7 @@ void buildMerkleTreeGPU(uint32_t arity, uint64_t *d_tree, uint64_t *d_input,
 void buildMerkleTreeNoLeavesGPU(uint32_t arity, uint64_t *d_tree, uint64_t *d_input,
                                 uint64_t nCols, uint64_t nRows, Layout layout, cudaStream_t stream)
 {
-    withGpuHashFamily(arity, [&](auto *h) {
+    withGpuHashFamily([&](auto *h) {
         merkletreeNoLeaves<std::remove_pointer_t<decltype(h)>>(arity, d_tree, d_input, nCols, nRows, layout, stream);
     });
 }
@@ -112,7 +106,7 @@ void leafSiblingsNoLeavesGPU(uint32_t arity, const uint64_t *d_trace, uint64_t n
                              const uint64_t *d_queries, uint64_t nQueries, uint64_t *d_scratch, uint64_t *d_proofBuf,
                              uint64_t bufferWidth, uint64_t maxTreeWidth, cudaStream_t stream)
 {
-    withGpuHashFamily(arity, [&](auto *h) {
+    withGpuHashFamily([&](auto *h) {
         leafSiblingsNoLeaves<std::remove_pointer_t<decltype(h)>>((const gl64_t *)d_trace, nCols, nRows, layout, d_queries,
                                                                   nQueries, arity, (gl64_t *)d_scratch, (gl64_t *)d_proofBuf,
                                                                   bufferWidth, maxTreeWidth, stream);
@@ -122,12 +116,12 @@ void leafSiblingsNoLeavesGPU(uint32_t arity, const uint64_t *d_trace, uint64_t n
 void runGrindingGPU(uint64_t *d_nonce, uint64_t *d_nonceBlock, const uint64_t *d_in,
                     uint32_t n_bits, cudaStream_t stream)
 {
-    if (get_hash_family() == HashFamily::Blake3) {
-        Blake3GoldilocksGPU::grinding(d_nonce, d_nonceBlock, d_in, n_bits, stream);
-    } else if (get_hash_family() == HashFamily::Poseidon1) {
-        PoseidonGoldilocksGPU<8>::grinding(d_nonce, d_nonceBlock, d_in, n_bits, stream);
-    } else {
-        Poseidon2GoldilocksGPUGrinding::grinding(d_nonce, d_nonceBlock, d_in, n_bits, stream);
+    switch (get_hash_family()) {
+    case HashFamily::Blake3: Blake3GoldilocksGPU::grinding(d_nonce, d_nonceBlock, d_in, n_bits, stream); break;
+    default:
+        zklog.error(std::string("No GPU grinding for hash family ") + toString(get_hash_family()));
+        exitProcess();
+        exit(-1);
     }
 }
 
@@ -211,7 +205,7 @@ void wait_trace_h2d_done_gpu(void *d_buffers_, uint64_t streamId, uint64_t insta
     }
 }
 
-void *gen_device_buffers_gpu(uint32_t node_rank, uint32_t node_size, const int32_t* numa_nodes, uint32_t arity, uint32_t max_n_bits_ext)
+void *gen_device_buffers_gpu(uint32_t node_rank, uint32_t node_size, const int32_t* numa_nodes, uint32_t max_n_bits_ext)
 {
     int32_t numa_node = (numa_nodes != nullptr && node_rank < node_size) ? numa_nodes[node_rank] : -1;
 
@@ -375,28 +369,6 @@ void *gen_device_buffers_gpu(uint32_t node_rank, uint32_t node_size, const int32
         cudaDeviceSynchronize();
     }
     cudaSetDevice(my_gpu_ids[0]);
-
-    // Initialize small GPU constants for BOTH Poseidon families unconditionally.
-    switch(arity){
-        case 2:
-            PoseidonGoldilocksGPU<8>::initConstants(my_gpu_ids, n_gpus);
-            Poseidon2GoldilocksGPU<8>::initConstants(my_gpu_ids, n_gpus);
-            break;
-        case 3:
-            PoseidonGoldilocksGPU<12>::initConstants(my_gpu_ids, n_gpus);
-            Poseidon2GoldilocksGPU<12>::initConstants(my_gpu_ids, n_gpus);
-            break;
-        case 4:
-            PoseidonGoldilocksGPU<16>::initConstants(my_gpu_ids, n_gpus);
-            Poseidon2GoldilocksGPU<16>::initConstants(my_gpu_ids, n_gpus);
-            break;
-        default:
-            zklog.error("Unsupported merkle tree arity. Supported arities are 2, 3 and 4.");
-            exit(1);
-    }
-    PoseidonGoldilocksGPUGrinding::initConstants(my_gpu_ids, n_gpus);
-    Poseidon2GoldilocksGPUGrinding::initConstants(my_gpu_ids, n_gpus);
-    TranscriptGL_GPU::init_const(my_gpu_ids, n_gpus, arity);
 
 
     cudaDeviceSynchronize();
@@ -633,7 +605,7 @@ void alloc_device_large_buffers_gpu(void *d_buffers_, uint64_t auxTraceRecursive
 }
 
 // `auxTraceSizes`: field elements per non-recursive stream, largest class first (plan_stream_layout).
-uint64_t gen_device_streams_gpu(void *d_buffers_, uint64_t n_streams, uint64_t n_recursive_streams, const uint64_t *auxTraceSizes, uint64_t maxSizeProverBufferAggregation, uint64_t maxProofSize, uint64_t merkleTreeArity) {
+uint64_t gen_device_streams_gpu(void *d_buffers_, uint64_t n_streams, uint64_t n_recursive_streams, const uint64_t *auxTraceSizes, uint64_t maxSizeProverBufferAggregation, uint64_t maxProofSize) {
 
     DeviceCommitBuffers *d_buffers = (DeviceCommitBuffers *)d_buffers_;
     d_buffers->n_streams = n_streams;
@@ -667,13 +639,13 @@ uint64_t gen_device_streams_gpu(void *d_buffers_, uint64_t n_streams, uint64_t n
 
         for (uint64_t j = 0; j < d_buffers->n_streams; j++) {
             StreamData &sd = d_buffers->streamsData[gpu_stream_start + j];
-            sd.initialize(maxProofSize, d_buffers->my_gpu_ids[i], j, false, merkleTreeArity);
+            sd.initialize(maxProofSize, d_buffers->my_gpu_ids[i], j, false);
             sd.auxTraceCapacity = auxTraceSizes[j];
         }
 
         for (uint64_t j = 0; j < d_buffers->n_recursive_streams; j++) {
             StreamData &sd = d_buffers->streamsData[gpu_stream_start + d_buffers->n_streams + j];
-            sd.initialize(maxProofSize, d_buffers->my_gpu_ids[i], j, true, merkleTreeArity);
+            sd.initialize(maxProofSize, d_buffers->my_gpu_ids[i], j, true);
             sd.auxTraceCapacity = maxSizeProverBufferAggregation;
         }
     }
@@ -2645,31 +2617,8 @@ void calculate_const_tree_fixed_gpu(void *pSetupCtx_, uint64_t airgroupId, uint6
 
    
 
-void init_gpu_setup_gpu(uint64_t arity) {
-    int deviceId;
-    CHECKCUDAERR(cudaGetDevice(&deviceId));
-    cudaSetDevice(deviceId);
-    uint32_t my_gpu_ids[1] = {(uint32_t)deviceId};
-
-    // Initialize Poseidon1 + Poseidon2 GPU constants unconditionally.
-    switch (arity) {
-        case 2:
-            PoseidonGoldilocksGPU<8>::initConstants(my_gpu_ids, 1);
-            Poseidon2GoldilocksGPU<8>::initConstants(my_gpu_ids, 1);
-            break;
-        case 3:
-            PoseidonGoldilocksGPU<12>::initConstants(my_gpu_ids, 1);
-            Poseidon2GoldilocksGPU<12>::initConstants(my_gpu_ids, 1);
-            break;
-        case 4:
-            PoseidonGoldilocksGPU<16>::initConstants(my_gpu_ids, 1);
-            Poseidon2GoldilocksGPU<16>::initConstants(my_gpu_ids, 1);
-            break;
-        default:
-            zklog.error("init_gpu_setup_gpu: supports merkle tree arity 2, 3 or 4");
-            exit(1);
-    }
-}
+// Uploads the hash family's device constants: blake3 has none.
+void init_gpu_setup_gpu(uint64_t) {}
 
 void prepare_blocks_gpu(uint64_t *pol, uint64_t N, uint64_t nCols, void *unified_buffer_gpu) {
     gl64_t *d_pol;
@@ -2712,7 +2661,7 @@ void write_custom_commit_gpu(void* root, uint64_t arity, uint64_t nBits, uint64_
     uint64_t NExtended = 1 << nBitsExt;
 
     // Not allocating: only numNodes is wanted, the tree itself stays on the device.
-    MerkleTreeGL mt(arity, 0, true, NExtended, nCols);
+    MerkleTreeGL mt(arity, 0, NExtended, nCols);
 
     uint64_t treeSize = (NExtended * nCols) + mt.numNodes;
 
@@ -2776,7 +2725,7 @@ void calculate_const_tree_gpu(void *pStarkInfo, void *pConstPolsAddress, void *p
 
     uint64_t N = 1 << starkInfo.starkStruct.nBits;
     uint64_t NExtended = 1 << starkInfo.starkStruct.nBitsExt;
-    MerkleTreeGL mt(starkInfo.starkStruct.merkleTreeArity, starkInfo.starkStruct.lastLevelVerification, true, NExtended, starkInfo.nConstants);
+    MerkleTreeGL mt(starkInfo.starkStruct.merkleTreeArity, starkInfo.starkStruct.lastLevelVerification, NExtended, starkInfo.nConstants);
     uint64_t treeSize = (NExtended * starkInfo.nConstants) + mt.numNodes;
 
     Goldilocks::Element* d_fixedPols;
@@ -2970,9 +2919,11 @@ static_assert(STREAM_COMMIT_HOST_WIDTH_WORDS >= SC_MAX_COLS, "a slot's pinned wi
 // The slot kernels for the active hash family.
 static StreamCommitHash streamCommitHashFor(HashFamily f) {
     switch (f) {
-        case HashFamily::Blake3:    return StreamCommitHash::Blake3;
-        case HashFamily::Poseidon2: return StreamCommitHash::Poseidon2;
-        default:                    return StreamCommitHash::Poseidon1;
+        case HashFamily::Blake3: return StreamCommitHash::Blake3;
+        default:
+            zklog.error(std::string("No slot-commit kernels for hash family ") + toString(f));
+            exitProcess();
+            exit(-1);
     }
 }
 
@@ -3362,7 +3313,7 @@ static void slotCommitChunkHook(uint64_t *dst, uint32_t c0, uint32_t cc, uint64_
 
 // Commit a bit-packed witness on streaming-commit slot `slotIdx` (global: slot j of GPU gl):
 // upload, chunked unpack+LDE+sponge absorb, node reduction, root (4 u64) to `root`.
-// Poseidon1/Poseidon2 arity 4 or blake3 arity 2 (family checked here, arity by the caller).
+// blake3 arity 2 (family checked here, arity by the caller).
 // Synchronous; safe to call concurrently on distinct slots, and while the
 // first GPU's buffer is borrowed by gpu-mops (touches only the slot).
 //
@@ -3387,11 +3338,10 @@ int64_t commit_witness_streaming_gpu(void *d_buffers_, uint64_t slotIdx,
     const uint32_t gl = (uint32_t)(slotIdx / d_buffers->streamCommitSlots);
     const uint64_t j = slotIdx % d_buffers->streamCommitSlots;
     const int gpu = (int)d_buffers->my_gpu_ids[gl];
-    // The slot pipeline has kernels for Poseidon1 and Poseidon2 W=16 (arity 4) and blake3
-    // (arity 2) -- the caller checks the arity, this checks the family.
+    // The slot pipeline has kernels for blake3 (arity 2) -- the caller checks the arity, this
+    // checks the family.
     const HashFamily scFamily = get_hash_family();
-    if (scFamily != HashFamily::Poseidon1 && scFamily != HashFamily::Poseidon2 &&
-        scFamily != HashFamily::Blake3) return -15;
+    if (scFamily != HashFamily::Blake3) return -15;
 
     StreamCommitDims dims{nBits, nBitsExt, nCols, wordsPerRow};
 

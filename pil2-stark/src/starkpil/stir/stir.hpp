@@ -63,7 +63,6 @@ struct StirParams
     // Commitment geometry, shared with the rest of the STARK.
     uint64_t merkleTreeArity;
     uint64_t lastLevelVerification;
-    bool merkleTreeCustom;
     uint64_t transcriptArity;
     bool hashCommits;   // absorb hash(p) instead of p into the transcript
 
@@ -83,7 +82,6 @@ inline StirParams stirParamsFromStarkInfo(const StarkInfo &starkInfo)
     params.grindingBitsQueries = stir.grindingBitsQueries;
     params.merkleTreeArity = starkInfo.starkStruct.merkleTreeArity;
     params.lastLevelVerification = starkInfo.starkStruct.lastLevelVerification;
-    params.merkleTreeCustom = starkInfo.starkStruct.merkleTreeCustom;
     params.transcriptArity = starkInfo.starkStruct.transcriptArity;
     params.hashCommits = starkInfo.starkStruct.hashCommits;
     return params;
@@ -189,7 +187,7 @@ void STIR<ElementType>::prove(StirProof<ElementType> &proof, const StirParams &p
     for (uint64_t i = 0; i < M; i++)
     {
         Domain Li = math.L(i);
-        trees[i] = new MerkleTreeType(params.merkleTreeArity, params.lastLevelVerification, params.merkleTreeCustom, Li.size() >> params.logFoldingFactors[i], math.k(i) * FIELD_EXTENSION, true, true);
+        trees[i] = new MerkleTreeType(params.merkleTreeArity, params.lastLevelVerification, Li.size() >> params.logFoldingFactors[i], math.k(i) * FIELD_EXTENSION, true, true);
     }
 
     // Sample the t_{i−1} shift queries of iteration i. As in FRI, a query is a uniform index of
@@ -208,7 +206,7 @@ void STIR<ElementType>::prove(StirProof<ElementType> &proof, const StirParams &p
         grinding(nonce, (const uint64_t *)&c[0], params.grindingBitsQueries[i - 1]);
         proof.nonces[i - 1] = nonce;
 
-        TranscriptType transcriptQueries(params.transcriptArity, params.merkleTreeCustom);
+        TranscriptType transcriptQueries;
         transcriptQueries.put(&c[0], FIELD_EXTENSION);
         transcriptQueries.put((Goldilocks::Element *)&nonce, 1);
 
@@ -309,7 +307,7 @@ void STIR<ElementType>::prove(StirProof<ElementType> &proof, const StirParams &p
     }
     else
     {
-        TranscriptType transcriptHash(params.transcriptArity, params.merkleTreeCustom);
+        TranscriptType transcriptHash;
         transcriptHash.put(proof.finalPol.data(), proof.finalPol.size());
         ElementType hash[HASH_SIZE];
         transcriptHash.getState(hash);
@@ -403,7 +401,7 @@ bool STIR<ElementType>::verify(const StirProof<ElementType> &proof, const StirPa
         uint64_t nonce = proof.nonces[i - 1];
         if (checkGrinding && !checkGrinding((const uint64_t *)&c[0], nonce, params.grindingBitsQueries[i - 1])) return false;
 
-        TranscriptType transcriptQueries(params.transcriptArity, params.merkleTreeCustom);
+        TranscriptType transcriptQueries;
         transcriptQueries.put(&c[0], FIELD_EXTENSION);
         transcriptQueries.put((Goldilocks::Element *)&nonce, 1);
         raw.assign(params.numQueries[i - 1], 0);
@@ -433,7 +431,7 @@ bool STIR<ElementType>::verify(const StirProof<ElementType> &proof, const StirPa
         std::vector<Goldilocks::Element> values(k * FIELD_EXTENSION);
         for (uint64_t e = 0; e < values.size(); e++) values[e] = mkp.v[e][0];
 
-        MerkleTreeType mt(params.merkleTreeArity, params.lastLevelVerification, params.merkleTreeCustom, nLeaves, k * FIELD_EXTENSION);
+        MerkleTreeType mt(params.merkleTreeArity, params.lastLevelVerification, nLeaves, k * FIELD_EXTENSION);
         std::vector<std::vector<ElementType>> siblings = mkp.mp;
         std::vector<ElementType> root = tree.root, level = tree.last_levels;
         if (level.empty()) level.resize(nFieldElements);   // unused when lastLevelVerification == 0
@@ -541,7 +539,7 @@ bool STIR<ElementType>::verify(const StirProof<ElementType> &proof, const StirPa
     }
     else
     {
-        TranscriptType transcriptHash(params.transcriptArity, params.merkleTreeCustom);
+        TranscriptType transcriptHash;
         std::vector<Goldilocks::Element> copy(proof.finalPol.begin(), proof.finalPol.end());
         transcriptHash.put(copy.data(), copy.size());
         ElementType hash[HASH_SIZE];

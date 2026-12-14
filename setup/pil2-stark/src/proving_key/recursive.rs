@@ -1184,7 +1184,7 @@ mod batch_fit_tests {
             "evMap": [{}], "challengesMap": [{"stage": 2}], "airValuesMap": [],
             "starkStruct": {
                 "nBits": 8, "nBitsExt": 9, "merkleTreeArity": 2, "transcriptArity": 2,
-                "merkleTreeCustom": false, "verificationHashType": "GL",
+                "verificationHashType": "GL",
                 "lastLevelVerification": 4, "hashCommits": true,
                 "foldingFactors": [4], "logDegrees": [8, 4], "logDomainSizes": [9, 5],
                 "numQueries": n_queries, "grindingBitsQueries": 24

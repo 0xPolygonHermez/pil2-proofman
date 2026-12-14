@@ -514,7 +514,6 @@ extern "C" {
         node_rank: u32,
         node_size: u32,
         numa_nodes: *const i32,
-        arity: u32,
         max_n_bits_ext: u32,
     ) -> *mut ::std::os::raw::c_void;
 
@@ -587,7 +586,6 @@ extern "C" {
         auxTraceSizes: *const u64,
         maxSizeProverBufferAggregation: u64,
         maxProofSize: u64,
-        merkle_tree_arity: u64,
     ) -> u64;
 
     pub fn alloc_device_large_buffers(

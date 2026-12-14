@@ -3,7 +3,7 @@
 
 #include "goldilocks_base_field.hpp"
 #include "goldilocks_cubic_extension.hpp"
-#include "poseidon2_goldilocks.hpp"
+#include "blake3_goldilocks.hpp"  // HASH_SIZE
 #include "stark_info.hpp"
 #include <vector>
 #include "nlohmann/json.hpp"

@@ -29,7 +29,6 @@ void buildConstTree(const string constFile, const string starkInfoFile, const st
     uint64_t nPols = starkInfoJson["nConstants"];
     std::string verificationHashType = starkInfoJson["starkStruct"]["verificationHashType"];
     uint64_t arity = starkInfoJson["starkStruct"]["merkleTreeArity"];
-    bool custom = starkInfoJson["starkStruct"]["merkleTreeCustom"].get<bool>();
     if (verificationHashType != "GL") {
         throw runtime_error("Invalid Hash Type: " + verificationHashType);
     }
@@ -53,7 +52,7 @@ void buildConstTree(const string constFile, const string starkInfoFile, const st
 
     TimerStart(MERKELIZE_CONST_TREE);
     Goldilocks::Element root[4];
-    MerkleTreeGL mt(arity, lastLevelVerification, custom, NExtended, nPols);
+    MerkleTreeGL mt(arity, lastLevelVerification, NExtended, nPols);
     Goldilocks::Element *buffNodes = new Goldilocks::Element[mt.numNodes];
     mt.setSource(pConstPolsExt);
     mt.setNodes(buffNodes);

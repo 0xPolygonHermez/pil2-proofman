@@ -33,7 +33,6 @@ void StarkInfo::load(json j)
     }
     starkStruct.merkleTreeArity = j["starkStruct"]["merkleTreeArity"];
     starkStruct.transcriptArity = j["starkStruct"]["transcriptArity"];
-    starkStruct.merkleTreeCustom = j["starkStruct"]["merkleTreeCustom"];
     starkStruct.lastLevelVerification = j["starkStruct"]["lastLevelVerification"];
     if(j["starkStruct"].contains("hashCommits")) {
         starkStruct.hashCommits = j["starkStruct"]["hashCommits"];
@@ -576,7 +575,7 @@ void StarkInfo::setMapOffsets() {
 
     if(gpu) {
         mapOffsets[std::make_pair("const", true)] = mapTotalN;
-        MerkleTreeGL mt(starkStruct.merkleTreeArity, starkStruct.lastLevelVerification, starkStruct.merkleTreeCustom, NExtended, nConstants);
+        MerkleTreeGL mt(starkStruct.merkleTreeArity, starkStruct.lastLevelVerification, NExtended, nConstants);
         uint64_t constTreeSize = (NExtended * nConstants) + numNodes;
         mapTotalN += alignRegion(constTreeSize);
 

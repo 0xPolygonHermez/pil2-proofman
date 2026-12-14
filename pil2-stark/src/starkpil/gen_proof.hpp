@@ -84,7 +84,7 @@ void genProof(SetupCtx& setupCtx, uint64_t airgroupId, uint64_t airId, uint64_t 
     
     ExpressionsPack expressionsCtx(setupCtx, &proverHelpers);
 
-    TranscriptGL transcript(setupCtx.starkInfo.starkStruct.transcriptArity, setupCtx.starkInfo.starkStruct.merkleTreeCustom);
+    TranscriptGL transcript;
 
     // The NTT scratch is a property of the setup, not of the transcript mode: a recursion air
     // reserves no buff_helper, while a wide basic air must not malloc one per stage instead.
@@ -319,7 +319,7 @@ void genProof(SetupCtx& setupCtx, uint64_t airgroupId, uint64_t airId, uint64_t 
 
         runGrinding(nonce, (uint64_t *)challenge, setupCtx.starkInfo.starkStruct.grindingBitsQueries);
 
-        TranscriptGL transcriptPermutation(setupCtx.starkInfo.starkStruct.transcriptArity, setupCtx.starkInfo.starkStruct.merkleTreeCustom);
+        TranscriptGL transcriptPermutation;
         starks.addTranscriptGL(transcriptPermutation, challenge, FIELD_EXTENSION);
         starks.addTranscriptGL(transcriptPermutation, (Goldilocks::Element *)&nonce, 1);
         transcriptPermutation.getPermutations(queriesL0, setupCtx.starkInfo.starkStruct.nQueries, setupCtx.starkInfo.starkStruct.logDomainSizes[0]);

@@ -601,7 +601,7 @@ void load_custom_commit(void *pSetup, uint64_t commitId, void *buffer, char *buf
     unpackRowsBits(&blob[1 + nCols], (uint64_t *)base, N, nCols, &blob[1], wordsPerRow);
 
     // Same three calls write_custom_commit_cpu makes, so the root the caller read still matches.
-    MerkleTreeGL mt(arity, 0, true, NExtended, nCols);
+    MerkleTreeGL mt(arity, 0, NExtended, nCols);
     mt.setSource(extended);
     mt.setNodes(&extended[NExtended * nCols]);
     NTT_Goldilocks ntt(N);
@@ -614,7 +614,7 @@ void write_custom_commit_cpu(void* root, uint64_t arity, uint64_t nBits, uint64_
     uint64_t N = 1 << nBits;
     uint64_t NExtended = 1 << nBitsExt;
 
-    MerkleTreeGL mt(arity, 0, true, NExtended, nCols, true, true);
+    MerkleTreeGL mt(arity, 0, NExtended, nCols, true, true);
 
     NTT_Goldilocks ntt(N);
     ntt.LDE(mt.source, (Goldilocks::Element *)buffer, NExtended, N, nCols);
@@ -678,7 +678,7 @@ uint64_t commit_witness_cpu(void *pSetupCtx_, void *params_, uint64_t instanceId
 
     uint64_t nCols = setupCtx->starkInfo.mapSectionsN["cm1"];    
 
-    MerkleTreeGL mt(setupCtx->starkInfo.starkStruct.merkleTreeArity, setupCtx->starkInfo.starkStruct.lastLevelVerification, true, NExtended, nCols);
+    MerkleTreeGL mt(setupCtx->starkInfo.starkStruct.merkleTreeArity, setupCtx->starkInfo.starkStruct.lastLevelVerification, NExtended, nCols);
 
     uint64_t offset_src = setupCtx->starkInfo.mapOffsets[std::make_pair("cm1", false)];
     uint64_t offset_dst = setupCtx->starkInfo.mapOffsets[std::make_pair("cm1", true)];
@@ -835,7 +835,7 @@ uint64_t gen_proof_cpu(void *pSetupCtx, uint64_t airgroupId, uint64_t airId, uin
 }
 // Recursive proof
 // ================================================================================= 
-void *gen_device_buffers_cpu(uint32_t node_rank, uint32_t node_size, const int32_t* numa_nodes, uint32_t arity, uint32_t max_n_bits_ext)
+void *gen_device_buffers_cpu(uint32_t node_rank, uint32_t node_size, const int32_t* numa_nodes, uint32_t max_n_bits_ext)
 {
     DeviceCommitBuffersCPU *d_buffers = new DeviceCommitBuffersCPU();
     return (void *)d_buffers;

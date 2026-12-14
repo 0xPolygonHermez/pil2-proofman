@@ -267,12 +267,6 @@ mod tests {
         run_setup_snark(&opts).unwrap_or_else(|e| panic!("setup-snark for pilfflonk: {e:#}"));
 
         let dir = Path::new(&build_dir);
-        let starkinfo: Value = serde_json::from_str(
-            &fs::read_to_string(dir.join("provingKeySnark/recursivef/recursivef.starkinfo.json")).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(starkinfo["starkStruct"]["merkleTreeCustom"], true);
-
         let circuit = fs::read_to_string(dir.join("circom/final.circom")).unwrap();
         let head: Vec<&str> = circuit.lines().take(2).collect();
         assert_eq!(head, ["pragma circom 2.1.0;", "pragma custom_templates;"]);

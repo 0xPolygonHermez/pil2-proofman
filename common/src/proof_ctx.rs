@@ -1456,7 +1456,6 @@ impl<F: PrimeField64> ProofCtx<F> {
             self.mpi_ctx.node_rank as u32,
             self.mpi_ctx.node_n_processes as u32,
             &self.mpi_ctx.numa_nodes,
-            self.global_info.transcript_arity as u32,
             sctx.max_n_bits_ext as u32,
         )));
 
@@ -1790,7 +1789,6 @@ impl<F: PrimeField64> ProofCtx<F> {
             n_recursive_streams_per_gpu as u64,
             recursive_stream_size as u64,
             max_pinned_proof_size,
-            self.global_info.transcript_arity as u64,
         );
 
         self.aggregation_const_words = total_const_area_aggregation;

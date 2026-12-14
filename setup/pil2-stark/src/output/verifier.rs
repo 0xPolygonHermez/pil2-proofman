@@ -56,8 +56,7 @@ fn prepare_verifier_rust(
             );
         }
     }
-    // Leaf + compression hashes follow the Merkle tree arity; the transcript hash
-    // follows the (fixed, arity-4) transcript arity; grinding is a fixed-width hash.
+    // Leaf + compression hashes follow the Merkle tree arity; grinding is a fixed-width hash.
     let merkle_arity = stark_info.stark_struct.merkle_tree_arity;
     let merkle_hash_type = hash_family::rust_hash_type(hash_id, merkle_arity as u64);
     // The transcript CONSTRUCTION, not a hash to wrap in a sponge: BLAKE3's is not a sponge.

@@ -89,7 +89,6 @@ public:
     string verificationHashType;
     uint64_t lastLevelVerification;
     uint64_t merkleTreeArity;
-    bool merkleTreeCustom;
     uint64_t transcriptArity;
     uint64_t grindingBitsQueries = 0; // FRI-only grinding (proof-of-work) budget on the query phase; 0 for STIR (see stir.grindingBitsQueries)
 

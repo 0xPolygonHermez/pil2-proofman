@@ -154,13 +154,10 @@ pub fn get_n_publics_c(p_stark_info: *mut c_void) -> u64 {
 }
 
 pub fn set_hash_family_c(family: &str) {
+    // 3 is HashFamily::Blake3 in the C++ ABI; 1 and 2 were the retired Poseidon families.
     let fam: u8 = match family {
-        "Poseidon1" => 1,
-        "Poseidon2" => 2,
         "blake3" => 3,
-        other => panic!(
-            "set_hash_family_c: unknown hash family {other:?} (expected \"Poseidon1\", \"Poseidon2\" or \"blake3\")"
-        ),
+        other => panic!("set_hash_family_c: unsupported hash family {other:?} (expected \"blake3\")"),
     };
     unsafe { set_hash_family(fam) }
 }
@@ -1180,7 +1177,6 @@ pub fn gen_device_buffers_c(
     node_rank: u32,
     node_n_processes: u32,
     numa_nodes: &[i32],
-    arity: u32,
     max_n_bits_ext: u32,
 ) -> *mut ::std::os::raw::c_void {
     debug_assert!(
@@ -1189,7 +1185,7 @@ pub fn gen_device_buffers_c(
         numa_nodes.len(),
         node_n_processes
     );
-    unsafe { gen_device_buffers(node_rank, node_n_processes, numa_nodes.as_ptr(), arity, max_n_bits_ext) }
+    unsafe { gen_device_buffers(node_rank, node_n_processes, numa_nodes.as_ptr(), max_n_bits_ext) }
 }
 
 pub fn use_packed_trace_c(d_commit_buffers: *mut ::std::os::raw::c_void, packed_trace: bool) {
@@ -1217,7 +1213,6 @@ pub fn gen_device_streams_c(
     n_recursive_streams: u64,
     max_size_buffer_aggregation: u64,
     max_pinned_proof_size: u64,
-    merkle_tree_arity: u64,
 ) -> u64 {
     unsafe {
         gen_device_streams(
@@ -1227,7 +1222,6 @@ pub fn gen_device_streams_c(
             aux_trace_sizes.as_ptr(),
             max_size_buffer_aggregation,
             max_pinned_proof_size,
-            merkle_tree_arity,
         )
     }
 }

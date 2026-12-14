@@ -8,8 +8,7 @@
 // Only the multiplicity sink differs. A CPU thread owns a private 1.5 MB Multiplicities and
 // reduces once at the end; a thread here is a single band among thousands, so it adds atomically.
 //
-// That sharing is a luxury of BLAKE3's tiny constants and matching shape -- see the note in
-// gate_bands_poseidon_gpu.cuh for why Poseidon cannot do the same.
+// That sharing is a luxury of BLAKE3's tiny constants and matching shape.
 
 #include <cstdint>
 #include <cstdio>

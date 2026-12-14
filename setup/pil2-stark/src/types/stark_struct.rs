@@ -12,8 +12,6 @@ pub struct StarkSettings {
     #[serde(default)]
     pub merkle_tree_arity: Option<usize>,
     #[serde(default)]
-    pub merkle_tree_custom: Option<bool>,
-    #[serde(default)]
     pub last_level_verification: Option<usize>,
     #[serde(default)]
     pub hash_commits: Option<bool>,
@@ -116,9 +114,6 @@ impl StarkStructsConfig {
         if s.merkle_tree_arity.is_some() {
             fixed.push("merkleTreeArity");
         }
-        if s.merkle_tree_custom.is_some() {
-            fixed.push("merkleTreeCustom");
-        }
         if s.verification_hash_type.is_some() {
             fixed.push("verificationHashType");
         }
@@ -183,7 +178,6 @@ pub struct StarkStruct {
     pub n_bits_ext: usize,
     pub merkle_tree_arity: usize,
     pub transcript_arity: usize,
-    pub merkle_tree_custom: bool,
     pub hash_commits: bool,
     pub verification_hash_type: String,
     pub last_level_verification: usize,
@@ -587,7 +581,7 @@ pub fn generate_stark_struct(settings: &StarkSettings, n_bits: usize, hash: &str
         }
     });
 
-    let (merkle_tree_arity, transcript_arity, merkle_tree_custom, hash_commits, last_level_verification, pow_bits) = {
+    let (merkle_tree_arity, transcript_arity, hash_commits, last_level_verification, pow_bits) = {
         let family_arity = proofman_common::hash_family::merkle_tree_arity(hash) as usize;
         let mta = if proofman_common::hash_family::has_forced_tree_geometry(hash) {
             if let Some(requested) = settings.merkle_tree_arity {
@@ -609,7 +603,7 @@ pub fn generate_stark_struct(settings: &StarkSettings, n_bits: usize, hash: &str
         let llv = settings
             .last_level_verification
             .unwrap_or_else(|| default_last_level_verification(mta, n_bits + initial_blowup_factor));
-        (mta, proofman_common::hash_family::transcript_arity(hash) as usize, true, true, llv, pb)
+        (mta, proofman_common::hash_family::transcript_arity(hash) as usize, true, llv, pb)
     };
 
     let n_bits_ext = n_bits + initial_blowup_factor;
@@ -695,7 +689,6 @@ pub fn generate_stark_struct(settings: &StarkSettings, n_bits: usize, hash: &str
         n_bits_ext,
         merkle_tree_arity,
         transcript_arity,
-        merkle_tree_custom,
         hash_commits,
         verification_hash_type,
         last_level_verification,
@@ -781,7 +774,6 @@ mod tests {
         assert_eq!(ss.verification_hash_type, "GL");
         assert_eq!(ss.merkle_tree_arity, 2); // blake3 family default
         assert_eq!(ss.transcript_arity, 2);
-        assert!(ss.merkle_tree_custom);
         assert!(ss.hash_commits);
         assert_eq!(ss.low_degree_test.expect_fri("test").grinding_bits_queries, 24);
         // blake3 is arity 2, so a 16-node bottom level is 4 levels.
@@ -836,7 +828,6 @@ mod tests {
         let ss = generate_stark_struct(&StarkSettings::default(), 20, "blake3");
         assert_eq!(ss.merkle_tree_arity, 2);
         assert_eq!(ss.transcript_arity, 2);
-        assert!(ss.merkle_tree_custom);
     }
 
     #[test]

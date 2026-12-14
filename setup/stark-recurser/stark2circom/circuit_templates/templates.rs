@@ -27,7 +27,6 @@ use super::calculate_hashes::gen_calculate_hashes;
 use super::verify_global_challenge::gen_verify_global_challenge;
 use super::verify_global_constraints::gen_verify_global_constraints;
 use super::CircomGenOptions;
-use crate::stark2circom::circom_verifier::bn128::uses_custom_templates;
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
@@ -100,10 +99,7 @@ pub fn gen_recursion_final(
     let stark_signals = define_stark_inputs(stark_info, "", &def_opts);
     let stark_assign = assign_stark_inputs("sV", "", stark_info, &def_opts, &EnableInput::None);
 
-    // The circuit includes the recursivef's verifier: when that one uses custom templates, circom
-    // wants the pragma here too, and the publics hash takes the verifier's LessThanGoldilocks.
-    let custom_templates = uses_custom_templates(stark_info);
-    let sha256_template = publics.map(|p| gen_get_sha256_inputs(p, custom_templates)).unwrap_or_default();
+    let sha256_template = publics.map(gen_get_sha256_inputs).unwrap_or_default();
     let n_publics = stark_info["nPublics"].as_u64().unwrap_or(0) as usize;
     // Incoming `publics` = [rootCVadcopFinal(4) | is_vadcop_final_proof(1) | real publics].
     // rootC takes the first 4, the flag the next 1, and the remaining
@@ -112,7 +108,6 @@ pub fn gen_recursion_final(
     let n_publics_proof = n_publics.saturating_sub(5);
 
     let mut ctx = TeraCtx::new();
-    ctx.insert("custom_templates", &custom_templates);
     ctx.insert("verifier_filenames", verifier_filenames);
     ctx.insert("sha256_template", &sha256_template);
     ctx.insert("stark_signals", &stark_signals);
@@ -697,9 +692,8 @@ mod tests {
     use proofman_fields::Bn128;
     use serde_json::json;
 
-    /// A recursivef starkinfo, whose trees are custom or not, with what the final circuit and the
-    /// head of its verifier read.
-    fn recursivef_stark_info(merkle_tree_custom: bool) -> Value {
+    /// A recursivef starkinfo, with what the final circuit and the head of its verifier read.
+    fn recursivef_stark_info() -> Value {
         json!({
             "starkStruct": {
                 "verificationHashType": "GL",
@@ -708,7 +702,6 @@ mod tests {
                 "nBitsExt": 10,
                 "grindingBitsQueries": 0,
                 "merkleTreeArity": 2,
-                "merkleTreeCustom": merkle_tree_custom,
                 "lastLevelVerification": 0,
                 "hashCommits": false,
                 "foldingFactors": [4],
@@ -733,8 +726,8 @@ mod tests {
         })
     }
 
-    /// The final circuit around a recursivef whose trees are custom or not.
-    fn final_circuit(merkle_tree_custom: bool) -> String {
+    /// The final circuit around a recursivef.
+    fn final_circuit() -> String {
         let opts = CircomGenOptions {
             airgroup_id: None,
             has_compressor: false,
@@ -744,12 +737,12 @@ mod tests {
             batch_size: 1,
         };
         let verifiers = ["recursivef.verifier.circom".to_string()];
-        gen_recursion_final(&recursivef_stark_info(merkle_tree_custom), &verifiers, Some(&Value::Null), &opts).unwrap()
+        gen_recursion_final(&recursivef_stark_info(), &verifiers, Some(&Value::Null), &opts).unwrap()
     }
 
     #[test]
-    fn final_declares_custom_templates_for_custom_trees() {
-        let out = final_circuit(true);
+    fn final_declares_custom_templates() {
+        let out = final_circuit();
         assert!(
             out.starts_with(
                 "pragma circom 2.1.0;\npragma custom_templates;\n\n    include \"recursivef.verifier.circom\";\n"
@@ -758,15 +751,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn final_without_custom_trees_is_unchanged() {
-        let out = final_circuit(false);
-        assert!(
-            out.starts_with("pragma circom 2.1.0;\n\n    include \"recursivef.verifier.circom\";\n"),
-            "out:\n{out}"
-        );
-        assert!(!out.contains("custom_templates"), "out:\n{out}");
-    }
 
     /// The project's verifier of a program whose publics end with its verification key, extending
     /// `verifier`.
@@ -791,7 +775,7 @@ mod tests {
         }
     }
 
-    /// The include graph of the final circuit around a recursivef with custom trees, which circom
+    /// The include graph of the final circuit around a recursivef, which circom
     /// checks before anything else: every file on the way to a custom template declares
     /// `pragma custom_templates;` (CG04 otherwise), and no template is defined twice (T2008). The
     /// final circuit's head (its pragmas, the verifier's include and the publics hash, with its own
@@ -814,13 +798,13 @@ mod tests {
         let circom = root.join("setup/circom").join(if cfg!(target_os = "macos") { "circom_mac" } else { "circom" });
         let libraries = Path::new(env!("CARGO_MANIFEST_DIR")).join("stark2circom/circom_verifier");
 
-        let stark_info = recursivef_stark_info(true);
+        let stark_info = recursivef_stark_info();
         let verifier_info = json!({ "qVerifier": { "code": [] }, "queryVerifier": { "code": [] } });
         let opts = Pil2CircomOptions { skip_main: true, hash: "blake3".into(), ..Pil2CircomOptions::default() };
         let root_c = ["1".to_string(), "0".to_string(), "0".to_string(), "0".to_string()];
         let verifier = gen_stark_verifier_bn128_blake3(Some(&root_c), &stark_info, &verifier_info, &opts).unwrap();
         let verifier_head = &verifier[..verifier.find("\ntemplate ").expect("a template in the verifier")];
-        let circuit = final_circuit(true);
+        let circuit = final_circuit();
         let circuit_head = &circuit[..circuit.find("template Main()").expect("the final circuit's Main")];
 
         let dir = std::env::temp_dir().join(format!("custom_final_includes_{}", std::process::id()));
@@ -890,7 +874,7 @@ mod recursive1_batch_tests {
             "customCommits": [], "evMap": [{}], "airValuesMap": [], "challengesMap": [],
             "starkStruct": {
                 "nBits": 10, "nBitsExt": 11, "merkleTreeArity": 2, "transcriptArity": 2,
-                "merkleTreeCustom": false, "verificationHashType": "GL",
+                "verificationHashType": "GL",
                 "lastLevelVerification": 4, "hashCommits": true,
                 "foldingFactors": [6], "logDegrees": [10, 4], "logDomainSizes": [11, 5],
                 "numQueries": 8, "grindingBitsQueries": 24
@@ -1055,7 +1039,7 @@ mod solidity_version_tests {
             "customCommits": [], "evMap": [{}], "airValuesMap": [], "challengesMap": [],
             "starkStruct": {
                 "nBits": 10, "nBitsExt": 11, "merkleTreeArity": 2, "transcriptArity": 2,
-                "merkleTreeCustom": false, "verificationHashType": "GL",
+                "verificationHashType": "GL",
                 "lastLevelVerification": 4, "hashCommits": true,
                 "foldingFactors": [6], "logDegrees": [10, 4], "logDomainSizes": [11, 5],
                 "numQueries": 8, "grindingBitsQueries": 24

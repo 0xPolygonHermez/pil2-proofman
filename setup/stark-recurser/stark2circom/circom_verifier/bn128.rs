@@ -51,19 +51,8 @@ pub fn gen_stark_verifier_bn128_blake3(
     if !opts.skip_main {
         bail!("gen_stark_verifier_bn128_blake3: the verifier has no Main of its own (skip_main)");
     }
-    if !uses_custom_templates(stark_info) {
-        bail!("gen_stark_verifier_bn128_blake3: the blake3 gates are custom templates (merkleTreeCustom)");
-    }
     let ctx = build_tera_context(stark_info, verifier_info, opts, const_root)?;
     Tera::one_off(TEMPLATE_BN128, &ctx, false).map_err(|e| anyhow::anyhow!("Tera render error (BN128 blake3): {e}"))
-}
-
-/// Whether the BN128 verifier of `stark_info` is written with circom custom templates, the ones of
-/// `circuits.bn128/custom/`: exactly when its Merkle trees are custom. circom then wants
-/// `pragma custom_templates;` in every file on the include path to it, the circuit that includes
-/// the verifier as well.
-pub(crate) fn uses_custom_templates(stark_info: &Value) -> bool {
-    stark_info["starkStruct"]["merkleTreeCustom"].as_bool().unwrap_or(false)
 }
 
 // ── Tera context builder ──────────────────────────────────────────────────────
@@ -618,7 +607,6 @@ mod tests {
                 "nBitsExt": 17,
                 "grindingBitsQueries": 0,
                 "merkleTreeArity": 2,
-                "merkleTreeCustom": true,
                 "lastLevelVerification": llv,
                 "hashCommits": false,
                 "logDomainSizes": [10, 6]

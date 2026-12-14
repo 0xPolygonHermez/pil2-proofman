@@ -887,7 +887,7 @@ mod starkinfo_geometry_tests {
             "airValuesMap": [{"stage": 1}, {"stage": 2}, {"stage": null}],
             "starkStruct": {
                 "nBits": 10, "nBitsExt": 11, "merkleTreeArity": 2, "transcriptArity": 2,
-                "merkleTreeCustom": false, "verificationHashType": "GL",
+                "verificationHashType": "GL",
                 "lastLevelVerification": 4, "hashCommits": true,
                 "foldingFactors": [6], "logDegrees": [10, 4], "logDomainSizes": [11, 5],
                 "numQueries": 40, "grindingBitsQueries": 24

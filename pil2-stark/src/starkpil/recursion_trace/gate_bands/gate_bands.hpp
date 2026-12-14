@@ -16,15 +16,8 @@
 #include "../exec_layout.hpp"
 
 // Mirrors GateBandKind. Serialized, so these are a wire format: append, never renumber.
+// 1..=8 and 12 were the retired Poseidon kinds: never reuse them.
 enum GateBandKind : uint64_t {
-    GB_POSEIDON1_COMPRESSOR_SPONGE = 1,
-    GB_POSEIDON1_COMPRESSOR_COMPRESSION = 2,
-    GB_POSEIDON1_AGGREGATION_SPONGE = 3,
-    GB_POSEIDON1_AGGREGATION_COMPRESSION = 4,
-    GB_POSEIDON2_COMPRESSOR_SPONGE = 5,
-    GB_POSEIDON2_COMPRESSOR_COMPRESSION = 6,
-    GB_POSEIDON2_AGGREGATION_SPONGE = 7,
-    GB_POSEIDON2_AGGREGATION_COMPRESSION = 8,
     // 56-row blocks hosting LANES permutations. Neither LANES nor the band width is per band --
     // both are the air's, and both arrive packed in the band section's aux word: LANES in the low
     // 32 bits, the a[]/S[] band width in the high 32. The band is there because it is not a
@@ -35,72 +28,16 @@ enum GateBandKind : uint64_t {
     GB_BLAKE3_COMPRESS_PARENT = 11,
 };
 
-// Band geometry: a property of the setup type, not the family. A compressor band is 10 rows
-// with one chain slot, an aggregation band 5 rows with two; the family only picks which
-// permutation fills them. im[k] is the k-th snapshot, laid out in gate_bands_poseidon1.hpp.
 namespace gate_bands {
 
-constexpr int POS_W = 16;
-constexpr int POS_IM_GROUPS = 12;
-
-// Compressor: chain at a[30..45], anchors on row 5 with the tail spilling to a[18..23].
-constexpr int POS_ROWS = 10;
-constexpr int POS_COL_P = 30;
-constexpr int POS_ANCHOR_ROW = 5;
-constexpr int POS_ANCHOR_OVERFLOW_COL = 18;
-
-// Aggregation: two chains at a[16..31] and a[32..47], output at row 4, anchors on row 2
-// across chain 2 with the tail at a[9..14]. a[15] of the two middle rows holds the key, so
-// the tail deliberately stops short of it.
-constexpr int AGG_ROWS = 5;
-constexpr int AGG_COL_P1 = 16;
-constexpr int AGG_COL_P2 = 32;
-constexpr int AGG_OUT_ROW = 4;
-constexpr int AGG_ANCHOR_ROW = 2;
-constexpr int AGG_ANCHOR_OVERFLOW_COL = 9;
-
-// Compressor geometry, row offset -> snapshot group; -1 for the anchor row, which holds
-// partial-round anchors instead. BandSink::groupSlot walks the same mapping in reverse.
-// A function rather than an array so device code can use it without a __device__ copy.
-constexpr int pos_row_im(int row_off) {
-    switch (row_off) {
-        case 0: return 0;
-        case 1: return 1;
-        case 2: return 2;
-        case 3: return 3;
-        case 4: return 4;
-        case 5: return -1;   // anchor row
-        case 6: return 8;
-        case 7: return 9;
-        case 8: return 10;
-        case 9: return 11;
-        default: return -1;
-    }
-}
-
 // constexpr so device code can use these without a __device__ duplicate.
-constexpr bool is_compression(uint64_t kind) {
-    return kind == GB_POSEIDON1_COMPRESSOR_COMPRESSION || kind == GB_POSEIDON1_AGGREGATION_COMPRESSION
-        || kind == GB_POSEIDON2_COMPRESSOR_COMPRESSION || kind == GB_POSEIDON2_AGGREGATION_COMPRESSION;
-}
-
-constexpr bool is_aggregation(uint64_t kind) {
-    return kind == GB_POSEIDON1_AGGREGATION_SPONGE || kind == GB_POSEIDON1_AGGREGATION_COMPRESSION
-        || kind == GB_POSEIDON2_AGGREGATION_SPONGE || kind == GB_POSEIDON2_AGGREGATION_COMPRESSION;
-}
-
 constexpr bool is_blake3(uint64_t kind) {
     return kind >= GB_BLAKE3_NODE && kind <= GB_BLAKE3_COMPRESS_PARENT;
 }
 
-constexpr bool is_poseidon1(uint64_t kind) {
-    return kind >= GB_POSEIDON1_COMPRESSOR_SPONGE && kind <= GB_POSEIDON1_AGGREGATION_COMPRESSION;
-}
-
-// Every kind this build can expand. The predicates above would read an unrecognised one as a
-// Poseidon2 compressor band and fill it with the wrong permutation, so callers reject instead.
+// Every kind this build can expand; callers reject any other.
 constexpr bool is_known_kind(uint64_t kind) {
-    return kind >= GB_POSEIDON1_COMPRESSOR_SPONGE && kind <= GB_BLAKE3_COMPRESS_PARENT;
+    return is_blake3(kind);
 }
 
 // Which back-end expands a band. A setup is ONE hash family, so this is an air-wide property --
@@ -109,13 +46,13 @@ constexpr bool is_known_kind(uint64_t kind) {
 // unwritten rather than failing.
 enum class Family : uint64_t {
     None = 0,      // no bands at all
-    Poseidon = 1,  // P1 and P2 share a back-end: same geometry, different constants
+    // 1 was Poseidon: retired.
     Blake3 = 2,
     Mixed = 3,     // never valid; a band list must be one family
 };
 
 // Only meaningful for a kind `is_known_kind` accepts.
-constexpr Family family_of(uint64_t kind) { return is_blake3(kind) ? Family::Blake3 : Family::Poseidon; }
+constexpr Family family_of(uint64_t kind) { return is_blake3(kind) ? Family::Blake3 : Family::None; }
 
 inline Family family_of_bands(const uint64_t *b, uint64_t nBands) {
     Family f = Family::None;
@@ -127,11 +64,10 @@ inline Family family_of_bands(const uint64_t *b, uint64_t nBands) {
     return f;
 }
 
-// Rows a band of this kind occupies.
+// Rows a band of this kind occupies; 0 for a kind `is_known_kind` refuses.
 constexpr int BLAKE3_ROWS = 56;
 constexpr int band_rows(uint64_t kind) {
-    if (is_blake3(kind)) return BLAKE3_ROWS;
-    return is_aggregation(kind) ? AGG_ROWS : POS_ROWS;
+    return is_blake3(kind) ? BLAKE3_ROWS : 0;
 }
 
 // Layout version of the band section; `band_section` refuses one it does not know. Bump on any
@@ -154,7 +90,7 @@ struct BandsView {
     const uint64_t *bands = nullptr;
     uint64_t n = 0;
     uint64_t version = 0;
-    /// A per-air parameter the expander cannot infer: BLAKE3's LANES. Poseidon writes 0.
+    /// A per-air parameter the expander cannot infer: BLAKE3's LANES.
     uint64_t aux = 0;
     BandSection status = BandSection::Absent;
 };
@@ -162,7 +98,7 @@ struct BandsView {
 // The band section of an exec buffer: version, count, a per-air aux word, then
 // (row, kind, payload) per band.
 // The payload carries a per-block constant the expander cannot read off the witness trace --
-// BLAKE3's `flags`, which the AIR holds in a fixed column. Poseidon kinds write 0. `execWords` is
+// BLAKE3's `flags`, which the AIR holds in a fixed column. `execWords` is
 // the buffer's true length, which is how absence is detected -- the prefix alone is a complete
 // exec file. Where the section starts comes from the exec header, so this needs no trace width.
 inline BandsView band_section(const uint64_t *exec, uint64_t execWords) {
