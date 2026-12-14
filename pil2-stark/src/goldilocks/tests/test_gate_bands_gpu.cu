@@ -238,7 +238,7 @@ static void expectBlake3Matches(const uint64_t LANES, const uint64_t BLOCKS)
     for (uint64_t i = 0; i < b3::TABLE_SIZE; i++) tableTotal += device[i * nCols + Lseed.mul_table];
     for (uint64_t i = 0; i < b3::RANGE_SIZE; i++) rangeTotal += device[i * nCols + Lseed.mul_range];
     EXPECT_EQ(tableTotal, BLOCKS * LANES * (16 * b3::CLOCKS + 4 * 16));
-    EXPECT_EQ(rangeTotal, BLOCKS * LANES * 6 * b3::CLOCKS);
+    EXPECT_EQ(rangeTotal, BLOCKS * LANES * 4 * b3::CLOCKS);
 }
 
 TEST(GateBandsGPU, MatchesTheHostExpanderOnBlake3)
