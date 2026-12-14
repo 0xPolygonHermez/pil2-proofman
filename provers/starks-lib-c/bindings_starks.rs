@@ -398,7 +398,6 @@ extern "C" {
         pPublicInputs: *mut ::std::os::raw::c_void,
         proofBuffer: *mut u64,
         proof_file: *mut ::std::os::raw::c_char,
-        vadcop: bool,
         d_buffers: *mut ::std::os::raw::c_void,
         constPolsPath: *mut ::std::os::raw::c_char,
         constTreePath: *mut ::std::os::raw::c_char,

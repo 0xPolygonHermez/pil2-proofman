@@ -562,10 +562,10 @@ pub unsafe fn generate_recursive_proof<F: PrimeField64>(
         witness.air_id
     );
 
-    let (airgroup_id, air_id, instance_id, vadcop) = if is_final_layer(&witness.proof_type) {
-        (0, 0, 0, false)
+    let (airgroup_id, air_id, instance_id) = if is_final_layer(&witness.proof_type) {
+        (0, 0, 0)
     } else {
-        (witness.airgroup_id, witness.air_id, witness.global_idx.unwrap(), true)
+        (witness.airgroup_id, witness.air_id, witness.global_idx.unwrap())
     };
 
     let setup = setups.get_setup(airgroup_id, air_id, &witness.proof_type)?;
@@ -629,7 +629,6 @@ pub unsafe fn generate_recursive_proof<F: PrimeField64>(
         airgroup_id as u64,
         air_id as u64,
         instance_id as u64,
-        vadcop,
         pctx.get_device_buffers_ptr(),
         &setup.const_pols_path,
         &setup.const_pols_tree_path,
@@ -1250,7 +1249,6 @@ pub fn generate_recurser_aggregator_proof<F: PrimeField64>(
         0,
         0,
         0,
-        true,
         d_buffers,
         &setup.const_pols_path,
         &setup.const_pols_tree_path,

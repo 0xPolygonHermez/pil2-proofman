@@ -412,7 +412,6 @@ impl ProveAirCmd {
                 airgroup_id as u64,
                 air_id as u64,
                 0,
-                true,
                 pctx.get_device_buffers_ptr(),
                 &setup.const_pols_path,
                 &setup.const_pols_tree_path,
