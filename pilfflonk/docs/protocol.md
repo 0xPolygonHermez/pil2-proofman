@@ -235,8 +235,8 @@ Blinding is always on, in tests and CI too, so that every run has the same degre
   `s_b` the BLAKE2b-256 of the 8 bytes of `b` little-endian, keyed with the seed. Whoever knows the
   seed can remove the blinding, so a seeded proof is not zero-knowledge, and the CLI warns.
 
-Each element is uniform in `Fr`: 32 bytes read little-endian, the top two bits cleared, drawn again
-while not below `r`.
+Each element is uniform in `Fr`: 32 bytes read little-endian, the bits from `r`'s bit length up cleared
+(the top one on BLS12-381, the top two on BN254), drawn again while not below `r`.
 
 ## Transcript
 

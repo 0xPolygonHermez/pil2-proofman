@@ -37,6 +37,13 @@ fn curve_r_be() -> Vec<u8> {
     (proofman_pilfflonk::curve::Fr::NEG_ONE.as_canonical_biguint() + 1u32).to_bytes_be()
 }
 
+/// The bytes of a `pfsr` holding `n_g1` powers (pilfflonk/docs/formats.md, the SRS).
+fn srs_len(n_g1: usize) -> usize {
+    use proofman_pilfflonk::curve::FQ_BYTES;
+    use proofman_pilfflonk::field::{G1_BYTES, G2_BYTES};
+    12 + 3 * 12 + (56 + FQ_BYTES) + n_g1 * G1_BYTES + 2 * G2_BYTES
+}
+
 /// The commitment of the fixed `f` that packs `columns`, of 2^n_bits rows each, in that order, with
 /// the SRS of the key at `proving_key`: the C API's (`PilFflonkSrs::commit_fixed`), whose MSM the
 /// C++ tests check against ffiasm's (`make -C pil2-stark pilfflonk_test`).
@@ -494,7 +501,7 @@ fn it_writes_the_proving_key_of_the_fibonacci_fixture() {
 
     // The SRS: the 261 powers of Q's f, the largest of the layout.
     let srs = fs::read(gi.srs_path(&proving_key)).unwrap();
-    assert_eq!((&srs[..4], srs.len()), (&b"pfsr"[..], 12 + 3 * 12 + 88 + 261 * 64 + 2 * 128));
+    assert_eq!((&srs[..4], srs.len()), (&b"pfsr"[..], srs_len(261)));
 
     // A second run writes the same bytes.
     let before = contents(&proving_key);
@@ -582,7 +589,7 @@ fn it_writes_the_proving_key_of_the_fibonacci_fixture() {
         // The SRS holds the powers of the largest f.
         let largest = expected.iter().map(|f| f.4).max().unwrap();
         let srs = fs::read(gi.srs_path(&proving_key)).unwrap();
-        assert_eq!(srs.len() as u64, 12 + 3 * 12 + 88 + largest * 64 + 2 * 128);
+        assert_eq!(srs.len() as u64, srs_len(largest as usize) as u64);
         // Deterministic.
         let before = contents(&proving_key);
         let out = proofman_setup(&args);

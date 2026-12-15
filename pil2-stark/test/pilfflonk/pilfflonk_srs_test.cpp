@@ -364,7 +364,7 @@ void testPtauErrors() {
     sections = officialSections(9);
     sections[1].second.erase(sections[1].second.begin(), sections[1].second.begin() + 64); // [τ]₁ first
     writeBinFile(bad, "ptau", 1, sections);
-    expectThrows<FormatError>(fromPtau, "[1]₁ is not the generator (1, 2) of G1");
+    expectThrows<FormatError>(fromPtau, "[1]₁ is not the generator of G1");
     sections = officialSections(8);
     sections[2].second[128 + 64] ^= 1; // [τ]₂'s y
     writeBinFile(bad, "ptau", 1, sections);
@@ -489,7 +489,7 @@ void testSrsFileErrors() {
     expectPatched(SRS_G1 + 5 * 64 + 32, flipped(SRS_G1 + 5 * 64 + 32), "[τ^5]₁ is not a point of G1");
     const BytesFq q(Q_HEX);
     expectPatched(SRS_G1 + 7 * 64 + 32, Bytes(q.bytes, q.bytes + 32), "[τ^7]₁ is not a point of G1");
-    expectPatched(SRS_G1, slice(SRS_G1 + 64, 64), "[1]₁ is not the generator (1, 2) of G1");
+    expectPatched(SRS_G1, slice(SRS_G1 + 64, 64), "[1]₁ is not the generator of G1");
     expectPatched(srsG2(8) + 128 + 100, flipped(srsG2(8) + 128 + 100), "[τ^1]₂ is not a point of the G2 twist");
     expectPatched(srsG2(8), slice(srsG2(8) + 128, 128), "[1]₂ is not the generator of G2");
     expectPatched(srsG2(8) + 128, pointBytes(twistPointOutsideG2()),

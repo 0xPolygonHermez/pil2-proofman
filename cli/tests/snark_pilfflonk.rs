@@ -253,11 +253,10 @@ fn verify_snark_accepts_a_pilfflonk_proof_and_refuses_every_change() {
 /// The vkey at `path` with its first fixed commitment `f0` = (x, y) as (x, q − y), and its digest resealed:
 /// a vkey of another key, of the same shape.
 fn with_a_fixed_commitment_negated(path: &Path) -> Vkey {
-    let q = BigUint::parse_bytes(b"21888242871839275222246405745257275088696311157297823662689037894645226208583", 10)
-        .unwrap();
+    let q = proofman_pilfflonk::field::q();
     let mut vkey: serde_json::Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
     let y = &mut vkey["f0"][1];
-    let negated = &q - BigUint::parse_bytes(y.as_str().unwrap().as_bytes(), 10).unwrap();
+    let negated = q - BigUint::parse_bytes(y.as_str().unwrap().as_bytes(), 10).unwrap();
     *y = serde_json::Value::String(negated.to_string());
     seal_vkey(serde_json::from_value(vkey).unwrap()).unwrap()
 }
