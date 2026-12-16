@@ -12,7 +12,6 @@ use pilfflonk_setup::ExternalFixedColumn;
 use proofman_pilfflonk::field::FQ_BYTES;
 use proofman_pilfflonk::{FqBytes, FrBytes, G1Affine, Layout, R_DECIMAL};
 
-pub const R_MINUS_ONE: &str = "21888242871839275222246405745257275088548364400416034343698204186575808495616";
 /// 2^200 + 7: a value of more than 64 bits.
 pub const WIDE: &str = "1606938044258990275541962092341162602522202993782792835301383";
 
@@ -22,6 +21,11 @@ pub fn big(decimal: &str) -> BigUint {
 
 pub fn r() -> BigUint {
     big(R_DECIMAL)
+}
+
+/// The largest value of Fr.
+pub fn r_minus_one() -> BigUint {
+    r() - 1u32
 }
 
 /// A value as a pilout has it: big-endian, without leading zeros (none for 0).
@@ -39,7 +43,7 @@ pub fn fr(decimal: &str) -> FrBytes {
 
 // ---------------------------------------------------------------------------------------------
 // A valid pilout: one AIR of 8 rows, 4 fixed columns (`L1`, the array `C[2]` and `U`), 2 witness
-// columns of stage 1, 2 publics, a constraint that uses a constant of 254 bits and one on `C`.
+// columns of stage 1, 2 publics, a constraint that uses the constant r − 1 and one on `C`.
 // `U` is in no constraint: it is never opened.
 // ---------------------------------------------------------------------------------------------
 
@@ -51,7 +55,7 @@ pub const N: usize = 1 << N_BITS;
 pub fn fixed_values() -> Vec<Vec<BigUint>> {
     let row = |first: u64, seed: u64| -> Vec<BigUint> {
         let mut column = vec![BigUint::from(first)];
-        column.push(big(R_MINUS_ONE));
+        column.push(r_minus_one());
         column.push(big(WIDE) + seed);
         column.push(BigUint::ZERO);
         column.extend((4..N as u64).map(|i| BigUint::from(seed * 1000 + i) << (8 * i)));
@@ -130,8 +134,8 @@ pub fn hint(name: &str, air: bool) -> pb::Hint {
     pb::Hint { name: name.to_string(), hint_fields: vec![], air_group_id: air.then_some(0), air_id: air.then_some(0) }
 }
 
-/// The valid pilout of the tests. Its first constraint, `−((a − L1)·(r − 1)·b')`, has a constant
-/// of 254 bits; the second is `C[0] − C[1]`.
+/// The valid pilout of the tests. Its first constraint, `−((a − L1)·(r − 1)·b')`, has the largest
+/// constant of Fr; the second is `C[0] − C[1]`.
 pub fn pilout() -> pb::PilOut {
     let air = pb::Air {
         name: Some("Sample".into()),
@@ -140,7 +144,7 @@ pub fn pilout() -> pb::PilOut {
         stage_widths: vec![2],
         expressions: vec![
             sub(witness(0, 0), fixed(0)),
-            mul(exp(0), constant(&big(R_MINUS_ONE))),
+            mul(exp(0), constant(&r_minus_one())),
             mul(exp(1), witness(1, 1)),
             neg(exp(2)),
             sub(fixed(1), fixed(2)),

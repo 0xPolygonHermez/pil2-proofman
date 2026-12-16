@@ -320,7 +320,7 @@ fn a_constant_of_a_global_expression_not_below_r_is_refused() {
         operation: Some(global_expression::Operation::Add(global_expression::Add { lhs, rhs })),
     };
     let mut pilout = pilout();
-    pilout.expressions = vec![add(constant(&big(R_MINUS_ONE)), constant(&big(WIDE)))];
+    pilout.expressions = vec![add(constant(&r_minus_one()), constant(&big(WIDE)))];
     validate(&pilout).unwrap();
     pilout.expressions.push(add(constant(&BigUint::from(1u32)), constant(&r())));
     match refusal(&pilout) {

@@ -42,14 +42,16 @@ fn any_big_endian_spelling_of_a_value_is_read() {
         vec![0],
         vec![0; 40],
         vec![0, 0, 1, 2],
-        [vec![0; 8], big(R_MINUS_ONE).to_bytes_be()].concat(),
+        [vec![0; 8], r_minus_one().to_bytes_be()].concat(),
         big(WIDE).to_bytes_be(),
         vec![7],
         vec![0, 0, 0, 7],
     ];
     air.fixed_cols[0].values = spellings;
     let fixed = FixedColumns::from_air(air).unwrap();
-    let expected: Vec<FrBytes> = ["0", "0", "0", "258", R_MINUS_ONE, WIDE, "7", "7"].iter().map(|v| fr(v)).collect();
+    let r_minus_one = r_minus_one().to_str_radix(10);
+    let expected: Vec<FrBytes> =
+        ["0", "0", "0", "258", r_minus_one.as_str(), WIDE, "7", "7"].iter().map(|v| fr(v)).collect();
     assert_eq!(fixed.column(0).unwrap(), expected.as_slice());
 }
 
