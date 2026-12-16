@@ -14,8 +14,8 @@
 //!
 //! The reference is snarkjs's witness of the same input, from the circom wasm, with the additions
 //! applied naively. The tests need what setup-snark needs to build `final.so` (make, g++, nasm and
-//! nlohmann/json), and Node.js with the snarkjs of `setup/pil2-stark/node_modules` (`npm install`
-//! there): without node or snarkjs, they say why and pass, as plonk2pil's BN128 test does.
+//! nlohmann/json), and the `snarkjs` on PATH: without it, they say why and pass, as plonk2pil's
+//! BN128 test does.
 //!
 //! `the_witness_proves_on_an_air_of_the_gates` proves the witness, loaded with `-w`'s
 //! `load_witness_library`, on a PIL2 AIR of the gates (`tests/fixtures/plonk.pil`, no copy
@@ -46,7 +46,8 @@ use pil2_stark_recurser::plonk2pil::write_exec_file;
 use pilfflonk_setup::command::{DEFAULT_EXTRA_MULS, DEFAULT_MAX_CONSTRAINT_DEGREE, DEFAULT_MAX_Q_DEGREE, PROVING_KEY_DIR};
 use pilfflonk_setup::{run_setup_pilfflonk_with_external_fixed, ExternalFixedColumn, SetupPilfflonkOptions};
 use pilfflonk_wrap_witness::{witness_from_circom, WrapArtifacts, WrapWitness, WrapWitnessError};
-use proofman_fields::{Bn128, Field, Goldilocks};
+use proofman_fields::{Field, Goldilocks};
+use proofman_fields::Bn128 as Fr;
 use proofman_pilfflonk::{
     check, compute_witness, js_verifier, load_witness_library, prove, AirShape, CheckOptions, FrBytes, JsonFile,
     PilfflonkError, PilfflonkGlobalInfo, ProveOptions, ProvingKey, Publics, Witness, WitnessShape,
@@ -72,15 +73,15 @@ fn zkin() -> PathBuf {
 struct Circuit {
     /// `final/` holds its files, as `provingKeySnark/final/`.
     dir: PathBuf,
-    gates: Vec<PlonkConstraint<Bn128>>,
+    gates: Vec<PlonkConstraint<Fr>>,
     /// The r1cs's wire count, from which `r1cs2plonk` numbers the additions.
     n_vars: u32,
-    additions: Vec<PlonkAddition<Bn128>>,
+    additions: Vec<PlonkAddition<Fr>>,
     /// The map, as plonk2pil's packers make one: a column at a time, `N` rows each.
     s_map: Vec<Vec<u32>>,
     n_bits: u64,
     /// snarkjs's witness of the zkin.
-    reference: Vec<Bn128>,
+    reference: Vec<Fr>,
 }
 
 impl Circuit {
@@ -151,7 +152,7 @@ fn build_circuit() -> Circuit {
     }
     let r1cs_bytes = build_final(&dir, &fixture("arith.circom"), &[]);
 
-    let r1cs = read_r1cs_from_bytes::<Bn128>(&r1cs_bytes).unwrap();
+    let r1cs = read_r1cs_from_bytes::<Fr>(&r1cs_bytes).unwrap();
     assert_eq!(r1cs.header.n_outputs as usize + r1cs.header.n_pub_inputs as usize, N_PUBLICS);
     let (gates, additions) = r1cs2plonk(&r1cs);
     assert!(!additions.is_empty(), "the circuit's wide sum must introduce additions");
@@ -178,29 +179,29 @@ fn build_circuit() -> Circuit {
 
 /// The naive reference: snarkjs's witness, the additions appended one after another, and the cell
 /// of each map entry, 0 for none; the columns, and the publics after wire 0.
-fn reference(circuit: &Circuit) -> (Vec<Vec<Bn128>>, Vec<Bn128>) {
+fn reference(circuit: &Circuit) -> (Vec<Vec<Fr>>, Vec<Fr>) {
     let mut wires = circuit.reference.clone();
     for addition in &circuit.additions {
         let [l, r] = addition.wires.map(|wire| wires[wire as usize]);
         wires.push(addition.coeffs[0] * l + addition.coeffs[1] * r);
     }
-    let mut columns: Vec<Vec<Bn128>> = circuit
+    let mut columns: Vec<Vec<Fr>> = circuit
         .s_map
         .iter()
-        .map(|column| column.iter().map(|&wire| if wire == 0 { Bn128::ZERO } else { wires[wire as usize] }).collect())
+        .map(|column| column.iter().map(|&wire| if wire == 0 { Fr::ZERO } else { wires[wire as usize] }).collect())
         .collect();
-    columns.resize(N_COLS, vec![Bn128::ZERO; circuit.n_rows()]);
+    columns.resize(N_COLS, vec![Fr::ZERO; circuit.n_rows()]);
     (columns, circuit.reference[1..=N_PUBLICS].to_vec())
 }
 
-fn value(witness: &Witness, row: usize, col: usize) -> Bn128 {
+fn value(witness: &Witness, row: usize, col: usize) -> Fr {
     witness.instances[0].stage1.get(row, col).unwrap().into()
 }
 
 /// The gates that fail on the rows of `witness`: `qM·l·r + qL·l + qR·r + qO·o + qC` of gate `k` on
 /// row `N_PUBLICS + k`.
 fn failing_gates(circuit: &Circuit, witness: &Witness) -> Vec<usize> {
-    let fails = |(k, gate): &(usize, &PlonkConstraint<Bn128>)| {
+    let fails = |(k, gate): &(usize, &PlonkConstraint<Fr>)| {
         let [l, r, o] = [0, 1, 2].map(|col| value(witness, N_PUBLICS + k, col));
         let [q_m, q_l, q_r, q_o, q_c] = gate.coeffs;
         !(q_m * l * r + q_l * l + q_r * r + q_o * o + q_c).is_zero()
@@ -251,7 +252,7 @@ fn every_plonk_gate_holds_on_the_rows() {
     );
     let (k, _) = circuit.gates.iter().enumerate().find(|(_, g)| !g.coeffs[3].is_zero()).unwrap();
     let mut wrong = witness.clone();
-    let o = value(&wrong, N_PUBLICS + k, 2) + Bn128::ONE;
+    let o = value(&wrong, N_PUBLICS + k, 2) + Fr::ONE;
     wrong.instances[0].stage1.set(N_PUBLICS + k, 2, o.into()).unwrap();
     assert_eq!(failing_gates(circuit, &wrong), vec![k]);
 }
@@ -314,12 +315,12 @@ fn files_and_keys_that_do_not_fit_are_refused() {
     circuit.write_exec::<Goldilocks>(&goldilocks, &[], &[]);
     let err = WrapWitness::load(&WrapArtifacts { exec: goldilocks, ..artifacts.clone() }).unwrap_err();
     assert!(matches!(err, WrapWitnessError::Exec(_)), "{err}");
-    assert!(err.to_string().contains("not version 3 with the 4-word ones of BN128"), "{err}");
+    assert!(err.to_string().contains(&format!("not version 3 with the 4-word ones of {}", "BN128")), "{err}");
     let banded = circuit.file("banded.exec");
-    let band = GateBand { row: 0, kind: GateBandKind::Poseidon1CompressorSponge, payload: 0 };
+    let band = GateBand { row: 0, kind: GateBandKind::Blake3Node, payload: 0 };
     circuit.write_exec(&banded, &circuit.additions, &[band]);
     let err = WrapWitness::load(&WrapArtifacts { exec: banded, ..artifacts.clone() }).unwrap_err();
-    assert!(err.to_string().contains("has a gate band of kind 1 at row 0, which only the STARK's"), "{err}");
+    assert!(err.to_string().contains("has a gate band of kind 9 at row 0, which only the STARK's"), "{err}");
 
     // The exec of a compile of the circuit with a wire more, whose additions are each a wire past
     // where this calculator's witness puts them: refused at the witness, naming both counts.
@@ -391,7 +392,7 @@ fn zkins_the_circuit_cannot_take_are_refused() {
 #[test]
 #[ignore = "needs PIL2C_EXEC"]
 fn the_witness_proves_on_an_air_of_the_gates() {
-    let circuit = circuit().expect("node and the snarkjs of setup/pil2-stark/node_modules");
+    let circuit = circuit().expect("snarkjs on PATH");
     let compiler = std::env::var("PIL2C_EXEC")
         .expect("PIL2C_EXEC must name a pil2com that has `--field` (e.g. <pil2-compiler>/src/pil.js)");
     let dir = circuit.file("prove");
@@ -456,7 +457,7 @@ fn the_witness_proves_on_an_air_of_the_gates() {
     assert!(report.holds(), "pilfflonk check fails on the witness: {:?}", report.failures().collect::<Vec<_>>());
     let mut wrong = witness.clone();
     let k = N_PUBLICS + circuit.gates.iter().position(|g| !g.coeffs[3].is_zero()).unwrap();
-    let o = value(&wrong, k, 2) + Bn128::ONE;
+    let o = value(&wrong, k, 2) + Fr::ONE;
     wrong.instances[0].stage1.set(k, 2, o.into()).unwrap();
     assert!(!check(&pk, &wrong, &CheckOptions::default()).unwrap().holds(), "a wrong cell passes pilfflonk check");
 

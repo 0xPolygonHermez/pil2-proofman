@@ -5,8 +5,7 @@ include "bitify.circom";
 include "proof_shape.circom";
 
 /*
-    The STARK's Fiat-Shamir schedule on top of `TranscriptEngine` (transcript_sponge.circom or
-    transcript_blake3.circom, whichever the generated verifier includes) and `VerifyPoW`
+    The STARK's Fiat-Shamir schedule on top of `TranscriptEngine` (transcript_blake3.circom) and `VerifyPoW`
     (hash/<family>/pow.circom). The engine's family sets the word widths: tr_digestW() per root or
     hash, tr_challengeW() per challenge (`TranscriptChallenge` makes it 3 limbs), tr_wordBits() per
     query word; `TranscriptWordBits` (the field's bitify) splits a word.

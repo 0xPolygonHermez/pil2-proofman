@@ -10,30 +10,30 @@
 
 #include "unpack_indexed_row.hpp"
 #include "hash_family.hpp"
-#include "poseidon_goldilocks.hpp"
-#include "poseidon2_goldilocks.hpp"
 #include "blake3_goldilocks.hpp"
 #include "zklog.hpp"
 #include "exit_process.hpp"
 #include "pack_columns.hpp"
 
+[[noreturn]] inline void unsupportedHashFamily(const char *what) {
+    zklog.error(std::string(what) + ": unsupported hash family " + toString(get_hash_family()));
+    exitProcess();
+    exit(-1);
+}
+
 inline void runGrinding(uint64_t &nonce,
                         const uint64_t *challenge, uint32_t grindingBits) {
     switch (get_hash_family()) {
-        case HashFamily::Poseidon1: PoseidonGoldilocks<8>::grinding(nonce, challenge, grindingBits); break;
-        case HashFamily::Poseidon2: Poseidon2GoldilocksGrinding::grinding(nonce, challenge, grindingBits); break;
-        case HashFamily::Blake3:    Blake3Goldilocks::grinding(nonce, challenge, grindingBits); break;
-        default: zklog.error(std::string("runGrinding: no grinding for ") + toString(get_hash_family())); exitProcess();
+        case HashFamily::Blake3: Blake3Goldilocks::grinding(nonce, challenge, grindingBits); break;
+        default: unsupportedHashFamily("runGrinding");
     }
 }
 
 inline void runGrindingPermute(Goldilocks::Element (&out)[8],
                                const Goldilocks::Element (&in)[8]) {
     switch (get_hash_family()) {
-        case HashFamily::Poseidon1: PoseidonGoldilocks<8>::permute(out, in, PoseidonMode::Scalar);   break;
-        case HashFamily::Poseidon2: Poseidon2Goldilocks<8>::permute(out, in, Poseidon2Mode::Scalar); break;
-        case HashFamily::Blake3:    Blake3Goldilocks::permute(out, in); break;
-        default: zklog.error(std::string("runGrindingPermute: no grinding for ") + toString(get_hash_family())); exitProcess();
+        case HashFamily::Blake3: Blake3Goldilocks::permute(out, in); break;
+        default: unsupportedHashFamily("runGrindingPermute");
     }
 }
 

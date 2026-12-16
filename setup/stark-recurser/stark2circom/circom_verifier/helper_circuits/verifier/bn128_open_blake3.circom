@@ -14,8 +14,7 @@ include "stark_verifier_bn128.circom";
 /*
     The BN128 verifier of a Goldilocks blake3 tree (roots of four words), the one include of its
     generated verifier: its field, hash and transcript files and the family half of
-    stark_verifier_bn128.circom. The Poseidon entries (bn128_open_poseidon.circom,
-    bn128_open_custom.circom) export the same templates.
+    stark_verifier_bn128.circom.
 */
 
 // The GL prover absorbs publics, evals and finalPol hashed (StarkVerifierGL's convention).

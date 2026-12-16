@@ -5,7 +5,7 @@
 #include <random>
 #include <vector>
 #include "stir.hpp"
-#include "poseidon2_goldilocks.hpp"
+#include "blake3_goldilocks.hpp"
 
 namespace stirtest
 {
@@ -24,7 +24,7 @@ inline bool powOk(const uint64_t *challenge, uint64_t nonce, uint32_t grindingBi
     std::memset(in, 0, sizeof(in));
     std::memcpy(&in[0], challenge, FIELD_EXTENSION * sizeof(uint64_t));
     std::memcpy(&in[FIELD_EXTENSION], &nonce, sizeof(uint64_t));
-    Poseidon2Goldilocks<8>::permute(out, in, Poseidon2Mode::Scalar);
+    Blake3Goldilocks::permute(out, in);
     return Goldilocks::toU64(out[0]) < (uint64_t(1) << (64 - grindingBits));
 }
 
@@ -44,10 +44,9 @@ inline StirParams testParams(uint64_t lastLevelVerification = 0)
     p.numOodSamples = 1;                    // s
     p.numQueries = {12, 8, 6};              // t_i
     p.grindingBitsQueries = {2, 2, 2};
-    p.merkleTreeArity = 4;
+    p.merkleTreeArity = 2;
     p.lastLevelVerification = lastLevelVerification;
-    p.merkleTreeCustom = true;
-    p.transcriptArity = 4;
+    p.transcriptArity = 2;
     return p;
 }
 
@@ -67,9 +66,9 @@ inline void honestF0(std::vector<FE> &f0, const StirParams &params, uint64_t see
 inline const Goldilocks::Element SEED[4] = {Goldilocks::fromU64(1), Goldilocks::fromU64(2), Goldilocks::fromU64(3),
                                      Goldilocks::fromU64(4)};
 
-inline TranscriptGL freshTranscript(const StirParams &params)
+inline TranscriptGL freshTranscript(const StirParams &)
 {
-    TranscriptGL t(params.transcriptArity);
+    TranscriptGL t;
     t.put((Goldilocks::Element *)SEED, 4);
     return t;
 }

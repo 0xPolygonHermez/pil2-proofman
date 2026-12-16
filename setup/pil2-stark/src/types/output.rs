@@ -8,7 +8,6 @@ pub struct StarkStructOutput {
     pub n_bits: usize,
     pub merkle_tree_arity: usize,
     pub transcript_arity: usize,
-    pub merkle_tree_custom: bool,
     #[serde(default)]
     pub last_level_verification: usize,
     pub n_bits_ext: usize,

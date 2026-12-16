@@ -28,8 +28,7 @@ num-bigint = { workspace = true }
 [dev-dependencies]
 rand = { workspace = true }
 serde_json = { workspace = true }
-# The BN128 wrap's tests (tests/poseidon_bn128_wrap.rs) set up, check and prove its AIR with
-# pilfflonk, on the official ptau of the tests.
+# tests/common/wrap_key.rs sets up a wrap's pilfflonk key, on the official ptau of the tests.
 # Internal dev-deps are path only: cargo drops them on publish.
 pilfflonk-setup = { path = "../pilfflonk" }
 proofman-pilfflonk = { path = "../../pilfflonk" }

@@ -53,7 +53,7 @@ impl VerifyStark {
         // makes `get_hash_family` throw out of the FFI before a single proof is verified. The
         // family the prover used travels with the proof; a wrong one here only costs a failed
         // verification, never a false accept, because it changes the transcript and the roots.
-        let hash: HashFamily = proof.hash.parse().map_err(|e| format!("the proof's {e}"))?;
+        let hash: HashFamily = proof.hash.parse().map_err(|e| format!("proof: {e}"))?;
 
         // The C++ verifier reads the flat proof.
         let stark_info: Option<StarkInfo> = match proof.compressed {

@@ -111,10 +111,7 @@ endif
 
 TARGET_BCT := bctree
 TARGET_STARKS_LIB := libstarks.a
-TARGET_SETUP := fflonkSetup
 TARGET_STARKS_LIB_GPU := libstarksgpu.a
-TARGET_SETUP_PLONK := plonkSetup
-TARGET_PROVE_PLONK := plonkProve
 TARGET_PILFFLONK_TEST := pilfflonkTest
 TARGET_PILFFLONK_GPU_TEST := pilfflonkGpuTest
 TARGET_STIR_TEST := stirTests
@@ -128,7 +125,6 @@ BUILD_DIR_GPU := ./build-gpu
 LIB_DIR := ./lib
 LIB_DIR_GPU := ./lib-gpu
 SRC_DIRS := ./src
-SETUP_DIRS := ./src/rapidsnark
 SETUP_DPNDS_DIR := src/bn128/src/ffiasm
 WITNESS_LIB := ./witness_lib
 
@@ -229,15 +225,15 @@ GTEST_SRC_DIRS := ./src/starkpil/tests/% ./src/starkpil/stir/tests/% ./src/stark
 # Define source files based on platform
 ifeq ($(UNAME_S),Darwin)
     # macOS - exclude assembly files (.asm)
-    SRCS_STARKS_LIB := $(shell find ./src/api/starks_api.* ./src/api/starks_backend.* ./src/api/pilfflonk_api.* ./src/pilfflonk ./src/bctree/build_const_tree.cpp ./src/goldilocks/src ./src/config ./src/starkpil ./src/XKCP ./src/bn128/src/poseidon ./src/rapidsnark/* ./src/bn128/src/ffiasm ./src/utils -name "*.cpp" -or -name "*.c" -or -name "*.cc")
+    SRCS_STARKS_LIB := $(shell find ./src/api/starks_api.* ./src/api/starks_backend.* ./src/api/pilfflonk_api.* ./src/pilfflonk ./src/bctree/build_const_tree.cpp ./src/goldilocks/src ./src/config ./src/starkpil ./src/XKCP ./src/rapidsnark/* ./src/bn128/src/ffiasm ./src/utils -name "*.cpp" -or -name "*.c" -or -name "*.cc")
 SRCS_STARKS_LIB := $(filter-out $(GTEST_SRC_DIRS),$(SRCS_STARKS_LIB))
 else
     # Linux - include all files including assembly
-    SRCS_STARKS_LIB := $(shell find ./src/api/starks_api.* ./src/api/starks_backend.* ./src/api/pilfflonk_api.* ./src/pilfflonk ./src/bctree/build_const_tree.cpp ./src/goldilocks/src ./src/config ./src/starkpil ./src/XKCP ./src/bn128/src/poseidon ./src/rapidsnark/*  ./src/bn128/src/ffiasm ./src/utils -name "*.cpp" -or -name "*.c" -or -name "*.asm" -or -name "*.cc")
+    SRCS_STARKS_LIB := $(shell find ./src/api/starks_api.* ./src/api/starks_backend.* ./src/api/pilfflonk_api.* ./src/pilfflonk ./src/bctree/build_const_tree.cpp ./src/goldilocks/src ./src/config ./src/starkpil ./src/XKCP ./src/rapidsnark/*  ./src/bn128/src/ffiasm ./src/utils -name "*.cpp" -or -name "*.c" -or -name "*.asm" -or -name "*.cc")
 SRCS_STARKS_LIB := $(filter-out $(GTEST_SRC_DIRS),$(SRCS_STARKS_LIB))
 endif
 SRCS_STARKS_LIB := $(filter-out %_gpu.cpp %_gpu.cc,$(SRCS_STARKS_LIB))
-SRCS_STARKS_LIB_GPU := $(shell find ./src/api/starks_api.* ./src/api/starks_backend.* ./src/api/pilfflonk_api.* ./src/pilfflonk ./src/bctree/build_const_tree.cpp ./src/goldilocks/src ./src/goldilocks/utils ./src/config ./src/starkpil ./src/XKCP ./src/bn128/src/poseidon ./src/bn128/src/msm ./src/bn128/src/ntt ./src/rapidsnark/*  ./src/bn128/src/ffiasm ./src/utils -name "*.cpp" -or -name "*.c" -or -name "*.asm" -or -name "*.cc" -or -name "*.cu")
+SRCS_STARKS_LIB_GPU := $(shell find ./src/api/starks_api.* ./src/api/starks_backend.* ./src/api/pilfflonk_api.* ./src/pilfflonk ./src/bctree/build_const_tree.cpp ./src/goldilocks/src ./src/goldilocks/utils ./src/config ./src/starkpil ./src/XKCP ./src/bn128/src/msm ./src/bn128/src/ntt ./src/rapidsnark/*  ./src/bn128/src/ffiasm ./src/utils -name "*.cpp" -or -name "*.c" -or -name "*.asm" -or -name "*.cc" -or -name "*.cu")
 SRCS_STARKS_LIB_GPU := $(filter-out $(GTEST_SRC_DIRS),$(SRCS_STARKS_LIB_GPU))
 # Sppark utility for GPU (provides gpu_props function)
 SPPARK_GPU_OBJ := $(BUILD_DIR_GPU)/external/sppark/util/all_gpus.o
@@ -249,10 +245,10 @@ DEPS_STARKS_LIB_GPU := $(OBJS_STARKS_LIB_GPU:.o=.d)
 # Define BCT source files based on platform
 ifeq ($(UNAME_S),Darwin)
     # macOS - exclude assembly files
-    SRCS_BCT := $(shell find ./src/bctree/build_const_tree.cpp ./src/bctree/main.cpp ./src/goldilocks/src ./src/starkpil/merkleTree/merkleTreeBN128.cpp ./src/starkpil/merkleTree/merkleTreeGL.cpp ./src/rapidsnark/logger.* ./src/bn128/src/poseidon/poseidon_bn128.cpp ./src/bn128/src/ffiasm ./src/utils/* -name "*.cpp" -or -name "*.c" -or -name "*.cc")
+    SRCS_BCT := $(shell find ./src/bctree/build_const_tree.cpp ./src/bctree/main.cpp ./src/goldilocks/src ./src/starkpil/merkleTree/merkleTreeGL.cpp ./src/rapidsnark/logger.* ./src/bn128/src/ffiasm ./src/utils/* -name "*.cpp" -or -name "*.c" -or -name "*.cc")
 else
     # Linux - include all files including assembly
-    SRCS_BCT := $(shell find ./src/bctree/build_const_tree.cpp ./src/bctree/main.cpp ./src/goldilocks/src ./src/starkpil/merkleTree/merkleTreeBN128.cpp ./src/starkpil/merkleTree/merkleTreeGL.cpp ./src/rapidsnark/logger.*  ./src/bn128/src/poseidon/poseidon_bn128.cpp ./src/bn128/src/ffiasm ./src/utils/* -name "*.cpp" -or -name "*.c" -or -name "*.asm" -or -name "*.cc")
+    SRCS_BCT := $(shell find ./src/bctree/build_const_tree.cpp ./src/bctree/main.cpp ./src/goldilocks/src ./src/starkpil/merkleTree/merkleTreeGL.cpp ./src/rapidsnark/logger.* ./src/bn128/src/ffiasm ./src/utils/* -name "*.cpp" -or -name "*.c" -or -name "*.asm" -or -name "*.cc")
 endif
 OBJS_BCT := $(SRCS_BCT:%=$(BUILD_DIR)/%.o)
 
@@ -280,37 +276,6 @@ $(eval $(call GTEST,$(TARGET_STARK_INFO_TEST),./src/starkpil/tests/stark_info_te
 $(eval $(call GTEST,$(TARGET_POLYNOMIAL_TEST),$(shell find ./src/rapidsnark/polynomial/tests ./src/rapidsnark/keccak_wrapper.cpp ./src/XKCP -name "*.cpp") \
     $(addprefix $(SETUP_DPNDS_DIR)/, alt_bn128.cpp fr.cpp fq.cpp misc.cpp naf.cpp splitparstr.cpp fr.asm fq.asm)))
 
-SRCS_SETUP := $(shell find $(SETUP_DIRS) ! -path "./src/sm/*" ! -path "./src/main_sm/*" ! -path "./src/rapidsnark/polynomial/tests/*" -name "*.cpp")
-SRCS_SETUP += $(shell find src/XKCP -name "*.cpp")
-SRCS_SETUP += $(shell find src/fflonk_setup -name fflonk_setup.cpp)
-SRCS_SETUP += $(addprefix $(SETUP_DPNDS_DIR)/, alt_bn128.cpp fr.cpp fq.cpp fnec.cpp fec.cpp misc.cpp naf.cpp splitparstr.cpp)
-SRCS_SETUP += $(shell find $(SETUP_DPNDS_DIR) -name "*.asm")
-OBJS_SETUP := $(patsubst %,$(BUILD_DIR)/%.o,$(SRCS_SETUP))
-OBJS_SETUP := $(filter-out $(BUILD_DIR)/src/main.cpp.o, $(OBJS_SETUP)) # Exclude main.cpp from test build
-OBJS_SETUP := $(filter-out $(BUILD_DIR)/src/main_test.cpp.o, $(OBJS_SETUP)) # Exclude main.cpp from test build
-DEPS_SETUP := $(OBJS_SETUP:.o=.d)
-
-SRCS_SETUP_PLONK := $(shell find $(SETUP_DIRS) ! -path "./src/sm/*" ! -path "./src/main_sm/*" ! -path "./src/rapidsnark/polynomial/tests/*" -name *.cpp)
-SRCS_SETUP_PLONK += $(shell find src/XKCP -name *.cpp)
-SRCS_SETUP_PLONK += $(shell find src/plonk_setup -name plonk_setup.cpp)
-SRCS_SETUP_PLONK += $(addprefix $(SETUP_DPNDS_DIR)/, alt_bn128.cpp fr.cpp fq.cpp fnec.cpp fec.cpp misc.cpp naf.cpp splitparstr.cpp)
-SRCS_SETUP_PLONK += $(shell find $(SETUP_DPNDS_DIR) -name *.asm)
-OBJS_SETUP_PLONK := $(patsubst %,$(BUILD_DIR)/%.o,$(SRCS_SETUP_PLONK))
-OBJS_SETUP_PLONK := $(filter-out $(BUILD_DIR)/src/main.cpp.o, $(OBJS_SETUP_PLONK)) # Exclude main.cpp from test build
-OBJS_SETUP_PLONK := $(filter-out $(BUILD_DIR)/src/main_test.cpp.o, $(OBJS_SETUP_PLONK)) # Exclude main.cpp from test build
-DEPS_SETUP_PLONK := $(OBJS_SETUP_PLONK:.o=.d)
-
-SRCS_PROVE_PLONK := $(shell find $(SETUP_DIRS) ! -path "./src/sm/*" ! -path "./src/main_sm/*" ! -path "./src/rapidsnark/polynomial/tests/*" -name *.cpp)
-SRCS_PROVE_PLONK += $(shell find src/XKCP -name *.cpp)
-SRCS_PROVE_PLONK += $(shell find src/plonk_setup -name main_prover.cpp)
-SRCS_PROVE_PLONK += $(shell find src/utils -name *.cpp)
-SRCS_PROVE_PLONK += $(addprefix $(SETUP_DPNDS_DIR)/, alt_bn128.cpp fr.cpp fq.cpp fnec.cpp fec.cpp misc.cpp naf.cpp splitparstr.cpp)
-SRCS_PROVE_PLONK += $(shell find $(SETUP_DPNDS_DIR) -name *.asm)
-OBJS_PROVE_PLONK := $(patsubst %,$(BUILD_DIR)/%.o,$(SRCS_PROVE_PLONK))
-OBJS_PROVE_PLONK := $(filter-out $(BUILD_DIR)/src/main.cpp.o, $(OBJS_PROVE_PLONK)) # Exclude main.cpp from test build
-OBJS_PROVE_PLONK := $(filter-out $(BUILD_DIR)/src/main_test.cpp.o, $(OBJS_PROVE_PLONK)) # Exclude main.cpp from test build
-DEPS_PROVE_PLONK := $(OBJS_PROVE_PLONK:.o=.d)
-
 # Plain-assert tests for pilfflonk, linked against the same archive the Rust bindings link.
 SRCS_PILFFLONK_TEST := $(shell find ./test/pilfflonk -name "*.cpp")
 OBJS_PILFFLONK_TEST := $(SRCS_PILFFLONK_TEST:%=$(BUILD_DIR)/%.o)
@@ -332,12 +297,6 @@ starks_lib_gpu: LDFLAGS := $(LDFLAGS_GPU)
 starks_lib_gpu: $(LIB_DIR_GPU)/$(TARGET_STARKS_LIB_GPU)
 
 bctree: $(BUILD_DIR)/$(TARGET_BCT)
-
-fflonk_setup: $(BUILD_DIR)/$(TARGET_SETUP)
-
-plonk_setup: $(BUILD_DIR)/$(TARGET_SETUP_PLONK)
-
-plonk_prove: $(BUILD_DIR)/$(TARGET_PROVE_PLONK)
 
 pilfflonk_test: $(BUILD_DIR)/$(TARGET_PILFFLONK_TEST)
 	$(BUILD_DIR)/$(TARGET_PILFFLONK_TEST)
@@ -411,15 +370,6 @@ $(eval $(call GTEST_GPU,$(TARGET_STIR_BENCH_GPU),src/starkpil/stir/tests/bench_s
 $(BUILD_DIR)/$(TARGET_BCT): $(OBJS_BCT)
 	$(CXX) $(OBJS_BCT) $(CXXFLAGS) -o $@ $(LDFLAGS) $(CFLAGS) $(CPPFLAGS)
 
-$(BUILD_DIR)/$(TARGET_SETUP): $(OBJS_SETUP)
-	$(CXX) $(OBJS_SETUP) $(CXXFLAGS) -o $@ $(LDFLAGS) $(CFLAGS) $(CPPFLAGS)
-
-$(BUILD_DIR)/$(TARGET_SETUP_PLONK): $(OBJS_SETUP_PLONK)
-	$(CXX) $(OBJS_SETUP_PLONK) $(CXXFLAGS) $(CXXFLAGS_EXT) -o $@ $(LDFLAGS) $(LDFLAGS_EXT) $(CFLAGS) $(CPPFLAGS) $(CXXFLAGS) $(CXXFLAGS_EXT)
-
-$(BUILD_DIR)/$(TARGET_PROVE_PLONK): $(OBJS_PROVE_PLONK)
-	$(CXX) $(OBJS_PROVE_PLONK) $(CXXFLAGS) $(CXXFLAGS_EXT) -o $@ $(LDFLAGS) $(LDFLAGS_EXT) $(CFLAGS) $(CPPFLAGS) $(CXXFLAGS) $(CXXFLAGS_EXT)
-
 $(BUILD_DIR)/$(TARGET_PILFFLONK_TEST): $(OBJS_PILFFLONK_TEST) $(LIB_DIR)/$(TARGET_STARKS_LIB)
 	$(CXX) $(OBJS_PILFFLONK_TEST) $(LIB_DIR)/$(TARGET_STARKS_LIB) $(CXXFLAGS) -o $@ $(LDFLAGS) $(CFLAGS) $(CPPFLAGS)
 
@@ -479,9 +429,6 @@ clean_cpu:
 clean_gpu:
 	$(RM) -r $(BUILD_DIR_GPU) $(LIB_DIR_GPU)
 
--include $(DEPS_SETUP)
--include $(DEPS_SETUP_PLONK)
--include $(DEPS_PROVE_PLONK)
 -include $(DEPS_PILFFLONK_TEST)
 -include $(DEPS_PILFFLONK_GPU_TEST)
 -include $(DEPS_BCT)

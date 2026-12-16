@@ -14,12 +14,8 @@ use crate::stark2circom::circom_verifier::constraint_roots::global_constraints;
 use crate::stark2circom::circom_verifier::{key_dispatch, KeyData};
 
 /// A main's head: pragmas, the verifier files and `lib`, the keys' data and dispatch.
-fn head(files: &[String], lib: &str, keys: &[KeyData], gl: bool, custom_pragma: bool) -> String {
-    let mut out = String::from("pragma circom 2.1.0;\n");
-    if custom_pragma {
-        out += "pragma custom_templates;\n";
-    }
-    out += "\n";
+fn head(files: &[String], lib: &str, keys: &[KeyData], gl: bool) -> String {
+    let mut out = String::from("pragma circom 2.1.0;\npragma custom_templates;\n\n");
     out += &files.iter().map(|f| format!("include \"{f}\";\n")).collect::<String>();
     out += &format!("include \"{lib}\";\n\n");
     out + &key_dispatch(keys, gl)
@@ -41,7 +37,7 @@ const SV: [&str; 5] =
 /// The recursivef circuit: its verifier on the proof, rootC (and the publics) public.
 pub fn gen_recursivef(verifier_filenames: &[String], keys: &[KeyData]) -> Result<String> {
     let vd = vadcop_data(&Value::Null, &[], &[], 0, 0)?;
-    Ok(head(verifier_filenames, "mains/recursivef.circom", keys, true, true)
+    Ok(head(verifier_filenames, "mains/recursivef.circom", keys, true)
         + &vd
         + &main_line(&["rootC", "publics"], "Recursivef()"))
 }
@@ -92,7 +88,7 @@ pub fn gen_recursion_final(
             }
         }
     }
-    Ok(head(verifier_filenames, "mains/final_snark.circom", keys, false, info.stark_struct.merkle_tree_custom)
+    Ok(head(verifier_filenames, "mains/final_snark.circom", keys, false)
         + &sha.defs
         + &format!(
             "\ntemplate Main() {{\n    signal output publicsHash;\n{decl}\n    component f = FinalSnark({}, {}, {});\n{wire}    publicsHash <== f.publicsHash;\n}}\n",
@@ -115,7 +111,7 @@ pub fn gen_final_compressed(
     let has_publics = if opts.has_recursion { n_publics > 4 } else { n_publics > 0 };
     let (n, n_real) = if has_publics { (n_publics, n_publics.saturating_sub(1)) } else { (0, 0) };
     let vd = vadcop_data(&Value::Null, &[], &[], 0, 0)?;
-    Ok(head(verifier_filenames, "mains/final_compressed.circom", keys, true, true)
+    Ok(head(verifier_filenames, "mains/final_compressed.circom", keys, true)
         + &vd
         + &main_line(&[], &format!("FinalCompressed({n}, {n_real})")))
 }
@@ -130,7 +126,7 @@ pub fn gen_compressor(
     let (ag, air) = air_id_vars(stark_info)?;
     let vd = vadcop_data(vadcop_info, &[], &[], ag, air)?;
     // The compressor is recursive1 without its rootCAgg input.
-    Ok(head(verifier_filenames, "mains/recursive1.circom", keys, true, true)
+    Ok(head(verifier_filenames, "mains/recursive1.circom", keys, true)
         + &vd
         + &main_line(&GLOBALS[..3], "Recursive1(0)"))
 }
@@ -155,7 +151,7 @@ pub fn gen_recursive1(
         (1, true) => main_line(&[&SV[..], &GLOBALS[..]].concat(), "Recursive1Compressed()"),
         (k, c) => main_line(&GLOBALS, &format!("Recursive1Batched({k}, {})", u8::from(c))),
     };
-    Ok(head(verifier_filenames, "mains/recursive1.circom", keys, true, true) + &vd + &main)
+    Ok(head(verifier_filenames, "mains/recursive1.circom", keys, true) + &vd + &main)
 }
 
 /// A recursive2 over `opts.agg_arity` proofs of airgroup `airgroup_id`.
@@ -178,7 +174,7 @@ pub fn gen_recursive2(
     let mut basics = vec![Vec::new(); airgroup_id + 1];
     basics[airgroup_id] = basic_vk.to_vec();
     let vd = vadcop_data(vadcop_info, &basics, &[], airgroup_id as u64, 0)?;
-    Ok(head(verifier_filenames, "mains/recursive2.circom", keys, true, true)
+    Ok(head(verifier_filenames, "mains/recursive2.circom", keys, true)
         + &vd
         + &main_line(&GLOBALS, &format!("Recursive2({agg_arity})")))
 }
@@ -202,7 +198,7 @@ pub fn gen_vadcop_final(
         );
     }
     let vd = vadcop_data(vadcop_info, basic_vk, agg_vk, 0, 0)?;
-    Ok(head(verifier_filenames, "mains/vadcop_final.circom", keys, true, true)
+    Ok(head(verifier_filenames, "mains/vadcop_final.circom", keys, true)
         + &vd
         + "\n"
         + &global_constraints(vadcop_info)?
@@ -216,28 +212,24 @@ pub(super) mod tests {
     use std::process::Command;
 
     use super::*;
-    use crate::stark2circom::circom_verifier::{
-        gen_stark_verifier_bn128, gen_stark_verifier_bn128_blake3, KeyVerifier, Pil2CircomOptions,
-    };
+    use crate::stark2circom::circom_verifier::{gen_stark_verifier_bn128_blake3, KeyVerifier, Pil2CircomOptions};
     use crate::plonk2pil::r1cs::types::read_r1cs_from_bytes;
     use proofman_fields::Bn128;
     use serde_json::json;
 
-    /// A recursivef starkinfo, whose trees are custom or not, with what the final circuit and the
-    /// head of its verifier read.
-    pub(super) fn recursivef_stark_info(merkle_tree_custom: bool) -> Value {
+    /// A blake3 recursivef starkinfo, with what the final circuit and the head of its verifier read.
+    pub(super) fn recursivef_stark_info() -> Value {
         json!({
             "keyVersion": proofman_common::KEY_VERSION,
             "starkStruct": {
-                "verificationHashType": "BN128",
+                "verificationHashType": "GL",
                 "numQueries": 4,
                 "nBits": 6,
                 "nBitsExt": 10,
                 "grindingBitsQueries": 0,
-                "merkleTreeArity": 4,
-                "merkleTreeCustom": merkle_tree_custom,
+                "merkleTreeArity": 2,
                 "lastLevelVerification": 0,
-                "transcriptArity": if merkle_tree_custom { 4 } else { 16 },
+                "transcriptArity": 2,
                 "foldingFactors": [4],
                 "logDegrees": [6, 2],
                 "logDomainSizes": [10, 6],
@@ -268,31 +260,23 @@ pub(super) mod tests {
         })
     }
 
-    /// The final circuit around a recursivef whose trees are custom or not.
-    fn final_circuit(merkle_tree_custom: bool) -> String {
-        let verifiers = ["recursivef.verifier.circom".to_string()];
-        gen_recursion_final(&recursivef_stark_info(merkle_tree_custom), &verifiers, &[], Some(&Value::Null)).unwrap()
-    }
-
-    /// A custom-tree verifier wants the pragma on the main too; otherwise there is none.
+    /// The blake3 verifier's gates are custom templates, so the main carries the pragma.
     #[test]
-    fn final_pragma_follows_custom_trees() {
-        let out = final_circuit(true);
+    fn final_has_the_custom_pragma() {
+        let verifiers = ["recursivef.verifier.circom".to_string()];
+        let out = gen_recursion_final(&recursivef_stark_info(), &verifiers, &[], Some(&Value::Null)).unwrap();
         assert!(
             out.starts_with(
                 "pragma circom 2.1.0;\npragma custom_templates;\n\ninclude \"recursivef.verifier.circom\";\n"
             ),
             "out:\n{out}"
         );
-        let out = final_circuit(false);
-        assert!(out.starts_with("pragma circom 2.1.0;\n\ninclude \"recursivef.verifier.circom\";\n"), "out:\n{out}");
-        assert!(!out.contains("custom_templates"), "out:\n{out}");
     }
 
     /// The final circuit's main: the publics definitions as data, the static FinalSnark.
     #[test]
     fn recursion_final_is_data_over_final_snark() {
-        let si = recursivef_stark_info(false);
+        let si = recursivef_stark_info();
         let out = gen_recursion_final(&si, &["v.circom".into()], &[], None).unwrap();
         assert!(out.contains("include \"mains/final_snark.circom\";"), "{out}");
         assert!(out.contains("function vadcop_DEFS() { return [0]; }"), "{out}");
@@ -307,7 +291,7 @@ pub(super) mod tests {
     /// sent, its values are not) and one last level.
     #[test]
     fn final_main_declares_the_proof2json_keys() {
-        let mut si = recursivef_stark_info(false);
+        let mut si = recursivef_stark_info();
         si["mapSectionsN"]["cm2"] = json!(0);
         si["starkStruct"]["lastLevelVerification"] = json!(1);
         let out = gen_recursion_final(&si, &["v.circom".into()], &[], None).unwrap();
@@ -316,25 +300,25 @@ pub(super) mod tests {
             decls,
             [
                 "publics[5];",
-                "root1;",
-                "root2;",
-                "root3;",
+                "root1[4];",
+                "root2[4];",
+                "root3[4];",
                 "evals[2][3];",
                 "s0_valsC[4][3];",
-                "s0_siblingsC[4][4][4];",
-                "s0_last_levelsC[4];",
+                "s0_siblingsC[4][9][4];",
+                "s0_last_levelsC[2][4];",
                 "s0_vals1[4][2];",
-                "s0_siblings1[4][4][4];",
-                "s0_last_levels1[4];",
-                "s0_siblings2[4][4][4];",
-                "s0_last_levels2[4];",
+                "s0_siblings1[4][9][4];",
+                "s0_last_levels1[2][4];",
+                "s0_siblings2[4][9][4];",
+                "s0_last_levels2[2][4];",
                 "s0_vals3[4][2];",
-                "s0_siblings3[4][4][4];",
-                "s0_last_levels3[4];",
-                "s1_root;",
+                "s0_siblings3[4][9][4];",
+                "s0_last_levels3[2][4];",
+                "s1_root[4];",
                 "s1_vals[4][48];",
-                "s1_siblings[4][2][4];",
-                "s1_last_levels[4];",
+                "s1_siblings[4][5][4];",
+                "s1_last_levels[2][4];",
                 "finalPol[4][3];",
                 "nonce;",
             ]
@@ -353,7 +337,7 @@ pub(super) mod tests {
     /// where it sits, and refuses one it cannot bind.
     #[test]
     fn final_binds_the_program_vk_where_it_sits() {
-        let mut si = recursivef_stark_info(false);
+        let mut si = recursivef_stark_info();
         si["nPublics"] = json!(4);
         assert!(gen_recursion_final(&si, &["v.circom".into()], &[], None).unwrap_err().to_string().contains("publics"));
         si["nPublics"] = json!(10);
@@ -436,49 +420,20 @@ pub(super) mod tests {
         Some(r1cs)
     }
 
-    /// A recursivef with custom Poseidon trees: the r1cs has the custom gates of the Poseidon tree and
-    /// of the publics hash.
+    /// A blake3 recursivef's final circuit compiles, with the publics hash's custom gate.
     #[test]
-    fn custom_final_compiles() {
-        let mut stark_info = recursivef_stark_info(true);
-        stark_info["nPublics"] = json!(10);
+    fn blake3_final_compiles() {
         let verifier_info = json!({ "constraintDag": { "version": 1, "field": "gl", "extDim": 3, "nodes": [[5, 1, 0, 0]], "roots": [[0, 0, "c"]] } });
         let root_c = ["1".to_string(), "0".to_string(), "0".to_string(), "0".to_string()];
-        let verifier =
-            gen_stark_verifier_bn128(Some(&root_c), &stark_info, &verifier_info, &Pil2CircomOptions::default())
-                .unwrap();
-        // FinalSnark binds the VK (vkPos >= 0) where it sits: first and last.
-        for vk_first in [true, false] {
-            let Some(r1cs) = compile_final("custom", &verifier, &stark_info, vk_first) else { return };
-            let mut names: Vec<String> = r1cs.custom_gates.iter().map(|g| g.template_name.clone()).collect();
-            names.sort();
-            names.dedup();
-            assert!(names.contains(&"PoseidonT".to_string()) && names.contains(&"Num2Bytes".to_string()), "{names:?}");
-        }
-    }
-
-    /// The other two BN128 verifiers compile too: a recursivef with plain (circomlib) Poseidon trees, and
-    /// one with blake3 trees over Goldilocks.
-    #[test]
-    fn plain_poseidon_and_blake3_finals_compile() {
-        let verifier_info = json!({ "constraintDag": { "version": 1, "field": "gl", "extDim": 3, "nodes": [[5, 1, 0, 0]], "roots": [[0, 0, "c"]] } });
-        let root_c = ["1".to_string(), "0".to_string(), "0".to_string(), "0".to_string()];
-
-        let mut plain = recursivef_stark_info(false);
-        plain["nPublics"] = json!(10);
-        let verifier =
-            gen_stark_verifier_bn128(Some(&root_c), &plain, &verifier_info, &Pil2CircomOptions::default()).unwrap();
-        if compile_final("poseidon", &verifier, &plain, true).is_none() {
-            return;
-        }
-
-        let mut blake3 = recursivef_stark_info(true);
+        let mut blake3 = recursivef_stark_info();
         blake3["nPublics"] = json!(10);
-        blake3["starkStruct"]["verificationHashType"] = json!("GL");
-        blake3["starkStruct"]["merkleTreeArity"] = json!(2);
         let opts = Pil2CircomOptions { hash: proofman_common::hash_family::HashFamily::Blake3, ..Default::default() };
         let verifier = gen_stark_verifier_bn128_blake3(Some(&root_c), &blake3, &verifier_info, &opts).unwrap();
-        compile_final("blake3", &verifier, &blake3, true);
+        // FinalSnark binds the VK (vkPos >= 0) where it sits: first and last.
+        for vk_first in [true, false] {
+            let Some(r1cs) = compile_final("blake3", &verifier, &blake3, vk_first) else { return };
+            assert!(r1cs.custom_gates.iter().any(|g| g.template_name == "Num2Bytes"), "no Num2Bytes gate");
+        }
     }
 }
 

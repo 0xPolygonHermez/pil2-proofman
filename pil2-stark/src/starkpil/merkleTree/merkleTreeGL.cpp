@@ -4,12 +4,11 @@
 
 
 
-MerkleTreeGL::MerkleTreeGL(uint64_t _arity, uint64_t _last_level_verification, bool _custom, uint64_t _height, uint64_t _width, bool allocateSource, bool allocateNodes) : height(_height), width(_width)
+MerkleTreeGL::MerkleTreeGL(uint64_t _arity, uint64_t _last_level_verification, uint64_t _height, uint64_t _width, bool allocateSource, bool allocateNodes) : height(_height), width(_width)
 {
     arity = _arity;
     last_level_verification = _last_level_verification;
     numNodes = getNumNodes(height);
-    custom = _custom;
 
     if(allocateSource) {
         initSource();
@@ -20,14 +19,13 @@ MerkleTreeGL::MerkleTreeGL(uint64_t _arity, uint64_t _last_level_verification, b
     }
 };
 
-MerkleTreeGL::MerkleTreeGL(uint64_t _arity, uint64_t _last_level_verification, bool _custom, Goldilocks::Element *tree, uint64_t height_, uint64_t width_)
+MerkleTreeGL::MerkleTreeGL(uint64_t _arity, uint64_t _last_level_verification, Goldilocks::Element *tree, uint64_t height_, uint64_t width_)
 {
     width = width_;
     height = height_;
     source = tree;
     arity = _arity;
     last_level_verification = _last_level_verification;
-    custom = _custom;
     numNodes = getNumNodes(height);
     nodes = &tree[height * width];
 };
@@ -179,9 +177,10 @@ void MerkleTreeGL::genMerkleProof(Goldilocks::Element *proof, uint64_t idx, uint
 bool MerkleTreeGL::verifyGroupProof(Goldilocks::Element* root, Goldilocks::Element* level, std::vector<std::vector<Goldilocks::Element>> &mp, uint64_t idx, std::vector<Goldilocks::Element> &v) {
     Goldilocks::Element value[4] = { Goldilocks::zero(), Goldilocks::zero(), Goldilocks::zero(), Goldilocks::zero() };
 
-    withCpuMerkleHash(arity, "MerkleTreeGL::verifyGroupProof", [&](auto *h) {
-        std::remove_pointer_t<decltype(h)>::leaf(value, v.data(), v.size());
-    });
+    switch (get_hash_family()) {
+    case HashFamily::Blake3: Blake3Goldilocks::linearHash(value, v.data(), v.size()); break;
+    default: unsupportedHashFamily("MerkleTreeGL::verifyGroupProof");
+    }
 
     uint64_t queryIdx = idx;
     calculateRootFromProof(value, mp, queryIdx, 0);
@@ -209,16 +208,21 @@ void MerkleTreeGL::calculateRootFromProof(Goldilocks::Element (&value)[4], std::
     uint64_t currIdx = idx % arity;
     idx = idx / arity;
 
-    Goldilocks::Element inputs[4 * 4];
-    uint64_t p = 0;
-    for (uint64_t i = 0; i < arity; ++i) {
-        if (i == currIdx) continue;
-        std::memcpy(&inputs[i*nFieldElements], &mp[offset][nFieldElements * (p++)], nFieldElements * sizeof(Goldilocks::Element));
+    switch (get_hash_family()) {
+    case HashFamily::Blake3: {
+        Goldilocks::Element inputs[8];
+        for (uint64_t i = 0; i < arity * nFieldElements; ++i) inputs[i] = Goldilocks::zero();
+        uint64_t p = 0;
+        for (uint64_t i = 0; i < arity; ++i) {
+            if (i == currIdx) continue;
+            std::memcpy(&inputs[i*nFieldElements], &mp[offset][nFieldElements * (p++)], nFieldElements * sizeof(Goldilocks::Element));
+        }
+        std::memcpy(&inputs[currIdx*nFieldElements], value, nFieldElements * sizeof(Goldilocks::Element));
+        Blake3Goldilocks::linearHash(value, inputs, arity * nFieldElements);
+        break;
     }
-    std::memcpy(&inputs[currIdx*nFieldElements], value, nFieldElements * sizeof(Goldilocks::Element));
-    withCpuMerkleHash(arity, "MerkleTreeGL::calculateRootFromProof", [&](auto *h) {
-        std::remove_pointer_t<decltype(h)>::compress(value, inputs, arity * nFieldElements);
-    });
+    default: unsupportedHashFamily("MerkleTreeGL::calculateRootFromProof");
+    }
 
     calculateRootFromProof(value, mp, idx, offset + 1);
 }
@@ -226,9 +230,10 @@ void MerkleTreeGL::calculateRootFromProof(Goldilocks::Element (&value)[4], std::
 
 void MerkleTreeGL::merkelize()
 {
-    withCpuMerkleHash(arity, "MerkleTreeGL::merkelize", [&](auto *h) {
-        std::remove_pointer_t<decltype(h)>::merkletree(nodes, source, width, height, arity);
-    });
+    switch (get_hash_family()) {
+    case HashFamily::Blake3: Blake3Goldilocks::merkletree(nodes, source, width, height, arity); break;
+    default: unsupportedHashFamily("MerkleTreeGL::merkelize");
+    }
 }
 
 void MerkleTreeGL::writeFile(std::string constTreeFile)

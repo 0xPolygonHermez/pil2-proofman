@@ -943,13 +943,9 @@ TEST(GOLDILOCKS_TEST, dot_avx512)
     a[10] = a1 * a1;
     a[11] = inE4 * p_1;
 
-    for (int i = 0; i < 4; ++i)
-    {
-        for (int j = 0; j < 12; ++j)
-        {
-            Mat[i * 12 + j] = PoseidonGoldilocksConstants::M[i][j];
-        }
-    }
+    // Arbitrary values: the test checks the AVX product against the scalar one.
+    for (int k = 0; k < 48; ++k)
+        Mat[k] = Goldilocks::fromU64(k + 1);
 
     // product
     for (int i = 0; i < 4; ++i)
@@ -1034,7 +1030,7 @@ TEST(GOLDILOCKS_TEST, mult_avx512_4x12)
     a[22] = a1 * a1;
     a[23] = inE4 * p_1;
 
-    // Use arbitrary values (PoseidonGoldilocksConstants removed in Poseidon2 refactor)
+    // Arbitrary values: the test checks the AVX product against the scalar one.
     for (int k = 0; k < 48; ++k)
         Mat[k] = Goldilocks::fromU64(k + 1);
 
@@ -1145,13 +1141,9 @@ TEST(GOLDILOCKS_TEST, mult_avx512_4x12)
     a[10] = a1 * a1;
     a[11] = inE4 * p_1;
 
-    for (int i = 0; i < 12; ++i)
-    {
-        for (int j = 0; j < 12; ++j)
-        {
-            Mat[i * 12 + j] = PoseidonGoldilocksConstants::M[i][j];
-        }
-    }
+    // Arbitrary values: the test checks the AVX product against the scalar one.
+    for (int k = 0; k < 144; ++k)
+        Mat[k] = Goldilocks::fromU64(k + 1);
 
     // product
     for (int i = 0; i < 12; ++i)
@@ -1314,7 +1306,7 @@ TEST(GOLDILOCKS_TEST, mmult_avx512)
     a[22] = a1 * a1;
     a[23] = inE4 * p_1;
 
-    // Use arbitrary values (PoseidonGoldilocksConstants removed in Poseidon2 refactor)
+    // Arbitrary values: the test checks the AVX product against the scalar one.
     for (int k = 0; k < 144; ++k)
         Mat[k] = Goldilocks::fromU64(k + 1);
 

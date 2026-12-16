@@ -2,10 +2,9 @@
 //! family's own geometry that verifies one vadcop_final proof, in `provingKeySnark/recursivef/`.
 //! proofman proves it after the vadcop_final, before the final SNARK.
 //!
-//! The poseidon families have their recursivef in `setup-snark` instead: a BN128 STARK, the bridge
-//! to the final SNARK's circuit, in the same place. blake3 has no hash to switch to
-//! (the final circuit hashes blake3 as the recursivef does), so its recursivef is one more layer of
-//! the Goldilocks chain, which shortens the proof the final circuit verifies.
+//! Only a blake3 key has one, as only a blake3 key has a final SNARK: the final circuit hashes
+//! blake3 as the recursivef does, so the recursivef is one more layer of the Goldilocks chain,
+//! which shortens the proof the final circuit verifies.
 
 use std::fs;
 use std::path::PathBuf;
@@ -16,6 +15,7 @@ use crate::commands::common::{witness_tracker_from_env, RecursiveKey};
 use crate::proving_key::pipeline::Tools;
 use crate::proving_key::snark_setup::{gen_recursivef_setup, RecursivefSetupConfig};
 use crate::types::stark_struct::StarkSettings;
+use proofman_common::hash_family::HashFamily;
 
 /// The blake3 recursivef's geometry by default: what its BN128 wrap verifies, so set for the wrap's
 /// rows, not for a proof's size (41 queries, a 2^19 wrap; blowup 4: 51 queries, 2^20).
@@ -86,17 +86,24 @@ pub struct SetupRecursivefOptions {
     pub exps_arch: String,
 }
 
+/// The final SNARK wraps blake3 keys only: its recursivef is a blake3 STARK, and the C++ hash is
+/// one per process.
+pub(crate) fn refuse_unless_blake3(hash: HashFamily, global_info_path: &std::path::Path) -> Result<()> {
+    if !hash.is_blake3() {
+        bail!(
+            "the final SNARK wraps blake3 proving keys only, and {} is a {hash} key: set it up with \
+             `--hash blake3`",
+            global_info_path.display()
+        );
+    }
+    Ok(())
+}
+
 pub fn run_setup_recursivef(opts: &SetupRecursivefOptions) -> Result<()> {
     let build_dir = &opts.build_dir;
     let key = RecursiveKey::load(build_dir)?;
     let (hash, name) = (key.hash, &key.name);
-    if proofman_common::hash_family::has_bn128_recursivef(hash) {
-        bail!(
-            "the {hash} proving key at {:?} has its recursivef in `setup-snark` (a BN128 STARK, in \
-             provingKeySnark/recursivef/); setup-recursivef is for the families without one (blake3)",
-            key.global_info_path
-        );
-    }
+    refuse_unless_blake3(hash, &key.global_info_path)?;
     let vf = key.vadcop_final()?;
     let tools = Tools::from_env();
     let witness_tracker = witness_tracker_from_env();

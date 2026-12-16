@@ -35,19 +35,21 @@ impl ProofInput {
 }
 
 /// The verifier's inputs in `Proofs::proof2pointer` order (publics and proof values, which the proof
-/// does not carry, where the circuits wire them). A BN128 STARK has single-element roots and Poseidon
-/// paths. The one validation of the Merkle arity and the low-degree schedule.
+/// does not carry, where the circuits wire them). The one validation of the Merkle arity and the
+/// low-degree schedule.
 pub fn proof_inputs(si: &StarkInfo) -> Result<Vec<ProofInput>, String> {
     let ss = &si.stark_struct;
-    let bn128 = ss.verification_hash_type == "BN128";
+    if ss.verification_hash_type == "BN128" {
+        return Err("BN128 STARKs are no longer supported".into());
+    }
     let arity = ss.merkle_tree_arity;
     if arity < 2 || !arity.is_power_of_two() {
         return Err(format!("merkleTreeArity {arity} is not a power of two"));
     }
     let ll = ss.last_level_verification;
     let nodes = u32::try_from(ll).ok().and_then(|l| arity.checked_pow(l)).ok_or("lastLevelVerification too large")?;
-    let (root, sib_w) = if bn128 { (vec![], arity) } else { (vec![4], (arity - 1) * 4) };
-    let last = if bn128 { vec![nodes] } else { vec![nodes, 4] };
+    let (root, sib_w) = (vec![4], (arity - 1) * 4);
+    let last = vec![nodes, 4];
     let mut v = Inputs { v: Vec::new(), arity, ll, sib_w, last };
 
     let len = |m: &Option<Vec<PolMap>>| m.as_ref().map_or(0, Vec::len) as u64;
@@ -70,7 +72,6 @@ pub fn proof_inputs(si: &StarkInfo) -> Result<Vec<ProofInput>, String> {
         return Err(format!("a low-degree domain past 2^32: {logs:?}"));
     }
     let (l0, nq) = match &ss.low_degree_test {
-        LowDegreeTest::Stir(_) if bn128 => return Err("STIR is not supported for BN128 proofs".into()),
         LowDegreeTest::Stir(st) => {
             let m = st.num_iterations();
             let lens = [st.log_domain_sizes.len(), st.log_degrees.len(), st.num_queries.len() + 1];

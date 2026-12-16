@@ -13,7 +13,7 @@ use super::witness::Circom;
 use super::{check_circuit, check_global, Circuit, Field, Key, Vadcop};
 use crate::stark2circom::circom_verifier::constraint_roots::global_constraints;
 use crate::stark2circom::circom_verifier::{
-    gen_stark_verifier_bn128, gen_stark_verifier_gl, key_dispatch, KeyVerifier, Pil2CircomOptions,
+    gen_stark_verifier_bn128_blake3, gen_stark_verifier_gl, key_dispatch, KeyVerifier, Pil2CircomOptions,
 };
 
 fn library() -> PathBuf {
@@ -322,7 +322,7 @@ fn a_global_check_against_another_value_is_refused() {
 
 /// The BN128 verifier of `lib_bn128`'s sample starkinfo over a random DAG of its leaves.
 fn bn128_key(seed: u64) -> (Value, Value, KeyVerifier, String) {
-    let si = crate::stark2circom::circom_verifier::lib_bn128::tests::stark_info(false, 0);
+    let si = crate::stark2circom::circom_verifier::lib_bn128::tests::stark_info(0);
     let leaves = vec![
         col(ColType::Fixed, 0, 0),
         col(ColType::Witness, 0, 0),
@@ -334,7 +334,8 @@ fn bn128_key(seed: u64) -> (Value, Value, KeyVerifier, String) {
     ];
     let vi = verifier_info(&random_dag(leaves, 80, seed, DagBoundary::EveryRow));
     let root = ["7".to_string(), "0".into(), "0".into(), "0".into()];
-    let v = gen_stark_verifier_bn128(Some(&root), &si, &vi, &Pil2CircomOptions::default()).unwrap();
+    let opts = Pil2CircomOptions { hash: proofman_common::hash_family::HashFamily::Blake3, ..Default::default() };
+    let v = gen_stark_verifier_bn128_blake3(Some(&root), &si, &vi, &opts).unwrap();
     let main = key_dispatch(std::slice::from_ref(&v.data), false);
     (si, vi, v, main)
 }

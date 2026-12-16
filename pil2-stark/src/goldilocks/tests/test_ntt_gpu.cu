@@ -1,6 +1,6 @@
 #include <gtest/gtest.h>
-#include "../src/poseidon2_goldilocks.cuh"
-#include "../src/poseidon2_goldilocks.hpp"
+#include "../src/blake3_goldilocks.cuh"
+#include "../src/blake3_goldilocks.hpp"
 #include "../src/goldilocks_tooling.hpp"
 #include "../src/ntt_goldilocks.hpp"
 #include "../src/ntt_goldilocks.cuh"
@@ -349,7 +349,7 @@ TEST(GOLDILOCKS_TEST, ntt_gpu_lde_merkletree)
     constexpr uint64_t nRows      = 1ULL << n_bits;
     constexpr uint64_t nRows_ext  = 1ULL << n_bits_ext;
     constexpr uint64_t nCols      = 1;
-    constexpr uint32_t arity      = 3;
+    constexpr uint32_t arity      = 2;
 
     std::vector<Goldilocks::Element> h_input(nRows);
     for (uint64_t i = 0; i < nRows; i++)
@@ -357,7 +357,6 @@ TEST(GOLDILOCKS_TEST, ntt_gpu_lde_merkletree)
 
     uint32_t gpu_id = 0;
     cudaGetDevice((int*)&gpu_id);
-    Poseidon2GoldilocksGPU<12>::initConstants(&gpu_id, 1);
     NTTGoldilocksGPU gpu_ntt(14, 1, &gpu_id);
 
     cudaStream_t stream;
@@ -375,7 +374,7 @@ TEST(GOLDILOCKS_TEST, ntt_gpu_lde_merkletree)
     // GPU: LDE then merkle tree
     CHECKCUDAERR(cudaMemcpy(d_src, h_input.data(), nRows * sizeof(gl64_t), cudaMemcpyHostToDevice));
     gpu_ntt.LDE(d_lde_mt, 0, d_src, 0, n_bits, n_bits_ext, nCols, timer, stream);
-    Poseidon2GoldilocksGPU<12>::merkletree(arity, (uint64_t*)d_tree_gpu, (uint64_t*)d_lde_mt, nCols, nRows_ext, Layout::ColMajor, stream);
+    Blake3GoldilocksGPU::merkletree(arity, (uint64_t*)d_tree_gpu, (uint64_t*)d_lde_mt, nCols, nRows_ext, Layout::ColMajor, stream);
     CHECKCUDAERR(cudaStreamSynchronize(stream));
 
     // CPU reference: LDE then merkletree_seq
@@ -384,7 +383,7 @@ TEST(GOLDILOCKS_TEST, ntt_gpu_lde_merkletree)
     cpu_ntt.LDE(h_cpu_lde.data(), h_input.data(), nRows_ext, nRows, nCols);
 
     std::vector<Goldilocks::Element> h_cpu_tree(tree_size);
-    Poseidon2Goldilocks<12>::merkletree(h_cpu_tree.data(), h_cpu_lde.data(), nCols, nRows_ext, arity, Poseidon2Mode::Scalar);
+    Blake3Goldilocks::merkletree(h_cpu_tree.data(), h_cpu_lde.data(), nCols, nRows_ext, arity);
 
     // Download GPU root and compare with CPU root element by element
     std::vector<Goldilocks::Element> h_gpu_root(HASH_SIZE);
@@ -413,7 +412,7 @@ TEST(GOLDILOCKS_TEST, ntt_gpu_lde_merkletree_multicol)
     constexpr uint64_t nRows      = 1ULL << n_bits;
     constexpr uint64_t nRows_ext  = 1ULL << n_bits_ext;
     constexpr uint64_t nCols      = 12;
-    constexpr uint32_t arity      = 3;
+    constexpr uint32_t arity      = 2;
 
     // Row-major input: h_input[row * nCols + col]
     std::vector<Goldilocks::Element> h_input(nRows * nCols);
@@ -422,7 +421,6 @@ TEST(GOLDILOCKS_TEST, ntt_gpu_lde_merkletree_multicol)
 
     uint32_t gpu_id = 0;
     cudaGetDevice((int*)&gpu_id);
-    Poseidon2GoldilocksGPU<12>::initConstants(&gpu_id, 1);
     NTTGoldilocksGPU gpu_ntt(14, 1, &gpu_id);
 
     cudaStream_t stream;
@@ -443,7 +441,7 @@ TEST(GOLDILOCKS_TEST, ntt_gpu_lde_merkletree_multicol)
     fromRowMajorToColMajor(nRows, nCols, d_flat, d_colmajor, Layout::ColMajor, stream);
     CHECKCUDAERR(cudaStreamSynchronize(stream));
     gpu_ntt.LDE(d_lde, 0, d_colmajor, 0, n_bits, n_bits_ext, nCols, timer, stream);
-    Poseidon2GoldilocksGPU<12>::merkletree(arity, (uint64_t*)d_tree_gpu, (uint64_t*)d_lde, nCols, nRows_ext, Layout::ColMajor, stream);
+    Blake3GoldilocksGPU::merkletree(arity, (uint64_t*)d_tree_gpu, (uint64_t*)d_lde, nCols, nRows_ext, Layout::ColMajor, stream);
     CHECKCUDAERR(cudaStreamSynchronize(stream));
 
     // CPU reference: LDE (row-major) then merkletree_seq (row-major)
@@ -452,7 +450,7 @@ TEST(GOLDILOCKS_TEST, ntt_gpu_lde_merkletree_multicol)
     cpu_ntt.LDE(h_cpu_lde.data(), h_input.data(), nRows_ext, nRows, nCols);
 
     std::vector<Goldilocks::Element> h_cpu_tree(tree_size);
-    Poseidon2Goldilocks<12>::merkletree(h_cpu_tree.data(), h_cpu_lde.data(), nCols, nRows_ext, arity, Poseidon2Mode::Scalar);
+    Blake3Goldilocks::merkletree(h_cpu_tree.data(), h_cpu_lde.data(), nCols, nRows_ext, arity);
 
     // Download GPU root and compare with CPU root
     std::vector<Goldilocks::Element> h_gpu_root(HASH_SIZE);
@@ -483,7 +481,7 @@ TEST(GOLDILOCKS_TEST, ntt_gpu_lde_merkletree_tiled_keccakf)
     constexpr uint64_t nRows      = 1ULL << n_bits;
     constexpr uint64_t nRows_ext  = 1ULL << n_bits_ext;
     constexpr uint64_t nCols      = 600;          // > 500 -> ColMajorTiled
-    constexpr uint32_t arity      = 3;
+    constexpr uint32_t arity      = 2;
 
     std::vector<Goldilocks::Element> h_input(nRows * nCols);
     for (uint64_t i = 0; i < nRows * nCols; i++)
@@ -491,7 +489,6 @@ TEST(GOLDILOCKS_TEST, ntt_gpu_lde_merkletree_tiled_keccakf)
 
     uint32_t gpu_id = 0;
     cudaGetDevice((int*)&gpu_id);
-    Poseidon2GoldilocksGPU<12>::initConstants(&gpu_id, 1);
     NTTGoldilocksGPU gpu_ntt(n_bits_ext, 1, &gpu_id);
 
     cudaStream_t stream;
@@ -513,7 +510,7 @@ TEST(GOLDILOCKS_TEST, ntt_gpu_lde_merkletree_tiled_keccakf)
     NTT_Goldilocks cpu_ntt(nRows_ext);
     cpu_ntt.LDE(h_cpu_lde.data(), h_input.data(), nRows_ext, nRows, nCols);
     std::vector<Goldilocks::Element> h_cpu_tree(tree_size);
-    Poseidon2Goldilocks<12>::merkletree(h_cpu_tree.data(), h_cpu_lde.data(), nCols, nRows_ext, arity, Poseidon2Mode::Scalar);
+    Blake3Goldilocks::merkletree(h_cpu_tree.data(), h_cpu_lde.data(), nCols, nRows_ext, arity);
     const Goldilocks::Element *h_cpu_root = h_cpu_tree.data() + (tree_size - HASH_SIZE);
 
     std::vector<Goldilocks::Element> root_run0(HASH_SIZE), root_run1(HASH_SIZE);
@@ -524,7 +521,7 @@ TEST(GOLDILOCKS_TEST, ntt_gpu_lde_merkletree_tiled_keccakf)
         fromRowMajorToColMajor(nRows, nCols, d_flat, d_tiled, Layout::ColMajorTiled, stream);
         CHECKCUDAERR(cudaStreamSynchronize(stream));
         gpu_ntt.ldeTiled(d_lde, d_tiled, n_bits, n_bits_ext, nCols, stream);
-        Poseidon2GoldilocksGPU<12>::merkletree(arity, (uint64_t*)d_tree_gpu, (uint64_t*)d_lde, nCols, nRows_ext, Layout::ColMajorTiled, stream);
+        Blake3GoldilocksGPU::merkletree(arity, (uint64_t*)d_tree_gpu, (uint64_t*)d_lde, nCols, nRows_ext, Layout::ColMajorTiled, stream);
         CHECKCUDAERR(cudaStreamSynchronize(stream));
         std::vector<Goldilocks::Element> &dst = (run == 0) ? root_run0 : root_run1;
         CHECKCUDAERR(cudaMemcpy(dst.data(), d_tree_gpu + (tree_size - HASH_SIZE), HASH_SIZE * sizeof(Goldilocks::Element), cudaMemcpyDeviceToHost));

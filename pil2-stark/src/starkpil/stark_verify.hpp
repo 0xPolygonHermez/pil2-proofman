@@ -3,7 +3,6 @@
 #include "constraint_dag.hpp"
 #include "deep.hpp"
 #include "merkleTreeGL.hpp"
-#include "merkleTreeBN128.hpp"
 
 // FRI's final polynomial as the proof carries it: its coefficients over the final domain's
 // subgroup (finalPolCoefs) or its values over that domain.
@@ -37,13 +36,6 @@ inline Goldilocks::Element fromString(const std::string& element) {
     return Goldilocks::fromString(element);
 }
 
-template<>
-inline RawFr::Element fromString(const std::string& element) {
-    RawFr::Element r;
-    RawFr::field.fromString(r, element, 10);
-    return r;
-}
-
 // Read the STIR section of a proof out of its JSON form (the keys pointer2json / proof2json
 // write: "s{i+1}_root/_vals/_siblings/_last_levels", "betas", "finalPol", "nonces",
 // "ansCoeffs{i}", "shakeCoeffs{i}").
@@ -52,31 +44,24 @@ StirProof<ElementType> stirProofFromJson(json &jproof, const StirParams &params,
 {
     StirProof<ElementType> proof = STIR<ElementType>::makeProof(params);
     uint64_t M = params.M();
-    bool bn128 = !std::is_same<ElementType, Goldilocks::Element>::value;
-    uint64_t nSiblingsPerLevel = bn128 ? params.merkleTreeArity : (params.merkleTreeArity - 1) * nFieldElements;
+    uint64_t nSiblingsPerLevel = (params.merkleTreeArity - 1) * nFieldElements;
     uint64_t numNodesLevel = params.lastLevelVerification == 0 ? 0 : std::pow(params.merkleTreeArity, params.lastLevelVerification);
 
     for (uint64_t i = 0; i < M; ++i)
     {
         std::string prefix = "s" + std::to_string(i + 1);
-        if (nFieldElements == 1) {
-            proof.trees[i].root[0] = fromString<ElementType>(jproof[prefix + "_root"]);
-        } else {
-            for (uint64_t l = 0; l < nFieldElements; l++) {
-                proof.trees[i].root[l] = fromString<ElementType>(jproof[prefix + "_root"][l]);
-            }
+        for (uint64_t l = 0; l < nFieldElements; l++) {
+            proof.trees[i].root[l] = fromString<ElementType>(jproof[prefix + "_root"][l]);
         }
         for (uint64_t l = 0; l < numNodesLevel; ++l) {
             for (uint64_t c = 0; c < nFieldElements; ++c) {
-                proof.trees[i].last_levels[l * nFieldElements + c] = nFieldElements == 1
-                    ? fromString<ElementType>(jproof[prefix + "_last_levels"][l])
-                    : fromString<ElementType>(jproof[prefix + "_last_levels"][l][c]);
+                proof.trees[i].last_levels[l * nFieldElements + c] = fromString<ElementType>(jproof[prefix + "_last_levels"][l][c]);
             }
         }
 
         uint64_t k = uint64_t(1) << params.logFoldingFactors[i];
         uint64_t logLeaves = params.logDomainSizes[i] - params.logFoldingFactors[i];
-        uint64_t nSiblings = merkleProofLevels(logLeaves, params.merkleTreeArity, params.lastLevelVerification, bn128);
+        uint64_t nSiblings = merkleProofLevels(logLeaves, params.merkleTreeArity, params.lastLevelVerification);
 
         // MerkleProof is built from a flat buffer: the leaf values (Goldilocks), then the siblings.
         for (uint64_t q = 0; q < params.numQueries[i]; q++)
@@ -128,22 +113,14 @@ bool starkVerify(json jproof, StarkInfo& starkInfo, const ConstraintDag& dag, st
     json verkeyJson;
     file2json(verkeyFile, verkeyJson);
 
-    using TranscriptType = std::conditional_t<std::is_same<ElementType, Goldilocks::Element>::value, TranscriptGL, TranscriptBN128>;
+    using TranscriptType = TranscriptGL;
+    using MerkleTreeType = MerkleTreeGL;
 
-    using MerkleTreeType = std::conditional_t<std::is_same<ElementType, Goldilocks::Element>::value, MerkleTreeGL, MerkleTreeBN128>;
-
-    // GL absorbs publics, evals and the final polynomial as a hash; BN128 absorbs them in the clear.
-    constexpr bool hashCommits = std::is_same<ElementType, Goldilocks::Element>::value;
-
-    uint64_t nFieldElements = starkInfo.starkStruct.verificationHashType == std::string("BN128") ? 1 : HASH_SIZE;
+    uint64_t nFieldElements = HASH_SIZE;
 
     ElementType verkey[nFieldElements];
-    if(starkInfo.starkStruct.verificationHashType == "GL") {
-        for(uint64_t i = 0; i < nFieldElements; i++) {
-            verkey[i] = fromString<ElementType>(verkeyJson[i].dump());
-        }
-    } else {
-        verkey[0] = fromString<ElementType>(verkeyJson);
+    for(uint64_t i = 0; i < nFieldElements; i++) {
+        verkey[i] = fromString<ElementType>(verkeyJson[i].dump());
     }
 
     uint64_t queriesL0[starkInfo.starkStruct.nQueries];
@@ -181,35 +158,23 @@ bool starkVerify(json jproof, StarkInfo& starkInfo, const ConstraintDag& dag, st
     // Stage challenges, then for FRI one r^fold per fold (M = domains − 1) and the query seed.
     Goldilocks::Element challenges[(starkInfo.challengesMap.size() + starkInfo.starkStruct.logDomainSizes.size()) * FIELD_EXTENSION];
 
-    TranscriptType transcript(starkInfo.starkStruct.transcriptArity);
+    TranscriptType transcript;
     if(!challengesVadcop) {
         transcript.put(&verkey[0], nFieldElements);
         if(starkInfo.nPublics > 0) {
-            if constexpr (!hashCommits) {
-                transcript.put(&publics[0], starkInfo.nPublics);
-            } else {
-                ElementType hash[nFieldElements];
-                TranscriptType transcriptHash(starkInfo.starkStruct.transcriptArity);
-                transcriptHash.put(&publics[0], starkInfo.nPublics);
-                transcriptHash.getState(hash);
-                transcript.put(hash, nFieldElements);
-            }
+            ElementType hash[nFieldElements];
+            TranscriptType transcriptHash;
+            transcriptHash.put(&publics[0], starkInfo.nPublics);
+            transcriptHash.getState(hash);
+            transcript.put(hash, nFieldElements);
         }
 
         ElementType root[nFieldElements];
-        if(nFieldElements == 1) {
-            root[0] = fromString<ElementType>(jproof["root1"]);
-        } else {
-            for(uint64_t i = 0; i < nFieldElements; ++i) {
-                root[i] = fromString<ElementType>(jproof["root1"][i]);
-            }
+        for(uint64_t i = 0; i < nFieldElements; ++i) {
+            root[i] = fromString<ElementType>(jproof["root1"][i]);
         }
         transcript.put(&root[0], nFieldElements);
     } else {
-        if constexpr (!std::is_same<ElementType, Goldilocks::Element>::value) {
-            zklog.error("starkVerify: basic-air (vadcop) proofs are Goldilocks only");
-            return false;
-        }
         if (!starkInfo.hasCircuitType || starkInfo.nStages < 2) {
             zklog.error("starkVerify: a basic air needs a circuitType and stage 2 to absorb it after; regenerate the setup");
             return false;
@@ -225,19 +190,13 @@ bool starkVerify(json jproof, StarkInfo& starkInfo, const ConstraintDag& dag, st
             c++;
         }
         // The air's identity, after the stage-2 (bus) challenges every air shares.
-        if constexpr (std::is_same<ElementType, Goldilocks::Element>::value) {
-            if (challengesVadcop && s == 2) {
-                Goldilocks::Element circuitType = Goldilocks::fromU64(starkInfo.circuitType);
-                transcript.put(&circuitType, 1);
-            }
+        if (challengesVadcop && s == 2) {
+            Goldilocks::Element circuitType = Goldilocks::fromU64(starkInfo.circuitType);
+            transcript.put(&circuitType, 1);
         }
         ElementType root[nFieldElements];
-        if(nFieldElements == 1) {
-            root[0] = fromString<ElementType>(jproof["root" + to_string(s)]);
-        } else {
-            for(uint64_t i = 0; i < nFieldElements; ++i) {
-                root[i] = fromString<ElementType>(jproof["root" + to_string(s)][i]);
-            }
+        for(uint64_t i = 0; i < nFieldElements; ++i) {
+            root[i] = fromString<ElementType>(jproof["root" + to_string(s)][i]);
         }
 
         transcript.put(&root[0], nFieldElements);
@@ -251,12 +210,6 @@ bool starkVerify(json jproof, StarkInfo& starkInfo, const ConstraintDag& dag, st
         }
         // Bind airgroupvalues to the transcript (they are otherwise only used in the Q check).
         // Only the Goldilocks transcript absorbs airgroupvalues.
-        if constexpr (!std::is_same<ElementType, Goldilocks::Element>::value) {
-            if(starkInfo.airgroupValuesMap.size() > 0) {
-                zklog.error("starkVerify: airgroupvalues are not supported for BN128");
-                return false;
-            }
-        }
         uint64_t pag = 0;
         for(uint64_t i = 0; i < starkInfo.airgroupValuesMap.size(); i++) {
             // Stage 1 is absorbed in round 2; wider stages in their own round.
@@ -275,11 +228,9 @@ bool starkVerify(json jproof, StarkInfo& starkInfo, const ConstraintDag& dag, st
     transcript.getField((uint64_t *)&challenges[c*FIELD_EXTENSION]);
     c++;
 
-    if constexpr (!hashCommits) {
-        transcript.put(&evals[0], starkInfo.evMap.size()  * FIELD_EXTENSION);
-    } else {
+    {
         ElementType hash[nFieldElements];
-        TranscriptType transcriptHash(starkInfo.starkStruct.transcriptArity);
+        TranscriptType transcriptHash;
         transcriptHash.put(&evals[0], starkInfo.evMap.size()  * FIELD_EXTENSION);
         transcriptHash.getState(hash);
         transcript.put(hash, nFieldElements);
@@ -299,40 +250,35 @@ bool starkVerify(json jproof, StarkInfo& starkInfo, const ConstraintDag& dag, st
     std::vector<Goldilocks::Element> finalPolCoefs;
 
     if (starkInfo.starkStruct.lowDegreeTest == LowDegreeTestKind::STIR) {
-    if constexpr (std::is_same<ElementType, Goldilocks::Element>::value) {
-        // Everything from here down to the query indices is STIR's own round structure: hand the
-        // transcript to STIR::verify, which replays it message by message (roots, out-of-domain
-        // samples, β's, per-round grinding) and re-derives every query index. The f_0 claims are
-        // recorded rather than checked here, and the indices come back in `queriesL0`, so the
-        // shared machinery below (trace loading, evals check, DEEP recomputation, stage Merkle
-        // trees) runs unchanged.
-        StirParams stirParams = stirParamsFromStarkInfo(starkInfo);
-        StirProof<ElementType> stirProof = stirProofFromJson<ElementType>(jproof, stirParams, nFieldElements);
+    // Everything from here down to the query indices is STIR's own round structure: hand the
+    // transcript to STIR::verify, which replays it message by message (roots, out-of-domain
+    // samples, β's, per-round grinding) and re-derives every query index. The f_0 claims are
+    // recorded rather than checked here, and the indices come back in `queriesL0`, so the
+    // shared machinery below (trace loading, evals check, DEEP recomputation, stage Merkle
+    // trees) runs unchanged.
+    StirParams stirParams = stirParamsFromStarkInfo(starkInfo);
+    StirProof<ElementType> stirProof = stirProofFromJson<ElementType>(jproof, stirParams, nFieldElements);
 
-        stirF0Claims.resize(starkInfo.starkStruct.nQueries * FIELD_EXTENSION);
-        auto checkF0 = [&](uint64_t q, uint64_t idxL0, const stir::E3 &committed) {
-            queriesL0[q] = idxL0;
-            std::memcpy(&stirF0Claims[q * FIELD_EXTENSION], &committed[0], FIELD_EXTENSION * sizeof(Goldilocks::Element));
-            return true;
-        };
-        auto checkGrinding = [](const uint64_t *c, uint64_t nonce, uint32_t grindingBits) {
-            if (grindingBits == 0) return true;
-            constexpr uint32_t W = 8;
-            Goldilocks::Element result[W];
-            Goldilocks::Element x[W] = {};
-            x[0].fe = c[0]; x[1].fe = c[1]; x[2].fe = c[2];
-            x[3] = Goldilocks::fromU64(nonce);
-            runGrindingPermute(result, x);
-            return Goldilocks::toU64(result[0]) < (1ULL << (64 - grindingBits));
-        };
+    stirF0Claims.resize(starkInfo.starkStruct.nQueries * FIELD_EXTENSION);
+    auto checkF0 = [&](uint64_t q, uint64_t idxL0, const stir::E3 &committed) {
+        queriesL0[q] = idxL0;
+        std::memcpy(&stirF0Claims[q * FIELD_EXTENSION], &committed[0], FIELD_EXTENSION * sizeof(Goldilocks::Element));
+        return true;
+    };
+    auto checkGrinding = [](const uint64_t *c, uint64_t nonce, uint32_t grindingBits) {
+        if (grindingBits == 0) return true;
+        constexpr uint32_t W = 8;
+        Goldilocks::Element result[W];
+        Goldilocks::Element x[W] = {};
+        x[0].fe = c[0]; x[1].fe = c[1]; x[2].fe = c[2];
+        x[3] = Goldilocks::fromU64(nonce);
+        runGrindingPermute(result, x);
+        return Goldilocks::toU64(result[0]) < (1ULL << (64 - grindingBits));
+    };
 
-        std::string failure;
-        if (!STIR<ElementType>::verify(stirProof, stirParams, transcript, checkF0, checkGrinding, &failure)) {
-            zklog.error("STIR verification failed: " + failure);
-            return false;
-        }
-    } else {
-        zklog.error("starkVerify: STIR is not supported for BN128 proofs");
+    std::string failure;
+    if (!STIR<ElementType>::verify(stirProof, stirParams, transcript, checkF0, checkGrinding, &failure)) {
+        zklog.error("STIR verification failed: " + failure);
         return false;
     }
     } else {
@@ -344,12 +290,8 @@ bool starkVerify(json jproof, StarkInfo& starkInfo, const ConstraintDag& dag, st
         }
         if (step < starkInfo.starkStruct.logDomainSizes.size() - 1) {
             ElementType root[nFieldElements];
-            if(nFieldElements == 1) {
-                root[0] = fromString<ElementType>(jproof["s" + std::to_string(step + 1) + "_root"]);
-            } else {
-                for(uint64_t i = 0; i < nFieldElements; ++i) {
-                    root[i] = fromString<ElementType>(jproof["s" + std::to_string(step + 1) + "_root"][i]);
-                }
+            for(uint64_t i = 0; i < nFieldElements; ++i) {
+                root[i] = fromString<ElementType>(jproof["s" + std::to_string(step + 1) + "_root"][i]);
             }
             
             transcript.put(&root[0], nFieldElements);
@@ -357,15 +299,11 @@ bool starkVerify(json jproof, StarkInfo& starkInfo, const ConstraintDag& dag, st
             uint64_t finalPolSize = starkInfo.starkStruct.friFinalPolSize();
             finalPolCoefs = friFinalPolCoefs(jproof, starkInfo);
 
-            if constexpr (!hashCommits) {
-                transcript.put(&finalPolCoefs[0],finalPolSize*FIELD_EXTENSION);
-            } else {
-                ElementType hash[nFieldElements];
-                TranscriptType transcriptHash(starkInfo.starkStruct.transcriptArity);
-                transcriptHash.put(&finalPolCoefs[0], finalPolSize*FIELD_EXTENSION);
-                transcriptHash.getState(hash);
-                transcript.put(hash, nFieldElements);
-            }
+            ElementType hash[nFieldElements];
+            TranscriptType transcriptHash;
+            transcriptHash.put(&finalPolCoefs[0], finalPolSize*FIELD_EXTENSION);
+            transcriptHash.getState(hash);
+            transcript.put(hash, nFieldElements);
         }
     }
     transcript.getField((uint64_t *)&challenges[c*FIELD_EXTENSION]);
@@ -375,37 +313,21 @@ bool starkVerify(json jproof, StarkInfo& starkInfo, const ConstraintDag& dag, st
     Goldilocks::Element *challenge = &challenges[(starkInfo.challengesMap.size() + starkInfo.starkStruct.logDomainSizes.size() - 1) * FIELD_EXTENSION];
 
     Goldilocks::Element nonce = Goldilocks::fromString(jproof["nonce"]);
-    if constexpr (std::is_same<ElementType, Goldilocks::Element>::value) {
-        // STARK grinding contract: x[0..2] = FIELD_EXTENSION challenge,
-        // x[3] = nonce, x[4..W-1] = 0.
-        constexpr uint32_t W = 8;
-        static_assert(PoseidonGoldilocksGrinding::SPONGE_WIDTH == W && Poseidon2GoldilocksGrinding::SPONGE_WIDTH == W,
-                      "stark_verify: grinding SPONGE_WIDTH must be 8 for both families");
-        Goldilocks::Element result[W];
-        Goldilocks::Element x[W] = {};
-        x[0] = challenge[0]; x[1] = challenge[1]; x[2] = challenge[2];
-        x[3] = nonce;
-        runGrindingPermute(result, x);
-        if (starkInfo.starkStruct.grindingBitsQueries > 0 &&   // 1 << 64 is UB; 0 bits checks nothing
-            Goldilocks::toU64(result[0]) >= (1ULL << (64 - starkInfo.starkStruct.grindingBitsQueries))) {
-            zklog.error("starkVerify: PoW verification failed");
-            return false;
-        }
-    } else {
-        std::vector<RawFr::Element> state(FIELD_EXTENSION);
-        for (uint64_t k = 0; k < FIELD_EXTENSION; k++) {
-            state[k] = RawFr::field.zero();
-            state[k].v[0] = Goldilocks::toU64(challenge[k]);
-            RawFr::field.toMontgomery(state[k], state[k]);
-        }
-        PoseidonBN128 p;
-        if (!p.verifyGrinding(Goldilocks::toU64(nonce), state, starkInfo.starkStruct.grindingBitsQueries)) {
-            zklog.error("starkVerify: PoW verification failed");
-            return false;
-        }
+    // STARK grinding contract: x[0..2] = FIELD_EXTENSION challenge,
+    // x[3] = nonce, x[4..W-1] = 0.
+    constexpr uint32_t W = 8;
+    Goldilocks::Element result[W];
+    Goldilocks::Element x[W] = {};
+    x[0] = challenge[0]; x[1] = challenge[1]; x[2] = challenge[2];
+    x[3] = nonce;
+    runGrindingPermute(result, x);
+    if (starkInfo.starkStruct.grindingBitsQueries > 0 &&   // 1 << 64 is UB; 0 bits checks nothing
+        Goldilocks::toU64(result[0]) >= (1ULL << (64 - starkInfo.starkStruct.grindingBitsQueries))) {
+        zklog.error("starkVerify: PoW verification failed");
+        return false;
     }
 
-    TranscriptType transcriptPermutation(starkInfo.starkStruct.transcriptArity);
+    TranscriptType transcriptPermutation;
     transcriptPermutation.put(challenge, FIELD_EXTENSION);    
     transcriptPermutation.put(&nonce, 1);
     transcriptPermutation.getPermutations(queriesL0, starkInfo.starkStruct.nQueries, starkInfo.starkStruct.logDomainSizes[0]);
@@ -558,22 +480,15 @@ bool starkVerify(json jproof, StarkInfo& starkInfo, const ConstraintDag& dag, st
         zklog.trace("Verifying stage " +  to_string(s + 1) + " Merkle tree");
         std::string section = "cm" + to_string(s + 1);
         uint64_t nCols = starkInfo.mapSectionsN[section];
-        MerkleTreeType tree(starkInfo.starkStruct.merkleTreeArity, starkInfo.starkStruct.lastLevelVerification, starkInfo.starkStruct.merkleTreeCustom, 1 << starkInfo.starkStruct.nBitsExt, nCols);
+        MerkleTreeType tree(starkInfo.starkStruct.merkleTreeArity, starkInfo.starkStruct.lastLevelVerification, 1 << starkInfo.starkStruct.nBitsExt, nCols);
         ElementType root[nFieldElements];
         ElementType level[nFieldElements * numNodesLevel];
-        if(nFieldElements == 1) {
-            root[0] = fromString<ElementType>(jproof["root" + to_string(s + 1)]);
-            for(uint64_t i = 0; i < numNodesLevel; ++i) {
-                level[i] = fromString<ElementType>(jproof["s0_last_levels" + to_string(s + 1)][i]);
-            }
-        } else {
-            for(uint64_t j = 0; j < nFieldElements; ++j) {
-                root[j] = fromString<ElementType>(jproof["root" + to_string(s + 1)][j]);
-            }
-            for(uint64_t i = 0; i < numNodesLevel; ++i) {
-                for (uint64_t j = 0; j < nFieldElements; ++j) {
-                    level[i * nFieldElements + j] = fromString<ElementType>(jproof["s0_last_levels" + to_string(s + 1)][i][j]);
-                }
+        for(uint64_t j = 0; j < nFieldElements; ++j) {
+            root[j] = fromString<ElementType>(jproof["root" + to_string(s + 1)][j]);
+        }
+        for(uint64_t i = 0; i < numNodesLevel; ++i) {
+            for (uint64_t j = 0; j < nFieldElements; ++j) {
+                level[i * nFieldElements + j] = fromString<ElementType>(jproof["s0_last_levels" + to_string(s + 1)][i][j]);
             }
         }
         
@@ -594,8 +509,8 @@ bool starkVerify(json jproof, StarkInfo& starkInfo, const ConstraintDag& dag, st
                 values[i] = Goldilocks::fromString(jproof["s0_vals" + to_string(s + 1)][q][i]);
             }
 
-            uint64_t nSiblings = merkleProofLevels(starkInfo.starkStruct.nBitsExt, starkInfo.starkStruct.merkleTreeArity, starkInfo.starkStruct.lastLevelVerification, starkInfo.starkStruct.verificationHashType == std::string("BN128"));
-            uint64_t nSiblingsPerLevel = starkInfo.starkStruct.verificationHashType == std::string("BN128") ? starkInfo.starkStruct.merkleTreeArity : (starkInfo.starkStruct.merkleTreeArity - 1) * nFieldElements;
+            uint64_t nSiblings = merkleProofLevels(starkInfo.starkStruct.nBitsExt, starkInfo.starkStruct.merkleTreeArity, starkInfo.starkStruct.lastLevelVerification);
+            uint64_t nSiblingsPerLevel = (starkInfo.starkStruct.merkleTreeArity - 1) * nFieldElements;
 
             std::vector<std::vector<ElementType>> siblings(
                 nSiblings, 
@@ -620,18 +535,12 @@ bool starkVerify(json jproof, StarkInfo& starkInfo, const ConstraintDag& dag, st
     }
 
     zklog.trace("Verifying constant Merkle tree");
-    MerkleTreeType treeC(starkInfo.starkStruct.merkleTreeArity, starkInfo.starkStruct.lastLevelVerification, starkInfo.starkStruct.merkleTreeCustom, 1 << starkInfo.starkStruct.nBitsExt, starkInfo.nConstants);
+    MerkleTreeType treeC(starkInfo.starkStruct.merkleTreeArity, starkInfo.starkStruct.lastLevelVerification, 1 << starkInfo.starkStruct.nBitsExt, starkInfo.nConstants);
 
     ElementType levelC[nFieldElements * numNodesLevel];
-    if(nFieldElements == 1) {
-        for(uint64_t i = 0; i < numNodesLevel; ++i) {
-            levelC[i] = fromString<ElementType>(jproof["s0_last_levelsC"][i]);
-        }
-    } else {
-        for(uint64_t i = 0; i < numNodesLevel; ++i) {
-            for (uint64_t j = 0; j < nFieldElements; ++j) {
-                levelC[i * nFieldElements + j] = fromString<ElementType>(jproof["s0_last_levelsC"][i][j]);
-            }
+    for(uint64_t i = 0; i < numNodesLevel; ++i) {
+        for (uint64_t j = 0; j < nFieldElements; ++j) {
+            levelC[i * nFieldElements + j] = fromString<ElementType>(jproof["s0_last_levelsC"][i][j]);
         }
     }
 
@@ -652,8 +561,8 @@ bool starkVerify(json jproof, StarkInfo& starkInfo, const ConstraintDag& dag, st
             values[i] = Goldilocks::fromString(jproof["s0_valsC"][q][i]);
         }
 
-        uint64_t nSiblings = merkleProofLevels(starkInfo.starkStruct.nBitsExt, starkInfo.starkStruct.merkleTreeArity, starkInfo.starkStruct.lastLevelVerification, starkInfo.starkStruct.verificationHashType == std::string("BN128"));
-        uint64_t nSiblingsPerLevel = starkInfo.starkStruct.verificationHashType == std::string("BN128") ? starkInfo.starkStruct.merkleTreeArity : (starkInfo.starkStruct.merkleTreeArity - 1) * nFieldElements;
+        uint64_t nSiblings = merkleProofLevels(starkInfo.starkStruct.nBitsExt, starkInfo.starkStruct.merkleTreeArity, starkInfo.starkStruct.lastLevelVerification);
+        uint64_t nSiblingsPerLevel = (starkInfo.starkStruct.merkleTreeArity - 1) * nFieldElements;
 
         std::vector<std::vector<ElementType>> siblings(
             nSiblings, 
@@ -680,21 +589,15 @@ bool starkVerify(json jproof, StarkInfo& starkInfo, const ConstraintDag& dag, st
         std::string section = starkInfo.customCommits[c].name + "0";
         zklog.trace("Verifying custom commit " + section + " Merkle tree root");
         uint64_t nCols = starkInfo.mapSectionsN[section];
-        MerkleTreeType tree(starkInfo.starkStruct.merkleTreeArity, starkInfo.starkStruct.lastLevelVerification, starkInfo.starkStruct.merkleTreeCustom, 1 << starkInfo.starkStruct.nBitsExt, nCols);
+        MerkleTreeType tree(starkInfo.starkStruct.merkleTreeArity, starkInfo.starkStruct.lastLevelVerification, 1 << starkInfo.starkStruct.nBitsExt, nCols);
         ElementType root[nFieldElements];
         ElementType level[nFieldElements * numNodesLevel];
         for(uint64_t j = 0; j < nFieldElements; ++j) {
             root[j] = fromString<ElementType>(Goldilocks::toString(publics[starkInfo.customCommits[c].publicValues[j]]));
         }
-        if(nFieldElements == 1) {
-            for(uint64_t i = 0; i < numNodesLevel; ++i) {
-                level[i] = fromString<ElementType>(jproof["s0_last_levels_" + starkInfo.customCommits[c].name + "_0"][i]);
-            }
-        } else {
-            for(uint64_t i = 0; i < numNodesLevel; ++i) {
-                for (uint64_t j = 0; j < nFieldElements; ++j) {
-                    level[i * nFieldElements + j] = fromString<ElementType>(jproof["s0_last_levels_" + starkInfo.customCommits[c].name + "_0"][i][j]);
-                }
+        for(uint64_t i = 0; i < numNodesLevel; ++i) {
+            for (uint64_t j = 0; j < nFieldElements; ++j) {
+                level[i * nFieldElements + j] = fromString<ElementType>(jproof["s0_last_levels_" + starkInfo.customCommits[c].name + "_0"][i][j]);
             }
         }
 
@@ -715,8 +618,8 @@ bool starkVerify(json jproof, StarkInfo& starkInfo, const ConstraintDag& dag, st
                 values[i] = Goldilocks::fromString(jproof["s0_vals_" + starkInfo.customCommits[c].name + "_0"][q][i]);
             }
 
-            uint64_t nSiblings = merkleProofLevels(starkInfo.starkStruct.nBitsExt, starkInfo.starkStruct.merkleTreeArity, starkInfo.starkStruct.lastLevelVerification, starkInfo.starkStruct.verificationHashType == std::string("BN128"));
-            uint64_t nSiblingsPerLevel = starkInfo.starkStruct.verificationHashType == std::string("BN128") ? starkInfo.starkStruct.merkleTreeArity : (starkInfo.starkStruct.merkleTreeArity - 1) * nFieldElements;
+            uint64_t nSiblings = merkleProofLevels(starkInfo.starkStruct.nBitsExt, starkInfo.starkStruct.merkleTreeArity, starkInfo.starkStruct.lastLevelVerification);
+            uint64_t nSiblingsPerLevel = (starkInfo.starkStruct.merkleTreeArity - 1) * nFieldElements;
             
             std::vector<std::vector<ElementType>> siblings(
                 nSiblings, 
@@ -745,22 +648,15 @@ bool starkVerify(json jproof, StarkInfo& starkInfo, const ConstraintDag& dag, st
         for (uint64_t step=1; step< starkInfo.starkStruct.logDomainSizes.size(); step++) {
             uint64_t nGroups = 1 << starkInfo.starkStruct.logDomainSizes[step];
             uint64_t groupSize = (1 << starkInfo.starkStruct.logDomainSizes[step - 1]) / nGroups;
-            MerkleTreeType treeFRI(starkInfo.starkStruct.merkleTreeArity, starkInfo.starkStruct.lastLevelVerification, starkInfo.starkStruct.merkleTreeCustom, nGroups, groupSize * FIELD_EXTENSION);
+            MerkleTreeType treeFRI(starkInfo.starkStruct.merkleTreeArity, starkInfo.starkStruct.lastLevelVerification, nGroups, groupSize * FIELD_EXTENSION);
             ElementType root[nFieldElements];
             ElementType level[nFieldElements * numNodesLevel];
-            if (nFieldElements == 1) {
-                root[0] = fromString<ElementType>(jproof["s" + std::to_string(step) + "_root"]);
-                for(uint64_t i = 0; i < numNodesLevel; ++i) {
-                    level[i] = fromString<ElementType>(jproof["s" + std::to_string(step) + "_last_levels"][i]);
-                }
-            } else {
-                for(uint64_t j = 0; j < nFieldElements; ++j) {
-                    root[j] = fromString<ElementType>(jproof["s" + std::to_string(step) + "_root"][j]);
-                }
-                for(uint64_t i = 0; i < numNodesLevel; ++i) {
-                    for (uint64_t j = 0; j < nFieldElements; ++j) {
-                        level[i * nFieldElements + j] = fromString<ElementType>(jproof["s" + std::to_string(step) + "_last_levels"][i][j]);
-                    }
+            for(uint64_t j = 0; j < nFieldElements; ++j) {
+                root[j] = fromString<ElementType>(jproof["s" + std::to_string(step) + "_root"][j]);
+            }
+            for(uint64_t i = 0; i < numNodesLevel; ++i) {
+                for (uint64_t j = 0; j < nFieldElements; ++j) {
+                    level[i * nFieldElements + j] = fromString<ElementType>(jproof["s" + std::to_string(step) + "_last_levels"][i][j]);
                 }
             }
 
@@ -782,8 +678,8 @@ bool starkVerify(json jproof, StarkInfo& starkInfo, const ConstraintDag& dag, st
                     values[i] = Goldilocks::fromString(jproof["s" + std::to_string(step) + "_vals"][q][i]);
                 }
 
-                uint64_t nSiblings = merkleProofLevels(starkInfo.starkStruct.logDomainSizes[step], starkInfo.starkStruct.merkleTreeArity, starkInfo.starkStruct.lastLevelVerification, starkInfo.starkStruct.verificationHashType == std::string("BN128"));
-                uint64_t nSiblingsPerLevel = starkInfo.starkStruct.verificationHashType == std::string("BN128") ? starkInfo.starkStruct.merkleTreeArity : (starkInfo.starkStruct.merkleTreeArity - 1) * nFieldElements;
+                uint64_t nSiblings = merkleProofLevels(starkInfo.starkStruct.logDomainSizes[step], starkInfo.starkStruct.merkleTreeArity, starkInfo.starkStruct.lastLevelVerification);
+                uint64_t nSiblingsPerLevel = (starkInfo.starkStruct.merkleTreeArity - 1) * nFieldElements;
             
                 std::vector<std::vector<ElementType>> siblings(
                     nSiblings, 

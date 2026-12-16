@@ -7,8 +7,8 @@
 // `nLastLevels`, which is where a `selectval1` spelling would come from and would read as an arity
 // that does not exist.
 //
-// Which arity an air needs follows its hash family: hash_family::merkle_tree_arity is 4 for
-// Poseidon1/Poseidon2 and 2 for blake3, and blake3 has_forced_tree_geometry, so it is arity 2.
+// Which arity an air needs follows its hash family: hash_family::merkle_tree_arity is 2 for
+// blake3, and blake3 has_forced_tree_geometry, so it is arity 2.
 
 // 16 values + 2 key bits + 4 selected = 22 signals.
 function selectValueArity4(const expr vals[][], const expr key[], const expr res[], const expr sel) {
@@ -47,8 +47,7 @@ function selectValueArity4(const expr vals[][], const expr key[], const expr res
     band -- unlike arity 4, which needs 22 and therefore two.
 
     A mux, not a mask: `res = vals[0] + key*(vals[1] - vals[0])` is four degree-3 constraints, where
-    the arity-4 shape's `sel * mask * diff` would be eight. Same idiom as blake3OrderByKey and
-    poseidonInputOrder. `key` is taken as a one-element array so the two arities stay swappable at
+    the arity-4 shape's `sel * mask * diff` would be eight. Same idiom as blake3OrderByKey. `key` is taken as a one-element array so the two arities stay swappable at
     the call site.
 */
 function selectValueArity2(const expr vals[][], const expr key[], const expr res[], const expr sel) {

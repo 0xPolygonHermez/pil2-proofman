@@ -13,8 +13,6 @@ use proofman_common::hash_family::HashFamily;
 /// The family's entry (`verifier/family_<dir>.circom`): its hash, selector and transcript files and the library.
 fn includes(hash: HashFamily) -> String {
     let dir = match hash {
-        HashFamily::Poseidon1 => "poseidon1",
-        HashFamily::Poseidon2 => "poseidon2",
         HashFamily::Blake3 => "blake3",
     };
     format!("include \"verifier/family_{dir}.circom\";\n")
@@ -72,7 +70,7 @@ pub(crate) mod tests {
             "name": "Sample",
             "starkStruct": {
                 "verificationHashType": "GL", "numQueries": 10, "nBits": 16, "nBitsExt": 17,
-                "grindingBitsQueries": 8, "merkleTreeArity": 4, "transcriptArity": 4, "merkleTreeCustom": false,
+                "grindingBitsQueries": 8, "merkleTreeArity": 4, "transcriptArity": 4,
                 "lastLevelVerification": 1, "splitLinearHash": false,
                 "foldingFactors": [], "logDegrees": [16, 13, 10], "logDomainSizes": [17, 14, 11]
             },
@@ -143,7 +141,7 @@ pub(crate) mod tests {
     /// Per key only constraints in its file and data for the main: the verifier is the library's.
     #[test]
     fn per_key_output_is_data_and_constraints() {
-        let v = gen_stark_verifier_gl(None, &stark_info(), &verifier_info(), &opts(HashFamily::Poseidon2)).unwrap();
+        let v = gen_stark_verifier_gl(None, &stark_info(), &verifier_info(), &opts(HashFamily::Blake3)).unwrap();
         let templates: Vec<&str> = v.circom.lines().filter(|l| l.starts_with("template ")).collect();
         assert_eq!(
             templates,
@@ -152,18 +150,18 @@ pub(crate) mod tests {
             v.circom
         );
         assert!(!v.circom.contains("function "), "the verifier file holds no data:\n{}", v.circom);
-        let out = render(&stark_info(), &opts(HashFamily::Poseidon2));
+        let out = render(&stark_info(), &opts(HashFamily::Blake3));
         assert_eq!(out.matches("function key_").count(), super::super::lib_params::FIELDS.len(), "{out}");
         has_all(
             &out,
-            &["function key_STEPS(k) { return [17, 14, 11]; }", "include \"verifier/family_poseidon2.circom\";"],
+            &["function key_STEPS(k) { return [17, 14, 11]; }", "include \"verifier/family_blake3.circom\";"],
         );
     }
 
     /// The flat proof's layout: publics and proof values are not in it, the inputs in proof2pointer order.
     #[test]
     fn proof_offsets_follow_proof2pointer() {
-        let out = render(&stark_info(), &opts(HashFamily::Poseidon2));
+        let out = render(&stark_info(), &opts(HashFamily::Blake3));
         // airgroupvalues(1x3), roots 1..3 (3x4), evals (7x3), then the trees: const, custom, stages.
         has_all(
             &out,
@@ -207,7 +205,7 @@ pub(crate) mod tests {
 
     #[test]
     fn basic_transcript_needs_stage2_and_circuit_type() {
-        let o = Pil2CircomOptions { input_challenges: true, ..opts(HashFamily::Poseidon2) };
+        let o = Pil2CircomOptions { input_challenges: true, ..opts(HashFamily::Blake3) };
         let mut si = stark_info();
         si["circuitType"] = json!(37);
         si["nStages"] = json!(1);
@@ -219,7 +217,7 @@ pub(crate) mod tests {
 
     #[test]
     fn deep_groups_reach_the_data() {
-        let out = render(&stark_info(), &opts(HashFamily::Poseidon2));
+        let out = render(&stark_info(), &opts(HashFamily::Blake3));
         // Openings -1 and 1 have evaluations; columns by first appearance: cm1_0, cm2_0, rom, const, cm3_0,
         // whose leaves sit at S0 offsets 0, 1, 8, 7, 4. Column groups {cm1_0, rom} at both, {cm2_0}, {const, cm3_0}.
         has_all(
@@ -241,13 +239,13 @@ pub(crate) mod tests {
     fn no_evaluations_is_an_error() {
         let mut si = stark_info();
         si["evMap"] = json!([]);
-        let err = gen_stark_verifier_gl(None, &si, &verifier_info(), &opts(HashFamily::Poseidon2)).unwrap_err();
+        let err = gen_stark_verifier_gl(None, &si, &verifier_info(), &opts(HashFamily::Blake3)).unwrap_err();
         assert!(err.to_string().contains("no evaluations"), "{err}");
     }
 
     #[test]
     fn needs_a_constraint_dag() {
-        let err = gen_stark_verifier_gl(None, &stark_info(), &json!({}), &opts(HashFamily::Poseidon2)).unwrap_err();
+        let err = gen_stark_verifier_gl(None, &stark_info(), &json!({}), &opts(HashFamily::Blake3)).unwrap_err();
         assert!(err.to_string().contains("constraintDag"), "{err}");
     }
 
@@ -255,7 +253,7 @@ pub(crate) mod tests {
     fn refuses_challenges_the_transcript_does_not_draw() {
         let mut si = stark_info();
         si["challengesMap"].as_array_mut().unwrap().push(json!({"name": "x", "stage": 1, "stageId": 0}));
-        let err = gen_stark_verifier_gl(None, &si, &verifier_info(), &opts(HashFamily::Poseidon2)).unwrap_err();
+        let err = gen_stark_verifier_gl(None, &si, &verifier_info(), &opts(HashFamily::Blake3)).unwrap_err();
         assert!(err.to_string().contains("not the order the verifier transcript draws"), "{err}");
     }
 
@@ -263,11 +261,8 @@ pub(crate) mod tests {
     fn names_with_airgroup_id() {
         let mut si = stark_info();
         si["airgroupId"] = json!(42u64);
-        let v = gen_stark_verifier_gl(None, &si, &verifier_info(), &opts(HashFamily::Poseidon1)).unwrap();
-        has_all(
-            &v.circom,
-            &["template parallel ConstraintRoots42() {", "include \"verifier/family_poseidon1.circom\";"],
-        );
+        let v = gen_stark_verifier_gl(None, &si, &verifier_info(), &opts(HashFamily::Blake3)).unwrap();
+        has_all(&v.circom, &["template parallel ConstraintRoots42() {", "include \"verifier/family_blake3.circom\";"]);
         assert_eq!(v.data.suffix, "42");
     }
 
@@ -287,7 +282,7 @@ pub(crate) mod tests {
     /// STIR is the same library: the L_0 queries with T_0 as the one fold tree, then `StirVerifyRounds`.
     #[test]
     fn stir_key_is_data() {
-        let out = render(&stir_info(), &opts(HashFamily::Poseidon2));
+        let out = render(&stir_info(), &opts(HashFamily::Blake3));
         has_all(
             &out,
             &[
@@ -310,7 +305,7 @@ pub(crate) mod tests {
     fn malformed_stir_schedule_is_an_error() {
         let mut si = stir_info();
         si["starkStruct"]["numQueries"] = json!([10]);
-        let err = gen_stark_verifier_gl(None, &si, &verifier_info(), &opts(HashFamily::Poseidon2)).unwrap_err();
+        let err = gen_stark_verifier_gl(None, &si, &verifier_info(), &opts(HashFamily::Blake3)).unwrap_err();
         assert!(err.to_string().contains("malformed STIR schedule"), "{err}");
     }
 
@@ -318,7 +313,7 @@ pub(crate) mod tests {
     fn refuses_split_linear_hash() {
         let mut si = stark_info();
         si["starkStruct"]["splitLinearHash"] = json!(true);
-        let err = gen_stark_verifier_gl(None, &si, &verifier_info(), &opts(HashFamily::Poseidon2)).unwrap_err();
+        let err = gen_stark_verifier_gl(None, &si, &verifier_info(), &opts(HashFamily::Blake3)).unwrap_err();
         assert!(err.to_string().contains("splitLinearHash"), "{err}");
     }
 
@@ -327,7 +322,7 @@ pub(crate) mod tests {
     fn empty_fold_tree_has_no_siblings() {
         let mut si = stark_info();
         si["starkStruct"]["logDomainSizes"] = json!([17, 14, 2]);
-        let out = render(&si, &opts(HashFamily::Poseidon2));
+        let out = render(&si, &opts(HashFamily::Blake3));
         let fs = out.lines().find(|l| l.starts_with("function key_OFF_FOLD_SIBLINGS(k) ")).unwrap();
         assert!(fs.ends_with(", -1]; }") && !fs.contains("[-1"), "{fs}");
     }

@@ -8,11 +8,7 @@
 #include <mutex>
 #include <algorithm>
 #include "ntt_goldilocks.cuh"
-#include "poseidon_goldilocks.cuh"
 #include "cuda_utils.cuh"
-#include "poseidon_goldilocks_constants.hpp"
-#include "poseidon2_goldilocks.cuh"
-#include "poseidon2_goldilocks_constants.hpp"
 #include "blake3_goldilocks.cuh"
 
 // ===========================================================================
@@ -20,17 +16,10 @@
 // ===========================================================================
 
 
-using P16 = PoseidonGoldilocksGPU<16>;
-using P2_16 = Poseidon2GoldilocksGPU<16>;
 static constexpr uint32_t SC_TPB = 256;
-// Poseidon2 reuses the Poseidon1 slot layout (data | state, arity-4 nodes): same sponge geometry.
-static_assert(P2_16::RATE == P16::RATE && P2_16::CAPACITY == P16::CAPACITY &&
-              P2_16::SPONGE_WIDTH == P16::SPONGE_WIDTH,
-              "Poseidon2 W=16 must share the Poseidon1 W=16 sponge geometry");
 
-// Digest width shared by the leaf-copy / tree-size / reduction helpers, which
-// run for both families. The assert is what makes that sharing sound.
-static constexpr uint32_t SC_DIGEST = P16::CAPACITY;
+// Digest width shared by the leaf-copy / tree-size / reduction helpers, which run for every family.
+static constexpr uint32_t SC_DIGEST = 4;
 static_assert(Blake3GoldilocksGPU::CAPACITY == SC_DIGEST,
               "shared leaf/tree paths assume equal digest widths");
 
@@ -264,168 +253,10 @@ __global__ static void scUnpackRangeIndexedKernel(const uint64_t *__restrict__ s
 }
 
 // ===========================================================================
-// Poseidon1 kernels (W=16 sponge, arity-4 trees)
-// ===========================================================================
-
-// Own copies of the Poseidon1 W=16 round tables: the lib's __constant__
-// symbols are TU-local, so this TU uploads its own from the shared host
-// tables, once per device (guarded below).
-__device__ __constant__ uint64_t SC_POS1_C16[150];
-__device__ __constant__ uint64_t SC_POS1_M16[256];
-__device__ __constant__ uint64_t SC_POS1_P16[256];
-__device__ __constant__ uint64_t SC_POS1_S16[683];
-
-static constexpr int SC_MAX_DEVICES = 64;
-
-static void scPoseidon1EnsureConstants()
-{
-    static std::mutex mtx;
-    static bool uploaded[SC_MAX_DEVICES] = {};
-    int dev = 0;
-    CHECKCUDAERR(cudaGetDevice(&dev));
-    const bool memoized = (dev >= 0 && dev < SC_MAX_DEVICES);
-    std::lock_guard<std::mutex> lk(mtx);
-    if (memoized && uploaded[dev]) return;
-    CHECKCUDAERR(cudaMemcpyToSymbol(SC_POS1_C16, PoseidonGoldilocksConstants::C16, 150 * 8));
-    CHECKCUDAERR(cudaMemcpyToSymbol(SC_POS1_M16, PoseidonGoldilocksConstants::M16, 256 * 8));
-    CHECKCUDAERR(cudaMemcpyToSymbol(SC_POS1_P16, PoseidonGoldilocksConstants::P16, 256 * 8));
-    CHECKCUDAERR(cudaMemcpyToSymbol(SC_POS1_S16, PoseidonGoldilocksConstants::S16, 683 * 8));
-    if (memoized) uploaded[dev] = true;
-}
-
-// Absorb one <=RATE-column chunk into the sponge, one thread per extended row.
-// Matches linearHashKernel_pos1: rate slots [0..cc) = data, [cc..RATE) = 0,
-// capacity slots = 0 on the first chunk else the previous digest. The digest
-// stays in the capacity columns: after the last chunk they ARE the leaves.
-__global__ static void scPoseidon1AbsorbChunkKernel(const gl64_t *__restrict__ rate,
-                                                    gl64_t *__restrict__ cap,
-                                                    uint32_t cc, bool first, uint64_t nRows)
-{
-    const uint64_t tid = (uint64_t)blockIdx.x * blockDim.x + threadIdx.x;
-    if (tid >= nRows) return;
-
-    for (uint32_t i = 0; i < P16::RATE; ++i)
-        scratchpad[i * blockDim.x + threadIdx.x] =
-            (i < cc) ? rate[(uint64_t)i * nRows + tid] : gl64_t(uint64_t(0));
-#pragma unroll
-    for (uint32_t i = 0; i < P16::CAPACITY; ++i)
-        scratchpad[(P16::RATE + i) * blockDim.x + threadIdx.x] =
-            first ? gl64_t(uint64_t(0)) : cap[(uint64_t)i * nRows + tid];
-
-    poseidon1PermuteSmem<P16::SPONGE_WIDTH, P16::HALF_N_FULL_ROUNDS, P16::N_PARTIAL_ROUNDS>(
-        (const gl64_t *)SC_POS1_C16, (const gl64_t *)SC_POS1_S16,
-        (const gl64_t *)SC_POS1_M16, (const gl64_t *)SC_POS1_P16);
-
-#pragma unroll
-    for (uint32_t i = 0; i < P16::CAPACITY; ++i)
-        cap[(uint64_t)i * nRows + tid] = scratchpad[i * blockDim.x + threadIdx.x];
-}
-
-// Same node hash as merkleNodeKernel_pos1 (TU-local in the lib). Packs
-// arity*CAPACITY children into one W-wide permutation; that fits by ARITY's
-// definition (W/CAPACITY), and the min() below clamps the read, so an
-// oversized runtime arity would truncate to a wrong tree, not crash.
-__global__ static void scPoseidon1NodeKernel(uint64_t nextN, uint64_t nextIndex, uint64_t pending,
-                                             uint32_t arity, uint64_t *cursor)
-{
-    uint64_t tid = (uint64_t)blockIdx.x * blockDim.x + threadIdx.x;
-    if (tid >= nextN) return;
-    const uint32_t stride = arity * P16::CAPACITY;
-    const uint64_t base = nextIndex + tid * (uint64_t)stride;
-    const uint32_t n = (stride < P16::SPONGE_WIDTH) ? stride : P16::SPONGE_WIDTH;
-    for (uint32_t i = 0; i < n; ++i)
-        scratchpad[i * blockDim.x + threadIdx.x] = ((gl64_t *)cursor)[base + i];
-#pragma unroll
-    for (uint32_t i = 0; i < P16::SPONGE_WIDTH; ++i)
-        if (i >= n) scratchpad[i * blockDim.x + threadIdx.x] = gl64_t(uint64_t(0));
-    poseidon1PermuteSmem<P16::SPONGE_WIDTH, P16::HALF_N_FULL_ROUNDS, P16::N_PARTIAL_ROUNDS>(
-        (const gl64_t *)SC_POS1_C16, (const gl64_t *)SC_POS1_S16,
-        (const gl64_t *)SC_POS1_M16, (const gl64_t *)SC_POS1_P16);
-    gl64_t *out = (gl64_t *)(&cursor[nextIndex + (pending + tid) * P16::CAPACITY]);
-#pragma unroll
-    for (uint32_t i = 0; i < P16::CAPACITY; ++i)
-        out[i] = scratchpad[i * blockDim.x + threadIdx.x];
-}
-
-// ===========================================================================
-// Poseidon2 kernels (W=16 sponge, arity-4 trees)
-// ===========================================================================
-
-// Own copies of the Poseidon2 W=16 round tables, for the same TU-locality reason as Poseidon1's.
-__device__ __constant__ uint64_t SC_POS2_C16[150];
-__device__ __constant__ uint64_t SC_POS2_D16[16];
-
-static void scPoseidon2EnsureConstants()
-{
-    static std::mutex mtx;
-    static bool uploaded[SC_MAX_DEVICES] = {};
-    int dev = 0;
-    CHECKCUDAERR(cudaGetDevice(&dev));
-    const bool memoized = (dev >= 0 && dev < SC_MAX_DEVICES);
-    std::lock_guard<std::mutex> lk(mtx);
-    if (memoized && uploaded[dev]) return;
-    CHECKCUDAERR(cudaMemcpyToSymbol(SC_POS2_C16, Poseidon2GoldilocksConstants::C16, 150 * 8));
-    CHECKCUDAERR(cudaMemcpyToSymbol(SC_POS2_D16, Poseidon2GoldilocksConstants::D16, 16 * 8));
-    if (memoized) uploaded[dev] = true;
-}
-
-template <uint32_t W = P2_16::SPONGE_WIDTH>
-__device__ __forceinline__ void scPoseidon2PermuteSmem()
-{
-    poseidon2PermuteSmem<P2_16::RATE, P2_16::CAPACITY, W, P2_16::N_FULL_ROUNDS_TOTAL,
-                         P2_16::N_PARTIAL_ROUNDS>((const gl64_t *)SC_POS2_C16, (const gl64_t *)SC_POS2_D16);
-}
-
-// Matches Poseidon2's spongeAbsorb (linearHashKernel): rate = the chunk, zero padded; capacity = 0
-// on the first chunk, else the previous digest (the state's first CAPACITY slots).
-__global__ static void scPoseidon2AbsorbChunkKernel(const gl64_t *__restrict__ rate,
-                                                    gl64_t *__restrict__ cap,
-                                                    uint32_t cc, bool first, uint64_t nRows)
-{
-    const uint64_t tid = (uint64_t)blockIdx.x * blockDim.x + threadIdx.x;
-    if (tid >= nRows) return;
-
-    for (uint32_t i = 0; i < P2_16::RATE; ++i)
-        scratchpad[i * blockDim.x + threadIdx.x] =
-            (i < cc) ? rate[(uint64_t)i * nRows + tid] : gl64_t(uint64_t(0));
-#pragma unroll
-    for (uint32_t i = 0; i < P2_16::CAPACITY; ++i)
-        scratchpad[(P2_16::RATE + i) * blockDim.x + threadIdx.x] =
-            first ? gl64_t(uint64_t(0)) : cap[(uint64_t)i * nRows + tid];
-
-    scPoseidon2PermuteSmem();
-
-#pragma unroll
-    for (uint32_t i = 0; i < P2_16::CAPACITY; ++i)
-        cap[(uint64_t)i * nRows + tid] = scratchpad[i * blockDim.x + threadIdx.x];
-}
-
-// Same node hash as Poseidon2's merkleNodeKernel: the arity*CAPACITY children are one W-wide state.
-__global__ static void scPoseidon2NodeKernel(uint64_t nextN, uint64_t nextIndex, uint64_t pending,
-                                             uint32_t arity, uint64_t *cursor)
-{
-    uint64_t tid = (uint64_t)blockIdx.x * blockDim.x + threadIdx.x;
-    if (tid >= nextN) return;
-    const uint32_t stride = arity * P2_16::CAPACITY;
-    const uint64_t base = nextIndex + tid * (uint64_t)stride;
-    const uint32_t n = (stride < P2_16::SPONGE_WIDTH) ? stride : P2_16::SPONGE_WIDTH;
-    for (uint32_t i = 0; i < n; ++i)
-        scratchpad[i * blockDim.x + threadIdx.x] = ((gl64_t *)cursor)[base + i];
-#pragma unroll
-    for (uint32_t i = 0; i < P2_16::SPONGE_WIDTH; ++i)
-        if (i >= n) scratchpad[i * blockDim.x + threadIdx.x] = gl64_t(uint64_t(0));
-    scPoseidon2PermuteSmem();
-    gl64_t *out = (gl64_t *)(&cursor[nextIndex + (pending + tid) * P2_16::CAPACITY]);
-#pragma unroll
-    for (uint32_t i = 0; i < P2_16::CAPACITY; ++i)
-        out[i] = scratchpad[i * blockDim.x + threadIdx.x];
-}
-
-// ===========================================================================
 // blake3 kernels (64-byte blocks, arity-2 trees)
 // ===========================================================================
 
-// blake3 counterpart of scPoseidon1AbsorbChunkKernel: fold one <=8-column
+// Fold one <=8-column
 // chunk (one 64-byte block) into the per-row chaining value, mirroring
 // b3_hash_row block for block. Launch k is block k % 16 of blake3 chunk
 // k / 16 (the chunk index is the block counter): CHUNK_START on a chunk's
@@ -572,8 +403,7 @@ __global__ static void scCapToLeavesKernel(const gl64_t *__restrict__ cap,
         tree[tid * SC_DIGEST + i] = ((const uint64_t *)cap)[(uint64_t)i * nRows + tid];
 }
 
-// Same level loop as PoseidonGoldilocksGPU::merkletree / Blake3GoldilocksGPU::
-// merkletree, starting from leaves.
+// Same level loop as Blake3GoldilocksGPU::merkletree, starting from leaves.
 static void scReduceTree(uint64_t *d_tree, uint64_t nLeaves, uint32_t arity,
                          StreamCommitHash hash, cudaStream_t s)
 {
@@ -586,15 +416,12 @@ static void scReduceTree(uint64_t *d_tree, uint64_t nLeaves, uint32_t arity,
                                          extraZeros * SC_DIGEST * 8, s));
         uint32_t tpb = (nextN < SC_TPB) ? (uint32_t)nextN : SC_TPB;
         uint32_t blks = (uint32_t)((nextN + SC_TPB - 1) / SC_TPB);
-        if (hash == StreamCommitHash::Blake3)
-            scBlake3NodeKernel<<<blks, tpb, 0, s>>>(nextN, nextIndex,
-                                                    pending + extraZeros, arity, d_tree);
-        else if (hash == StreamCommitHash::Poseidon2)
-            scPoseidon2NodeKernel<<<blks, tpb, (size_t)tpb * P2_16::SPONGE_WIDTH * 8, s>>>(
-                nextN, nextIndex, pending + extraZeros, arity, d_tree);
-        else
-            scPoseidon1NodeKernel<<<blks, tpb, (size_t)tpb * P16::SPONGE_WIDTH * 8, s>>>(
-                nextN, nextIndex, pending + extraZeros, arity, d_tree);
+        switch (hash) {
+            case StreamCommitHash::Blake3:
+                scBlake3NodeKernel<<<blks, tpb, 0, s>>>(nextN, nextIndex,
+                                                        pending + extraZeros, arity, d_tree);
+                break;
+        }
         CHECKCUDAERR(cudaGetLastError());
         nextIndex += (pending + extraZeros) * SC_DIGEST;
         pending = nextN;
@@ -638,16 +465,18 @@ static uint32_t scBlake3StateCols(uint64_t nCols)
 
 void streamCommitWarmConstants(StreamCommitHash hash)
 {
-    if (hash == StreamCommitHash::Poseidon2) scPoseidon2EnsureConstants();
-    else if (hash == StreamCommitHash::Poseidon1) scPoseidon1EnsureConstants();
+    switch (hash) {
+        case StreamCommitHash::Blake3: break;   // no device constants
+    }
 }
 
 uint64_t streamCommitSlotElems(const StreamCommitDims &dims, StreamCommitHash hash)
 {
     uint64_t N = 1ull << dims.nBits, NExt = 1ull << dims.nBitsExt;
-    const uint32_t wsCols = (hash == StreamCommitHash::Blake3)
-                                ? blake3core::BLOCK_U64 + scBlake3StateCols(dims.nCols)
-                                : P16::SPONGE_WIDTH;
+    uint32_t wsCols = 0;
+    switch (hash) {
+        case StreamCommitHash::Blake3: wsCols = blake3core::BLOCK_U64 + scBlake3StateCols(dims.nCols); break;
+    }
     return SC_MAX_COLS + N * dims.wordsPerRow + (uint64_t)wsCols * NExt + N;
 }
 
@@ -678,11 +507,12 @@ int64_t streamCommitCheck(const StreamCommitDims &dims, const uint8_t *dColSourc
     }
 
     const bool b3 = (hash == StreamCommitHash::Blake3);
-    const uint32_t arity = b3 ? Blake3GoldilocksGPU::ARITY : P16::ARITY;
-    const uint32_t dataCols = b3 ? blake3core::BLOCK_U64 : P16::RATE;
+    if (!b3) return -9;
+    const uint32_t arity = Blake3GoldilocksGPU::ARITY;
+    const uint32_t dataCols = blake3core::BLOCK_U64;
     const uint64_t NExt = 1ull << dims.nBitsExt;
     // Tree carved from the dead data region, never touching the state columns:
-    // arity 4 needs 16/3*NExt < 12*NExt, arity 2 needs 8*NExt - 4 <= 8*NExt.
+    // arity 2 needs 8*NExt - 4 <= 8*NExt.
     if (scTreeNumElements(NExt, arity) > (uint64_t)dataCols * NExt) return -3;
     return 0;
 }
@@ -698,20 +528,16 @@ int64_t streamCommitPacked(gl64_t *slotBase, const StreamCommitDims &dims,
 {
     if (const int64_t rc = streamCommitCheck(dims, dColSource, dColLane, dTable, hash); rc != 0) return rc;
     const bool indexed = (dColSource != nullptr);
-    const bool b3 = (hash == StreamCommitHash::Blake3);
-    const uint32_t arity = b3 ? Blake3GoldilocksGPU::ARITY : P16::ARITY;
-    const uint32_t chunkCols = b3 ? blake3core::BLOCK_U64 : P16::RATE;
-    const uint32_t dataCols = chunkCols;  // data region = one chunk, per family
+    // streamCommitCheck refused every family without slot kernels.
+    const uint32_t arity = Blake3GoldilocksGPU::ARITY;
+    const uint32_t chunkCols = blake3core::BLOCK_U64;
+    const uint32_t dataCols = chunkCols;  // data region = one chunk
 
     const uint64_t N = 1ull << dims.nBits, NExt = 1ull << dims.nBitsExt;
     const uint64_t treeElems = scTreeNumElements(NExt, arity);
 
-    const bool p2 = (hash == StreamCommitHash::Poseidon2);
-    if (p2) scPoseidon2EnsureConstants();
-    else if (!b3) scPoseidon1EnsureConstants();
-
     // Slot layout (see streamCommitSlotElems).
-    const uint32_t stateCols = b3 ? scBlake3StateCols(dims.nCols) : SC_DIGEST;
+    const uint32_t stateCols = scBlake3StateCols(dims.nCols);
     uint64_t *d_widths = (uint64_t *)slotBase;
     uint64_t *d_packed = d_widths + SC_MAX_COLS;
     gl64_t *d_state    = (gl64_t *)(d_packed + N * dims.wordsPerRow);
@@ -788,15 +614,12 @@ int64_t streamCommitPacked(gl64_t *slotBase, const StreamCommitDims &dims,
         ntt.ldeColMajor(d_rate, d_rate, dims.nBits, dims.nBitsExt, cc, stream, false, d_scratch, N);
         SC_CAT_STOP(timer, NTT);
         SC_CAT_START(timer, MERKLE_TREE);
-        if (b3)
-            scBlake3AbsorbChunkKernel<<<ablk, SC_TPB, 0, stream>>>(
-                d_rate, d_cap, d_park, cc, k, nChunks, NExt);
-        else if (p2)
-            scPoseidon2AbsorbChunkKernel<<<ablk, SC_TPB, (size_t)SC_TPB * P2_16::SPONGE_WIDTH * 8, stream>>>(
-                d_rate, d_cap, cc, k == 0, NExt);
-        else
-            scPoseidon1AbsorbChunkKernel<<<ablk, SC_TPB, (size_t)SC_TPB * P16::SPONGE_WIDTH * 8, stream>>>(
-                d_rate, d_cap, cc, k == 0, NExt);
+        switch (hash) {
+            case StreamCommitHash::Blake3:
+                scBlake3AbsorbChunkKernel<<<ablk, SC_TPB, 0, stream>>>(
+                    d_rate, d_cap, d_park, cc, k, nChunks, NExt);
+                break;
+        }
         CHECKCUDAERR(cudaGetLastError());
         SC_CAT_STOP(timer, MERKLE_TREE);
     }

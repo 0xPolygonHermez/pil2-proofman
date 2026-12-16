@@ -9,7 +9,6 @@ use super::pil::{fixed_id, Atom, PilAir};
 use super::poly::ONE;
 use super::r1cs_plonk::{Vars, FREE};
 use super::{CheckError, Template};
-use crate::plonk2pil::consts::{lift, ROUNDS, ROUND_CONSTANTS, WIDTH};
 use crate::plonk2pil::field::PlonkField;
 use crate::plonk2pil::r1cs::types::{CustomGateUse, R1csFile};
 use pil_info::core::ir::ConstraintSystem;
@@ -30,8 +29,6 @@ pub enum Param {
     Fft4(Vec<(u32, i64)>),
     /// `flags` (Node: 11) in `FLAGS` at these offsets.
     Flags(Vec<i64>),
-    /// `PoseidonT(t)` of this width.
-    Width(u64),
     /// `Num2Bytes(nBits)`: weights `2^(16k)` then 0 in `col[k]`, k < 5, at `base`.
     Weights(&'static str),
 }
@@ -53,12 +50,11 @@ pub struct Gate {
     pub fill: Fill,
 }
 
-/// Constants a band writes, re-derived here: `K` of PoseidonT, the blake3 wrap's message keys,
-/// multiplicities and parent IV.
+/// Constants a band writes, re-derived here: the blake3 wrap's message keys, multiplicities and
+/// parent IV.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fill {
     None,
-    PoseidonK,
     Blake3Wrap,
 }
 
@@ -87,32 +83,6 @@ fn cmul(per_row: u32) -> Gate {
     Gate { shapes, ..plain("CMul", 9, "CMUL") }
 }
 
-fn fft4_one_row() -> Gate {
-    Gate { param: Param::Fft4((0..9).map(|i| (i, 0)).collect()), ..plain("FFT4", 24, "FFT4") }
-}
-
-/// A Poseidon band of `rows` rows: in at row 0, key (compression) at `key`, out at the last row.
-fn poseidon(
-    name: &'static str,
-    anchor: &'static str,
-    rows: usize,
-    key: Option<[(u32, i64); 2]>,
-    band: Vec<(&'static str, Vec<i64>)>,
-) -> Gate {
-    let last = rows as i64 - 1;
-    let mut c: Vec<Cell> = (0..16).map(|i| Cell { sig: i, col: i as u32, off: 0 }).collect();
-    let out = if let Some(k) = key {
-        c.extend(k.iter().enumerate().map(|(j, &(col, off))| Cell { sig: 16 + j, col, off }));
-        18
-    } else {
-        16
-    };
-    c.extend((0..16).map(|i| Cell { sig: out + i, col: i as u32, off: last }));
-    let mut band = band;
-    band.insert(0, (anchor, vec![0]));
-    Gate { shapes: vec![c], band_rows: rows, band, n_signals: out + 16, ..plain(name, 0, anchor) }
-}
-
 /// A range-check row: `RANGE_CHECK` is the lookup's selector, so it is exactly 1 on located rows, 0 elsewhere.
 /// `shares`: it may sit inside another band (only the blake3 wrap packs range checks in its blocks).
 fn num2bytes(n: usize, shares: bool) -> Gate {
@@ -135,39 +105,6 @@ pub fn gates_of(t: &Template) -> Result<Vec<Gate>, CheckError> {
             .ok_or_else(|| CheckError::Artefact("pilout: blake3 template without LANES".into()))
     };
     Ok(match t.file.as_str() {
-        "poseidon2/compressor" | "poseidon1/compressor" | "poseidon2/aggregator" | "poseidon1/aggregator" => {
-            let (p1, comp) = (t.file.starts_with("poseidon1"), t.file.ends_with("compressor"));
-            let (cn, sn, comp_sel, sponge_sel, fin) = if p1 {
-                ("CustPoseidon1_16", "Poseidon1_16", "POSEIDON1_COMPRESSION", "POSEIDON1_SPONGE", "POSEIDON1_FINAL")
-            } else {
-                ("CustPoseidon2_16", "Poseidon2_16", "POSEIDONCOMPRESSION", "POSEIDONSPONGE", "POSEIDON_FINAL")
-            };
-            // compressor: 10-row hash, key on the gate row, 3 CMuls a row; aggregator: 5 rows, key at a[15]+1/+2
-            let (rows, key, n_cmul) = if comp { (10, [(16, 0), (17, 0)], 3) } else { (5, [(15, 1), (15, 2)], 2) };
-            let mut tail = vec![(fin, vec![rows as i64 - 1])];
-            if !p1 {
-                tail.insert(0, ("POSEIDON_PARTIAL_ROUND", vec![rows as i64 / 2]));
-            }
-            let tree = match (p1, comp) {
-                (false, _) => plain("TreeSelector4", 17, "TREESELECTOR4"),
-                (true, true) => plain("TreeSelector8", 30, "TREESELECTOR8"),
-                // vals on the gate row, key and result on the next
-                (true, false) => {
-                    let mut c = ident(24);
-                    c.extend((0..6).map(|i| Cell { sig: 24 + i, col: i as u32, off: 1 }));
-                    Gate { shapes: vec![c], ..plain("TreeSelector8", 30, "TREESELECTOR8") }
-                }
-            };
-            vec![
-                poseidon(cn, comp_sel, rows, Some(key), tail.clone()),
-                poseidon(sn, sponge_sel, rows, None, tail),
-                cmul(n_cmul),
-                Gate { n_signals: 27, ..plain("EvPol4", 21, "EVPOL4") },
-                fft4_one_row(),
-                tree,
-                plain("SelectValueArity4", 22, "SELECTVAL_ARITY4"),
-            ]
-        }
         "blake3/aggregator" => {
             let l = lanes()? as i64;
             let lane_shapes = |n_in: usize, n_out: usize| -> Vec<Vec<Cell>> {
@@ -205,32 +142,7 @@ pub fn gates_of(t: &Template) -> Result<Vec<Gate>, CheckError> {
                 plain("SelectValueArity2", 13, "SELECTVAL_ARITY2"),
             ]
         }
-        "poseidon_bn128/wrap" => {
-            const W: usize = WIDTH;
-            const ROWS: usize = ROUNDS + 1;
-            let c = (0..W * ROWS).map(|i| Cell { sig: i, col: (i % W) as u32, off: (i / W) as i64 }).collect();
-            let full: Vec<i64> = (0..68).filter(|r| !(4..64).contains(r)).collect();
-            let rc = (0..1 + W).map(|i| Cell { sig: i, col: i as u32, off: 0 }).collect();
-            vec![
-                Gate {
-                    name: "PoseidonT",
-                    n_signals: W * ROWS,
-                    anchor: "POSEIDON",
-                    shapes: vec![c],
-                    band_rows: ROWS,
-                    band: vec![
-                        ("POSEIDON", (0..ROWS as i64).collect()),
-                        ("POSEIDON_FULL_ROUND", full),
-                        ("POSEIDON_PARTIAL_ROUND", (4..64).collect()),
-                    ],
-                    shares_rows: false,
-                    param: Param::Width(W as u64),
-                    fill: Fill::PoseidonK,
-                },
-                Gate { shapes: vec![rc], param: Param::Weights("K"), ..num2bytes(1 + W, false) },
-            ]
-        }
-        "blake3_bn128/wrap" => {
+        "blake3_wrap/wrap" => {
             let at = |sig, col, off| Cell { sig, col, off };
             let mut node = Vec::new();
             for t in 0..8usize {
@@ -488,11 +400,6 @@ pub fn check<F: PlonkField>(
                     return Err(bad(format!("FLAGS at +{r} is not {flags}")));
                 }
             }
-            Param::Width(w) => {
-                if params.first().copied() != Some(small::<F>(*w)) {
-                    return Err(bad(format!("width is not {w}")));
-                }
-            }
             Param::Weights(name) => {
                 let bits = params.first().ok_or_else(|| bad("no nBits".into()))?.as_canonical_biguint();
                 let chunks = u64::try_from(bits).map_err(|_| bad("nBits".into()))?.div_ceil(16) as usize;
@@ -557,12 +464,8 @@ pub fn check<F: PlonkField>(
             cut(c, &|r| if rows.contains(&r) { F::ONE } else { F::ZERO })?;
         }
     }
-    // the wrap's range table: RANGE[i] = i mod 2^16
-    if t.file == "poseidon_bn128/wrap" && col_id(cs, "RANGE").is_some() {
-        cut("RANGE", &|r| small::<F>(r as u64 % (1 << 16)))?;
-    }
     // the blake3 wrap's message multiplicities are 0 off its blocks
-    if t.file == "blake3_bn128/wrap" {
+    if t.file == "blake3_wrap/wrap" {
         let mut mul = vec![F::ZERO; n];
         for (name, bs) in &bases {
             for &b in bs.iter().filter(|_| specs[name].fill == Fill::Blake3Wrap) {
@@ -608,17 +511,6 @@ pub fn fill_values<F: PlonkField>(g: &Gate, b: usize) -> Result<Vec<(String, Vec
     let mut want: Vec<(String, Vec<F>)> = Vec::new();
     match g.fill {
         Fill::None => {}
-        Fill::PoseidonK => {
-            let rc: Vec<F> = ROUND_CONSTANTS
-                .iter()
-                .map(lift)
-                .collect::<Option<_>>()
-                .ok_or_else(|| CheckError::Artefact("PoseidonT's constants are not in this field".into()))?;
-            for j in 0..WIDTH {
-                let k = (0..g.band_rows).map(|k| if k < ROUNDS { rc[WIDTH * k + j] } else { F::ZERO });
-                want.push((format!("K[{j}]"), k.collect()));
-            }
-        }
         Fill::Blake3Wrap => {
             // keys 16·block + σ_r[word]: blocks are 64-row, so b / 64 is distinct per located block
             let (sig, block) = (sigma(), (b / 64) as u64);

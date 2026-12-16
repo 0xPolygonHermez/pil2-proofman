@@ -11,8 +11,6 @@
 #include "transcriptGL.hpp"
 #include "steps.hpp"
 #include "zklog.hpp"
-#include "merkleTreeBN128.hpp"
-#include "transcriptBN128.hpp"
 #include "exit_process.hpp"
 #include "expressions_bin.hpp"
 #include "expressions_pack.hpp"
@@ -27,8 +25,8 @@ class Starks
 {
 public:
     SetupCtx& setupCtx;
-    using TranscriptType = std::conditional_t<std::is_same<ElementType, Goldilocks::Element>::value, TranscriptGL, TranscriptBN128>;
-    using MerkleTreeType = std::conditional_t<std::is_same<ElementType, Goldilocks::Element>::value, MerkleTreeGL, MerkleTreeBN128>;
+    using TranscriptType = TranscriptGL;
+    using MerkleTreeType = MerkleTreeGL;
 
     MerkleTreeType **treesGL;
     MerkleTreeType **treesFRI;
@@ -43,20 +41,20 @@ public:
 
         treesGL = new MerkleTreeType*[setupCtx.starkInfo.nStages + setupCtx.starkInfo.customCommits.size() + 2];
         if (pConstPolsExtendedTreeAddress != nullptr) {
-            treesGL[setupCtx.starkInfo.nStages + 1] = new MerkleTreeType(setupCtx.starkInfo.starkStruct.merkleTreeArity, setupCtx.starkInfo.starkStruct.lastLevelVerification, setupCtx.starkInfo.starkStruct.merkleTreeCustom, pConstPolsExtendedTreeAddress, NExtended, setupCtx.starkInfo.nConstants);
+            treesGL[setupCtx.starkInfo.nStages + 1] = new MerkleTreeType(setupCtx.starkInfo.starkStruct.merkleTreeArity, setupCtx.starkInfo.starkStruct.lastLevelVerification, pConstPolsExtendedTreeAddress, NExtended, setupCtx.starkInfo.nConstants);
         } else {
-            treesGL[setupCtx.starkInfo.nStages + 1] = new MerkleTreeType(setupCtx.starkInfo.starkStruct.merkleTreeArity,  setupCtx.starkInfo.starkStruct.lastLevelVerification, setupCtx.starkInfo.starkStruct.merkleTreeCustom, NExtended, setupCtx.starkInfo.nConstants, allocateTrees, allocateNodes);
+            treesGL[setupCtx.starkInfo.nStages + 1] = new MerkleTreeType(setupCtx.starkInfo.starkStruct.merkleTreeArity,  setupCtx.starkInfo.starkStruct.lastLevelVerification, NExtended, setupCtx.starkInfo.nConstants, allocateTrees, allocateNodes);
         }
         for (uint64_t i = 0; i < setupCtx.starkInfo.nStages + 1; i++)
         {
             std::string section = "cm" + to_string(i + 1);
             uint64_t nCols = setupCtx.starkInfo.mapSectionsN[section];
-            treesGL[i] = new MerkleTreeType(setupCtx.starkInfo.starkStruct.merkleTreeArity, setupCtx.starkInfo.starkStruct.lastLevelVerification, setupCtx.starkInfo.starkStruct.merkleTreeCustom, NExtended, nCols, allocateTrees, allocateNodes);
+            treesGL[i] = new MerkleTreeType(setupCtx.starkInfo.starkStruct.merkleTreeArity, setupCtx.starkInfo.starkStruct.lastLevelVerification, NExtended, nCols, allocateTrees, allocateNodes);
         }
 
         for(uint64_t i = 0; i < setupCtx.starkInfo.customCommits.size(); i++) {
             uint64_t nCols = setupCtx.starkInfo.mapSectionsN[setupCtx.starkInfo.customCommits[i].name + "0"];
-            treesGL[setupCtx.starkInfo.nStages + 2 + i] = new MerkleTreeType(setupCtx.starkInfo.starkStruct.merkleTreeArity, setupCtx.starkInfo.starkStruct.lastLevelVerification, setupCtx.starkInfo.starkStruct.merkleTreeCustom, NExtended, nCols, allocateTrees, allocateNodes);
+            treesGL[setupCtx.starkInfo.nStages + 2 + i] = new MerkleTreeType(setupCtx.starkInfo.starkStruct.merkleTreeArity, setupCtx.starkInfo.starkStruct.lastLevelVerification, NExtended, nCols, allocateTrees, allocateNodes);
             if (pConstPolsCustomCommitsTree != nullptr) {        
                 treesGL[setupCtx.starkInfo.nStages + 2 + i]->setSource(&pConstPolsCustomCommitsTree[N * nCols]);
                 ElementType *nodes = (ElementType *)&pConstPolsCustomCommitsTree[(N + NExtended) * nCols];
@@ -73,7 +71,7 @@ public:
             uint64_t nGroups = 1 << setupCtx.starkInfo.starkStruct.logDomainSizes[step + 1];
             uint64_t groupSize = (1 << setupCtx.starkInfo.starkStruct.logDomainSizes[step]) / nGroups;
 
-            treesFRI[step] = new MerkleTreeType(setupCtx.starkInfo.starkStruct.merkleTreeArity, setupCtx.starkInfo.starkStruct.lastLevelVerification, setupCtx.starkInfo.starkStruct.merkleTreeCustom, nGroups, groupSize * FIELD_EXTENSION, allocateTrees, allocateNodes);
+            treesFRI[step] = new MerkleTreeType(setupCtx.starkInfo.starkStruct.merkleTreeArity, setupCtx.starkInfo.starkStruct.lastLevelVerification, nGroups, groupSize * FIELD_EXTENSION, allocateTrees, allocateNodes);
         }
     };
     ~Starks()
@@ -135,11 +133,9 @@ void Starks<ElementType>::extendAndMerkelizeCustomCommit(uint64_t commitId, uint
     
     uint64_t pos = setupCtx.starkInfo.nStages + 2 + commitId;
     treesGL[pos]->setSource(pBuffExtended);
-    if(setupCtx.starkInfo.starkStruct.verificationHashType == "GL") {
-        Goldilocks::Element *pBuffNodesGL = &buffer[(N + NExtended) * nCols];
-        ElementType *pBuffNodes = (ElementType *)pBuffNodesGL;
-        treesGL[pos]->setNodes(pBuffNodes);
-    }
+    Goldilocks::Element *pBuffNodesGL = &buffer[(N + NExtended) * nCols];
+    ElementType *pBuffNodes = (ElementType *)pBuffNodesGL;
+    treesGL[pos]->setNodes(pBuffNodes);
     treesGL[pos]->merkelize();
     treesGL[pos]->getRoot(&proof.proof.roots[pos - 1][0]);
     treesGL[pos]->getLevel(&proof.proof.last_levels[pos - 1][0]);
@@ -165,11 +161,9 @@ void Starks<ElementType>::extendAndMerkelize(uint64_t step, Goldilocks::Element 
     }
     
     treesGL[step - 1]->setSource(pBuffExtended);
-    if(setupCtx.starkInfo.starkStruct.verificationHashType == "GL") {
-        Goldilocks::Element *pBuffNodesGL = &aux_trace[setupCtx.starkInfo.mapOffsets[make_pair("mt" + to_string(step), true)]];
-        ElementType *pBuffNodes = (ElementType *)pBuffNodesGL;
-        treesGL[step - 1]->setNodes(pBuffNodes);
-    }
+    Goldilocks::Element *pBuffNodesGL = &aux_trace[setupCtx.starkInfo.mapOffsets[make_pair("mt" + to_string(step), true)]];
+    ElementType *pBuffNodes = (ElementType *)pBuffNodesGL;
+    treesGL[step - 1]->setNodes(pBuffNodes);
     treesGL[step - 1]->merkelize();
     treesGL[step - 1]->getRoot(&proof.proof.roots[step - 1][0]);
     treesGL[step - 1]->getLevel(&proof.proof.last_levels[step - 1][0]);
@@ -232,11 +226,9 @@ void Starks<ElementType>::computeQ(uint64_t step, Goldilocks::Element *buffer, F
     }
 
     treesGL[step - 1]->setSource(&buffer[setupCtx.starkInfo.mapOffsets[std::make_pair("cm" + to_string(step), true)]]);
-    if(setupCtx.starkInfo.starkStruct.verificationHashType == "GL") {
-        Goldilocks::Element *pBuffNodesGL = &buffer[setupCtx.starkInfo.mapOffsets[std::make_pair("mt" + to_string(step), true)]];
-        ElementType *pBuffNodes = (ElementType *)pBuffNodesGL;
-        treesGL[step - 1]->setNodes(pBuffNodes);
-    }
+    Goldilocks::Element *pBuffNodesGL = &buffer[setupCtx.starkInfo.mapOffsets[std::make_pair("mt" + to_string(step), true)]];
+    ElementType *pBuffNodes = (ElementType *)pBuffNodesGL;
+    treesGL[step - 1]->setNodes(pBuffNodes);
     
     treesGL[step - 1]->merkelize();
     treesGL[step - 1]->getRoot(&proof.proof.roots[step - 1][0]);
@@ -349,7 +341,7 @@ void Starks<ElementType>::getChallenge(TranscriptType &transcript, Goldilocks::E
 
 template <typename ElementType>
 void Starks<ElementType>::calculateHash(ElementType* hash, Goldilocks::Element* buffer, uint64_t nElements) {
-    TranscriptType transcriptHash(setupCtx.starkInfo.starkStruct.transcriptArity);
+    TranscriptType transcriptHash;
     transcriptHash.put(buffer, nElements);
     transcriptHash.getState(hash);
 };
@@ -429,11 +421,9 @@ void Starks<ElementType>::calculateDeepPolynomial(StepsParams &params, Expressio
         Goldilocks::Element *src = &params.aux_trace[setupCtx.starkInfo.mapOffsets[std::make_pair("fri_" + to_string(step + 1), true)]];
         treesFRI[step]->setSource(src);
 
-        if(setupCtx.starkInfo.starkStruct.verificationHashType == "GL") {
-            Goldilocks::Element *pBuffNodesGL = &params.aux_trace[setupCtx.starkInfo.mapOffsets[std::make_pair("mt_fri_" + to_string(step + 1), true)]];
-            ElementType *pBuffNodes = (ElementType *)pBuffNodesGL;
-            treesFRI[step]->setNodes(pBuffNodes);
-        }
+        Goldilocks::Element *pBuffNodesGL = &params.aux_trace[setupCtx.starkInfo.mapOffsets[std::make_pair("mt_fri_" + to_string(step + 1), true)]];
+        ElementType *pBuffNodes = (ElementType *)pBuffNodesGL;
+        treesFRI[step]->setNodes(pBuffNodes);
     }
 }
 

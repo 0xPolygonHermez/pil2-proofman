@@ -28,21 +28,9 @@
 #include "eval_groups.hpp"
 #include "deep.hpp"
 #include <limits.h>
-#include "fr.hpp"
 #endif
 #include "gl64_t.cuh"
 #include "unified_buffer_layout.hpp"
-
-// Reduce a Goldilocks value from partially reduced form [0, 2*MOD) to canonical form [0, MOD)
-// This is needed when converting Goldilocks values to other field representations (e.g., BN128)
-__device__ __forceinline__ uint64_t gl64_reduce(uint64_t val) {
-    return (val >= GOLDILOCKS_PRIME) ? (val - GOLDILOCKS_PRIME) : val;
-}
-
-// Overload for Goldilocks::Element
-__device__ __forceinline__ uint64_t gl64_reduce(const Goldilocks::Element& gl) {
-    return gl64_reduce(gl.fe);
-}
 
 class gl64_gpu
 {
@@ -141,7 +129,7 @@ struct AirInstanceInfo {
     uint64_t *d_gate_bands = nullptr;   // n_gate_bands * 3 words: {row, kind, payload}
     uint64_t  n_gate_bands = 0;
     // The band section's aux word: setup parameters no kernel can recover from the trace (BLAKE3
-    // packs LANES and the band width here; Poseidon writes 0).
+    // packs LANES and the band width here).
     uint64_t  gate_band_aux = 0;
     // gate_bands::Family, kept untyped so this header does not depend on starkpil.
     uint64_t  gate_band_family = 0;
@@ -352,8 +340,7 @@ struct AirInstanceInfo {
 #define STREAM_COMMIT_HOST_WORDS (STREAM_COMMIT_HOST_ROOT_WORDS + STREAM_COMMIT_HOST_WIDTH_WORDS + STREAM_COMMIT_HOST_GW_BYTES / 8)
 
 // Slot capacity (one slot per expression launch) of the pinned_buffer_exps_* staging
-// buffers; stageExpsSlot (expressions_gpu.cu) bounds countId against it. Shared by the
-// main streams and the recursiveF buffer so the single bound matches every allocation.
+// buffers; stageExpsSlot (expressions_gpu.cu) bounds countId against it.
 #define PINNED_EXPS_SLOTS 40000
 
 // Stage-1 tree levels >= CM1_UPPER_LEVEL, kept by the phase-1 slot commit so the proof uploads them
@@ -447,7 +434,6 @@ struct StreamData{
     uint64_t airId; 
     int64_t instanceId;
     string proofType;
-    uint64_t arity;
 
     // Which fixed columns this stream's aux trace holds, not which air it last served: airs
     // with identical fixed share a const-pols slot, so the offset is the key. constAggBuffer
@@ -509,7 +495,7 @@ struct StreamData{
 
     std::mutex mutex_stream_selection;
 
-    void initialize(uint64_t max_size_proof, uint32_t gpuId_, uint32_t localStreamId_, bool recursive_, uint64_t merkleTreeArity){
+    void initialize(uint64_t max_size_proof, uint32_t gpuId_, uint32_t localStreamId_, bool recursive_){
         uint64_t maxExps = PINNED_EXPS_SLOTS;
         cudaSetDevice(gpuId_);
         CHECKCUDAERR(cudaStreamCreate(&stream));
@@ -560,15 +546,13 @@ struct StreamData{
         proofBuffer = nullptr;
         airgroupId = UINT64_MAX;
         airId = UINT64_MAX;
-        arity = merkleTreeArity;
 
     #ifdef USE_CUDA_GRAPH
         graph_cache = std::make_unique<CudaGraphCache>();
     #endif
 
-        transcript = new TranscriptGL_GPU(merkleTreeArity, stream);
-
-        transcript_helper = new TranscriptGL_GPU(merkleTreeArity, stream);
+        transcript = new TranscriptGL_GPU(stream);
+        transcript_helper = new TranscriptGL_GPU(stream);
 
         CHECKCUDAERR(cudaMalloc(&params, sizeof(StepsParams)));
         CHECKCUDAERR(cudaMalloc(&d_destParams, 2 * sizeof(DestParamsGPU)));
@@ -659,65 +643,6 @@ struct StreamData{
     }
 };
 
-struct DeviceRecursiveFBuffers
-{
-    uint32_t gpuId;
-    cudaStream_t stream;
-    cudaStream_t stream_const_tree;
-    TimerGPU timer;
-    gl64_t *d_aux_trace;
-    gl64_t *d_const_tree;
-    RawFr::Element *d_verkey;  // Verification key on GPU
-    uint8_t* pinnedBuffer;
-    uint8_t* pinnedBufferConstTree;
-    size_t pinnedBufferSize = 256 * 1024 * 1024;
-    size_t aux_trace_size = 0;  // bytes of d_aux_trace when owned (standalone mode)
-    // The stage, Q and FRI trees' nodes, at this byte offset of d_aux_trace, past the prover buffer.
-    uint64_t tree_nodes_offset = 0;
-    uint64_t tree_nodes_bytes = 0;
-    bool owns_aux_trace;
-    bool owns_const_tree;
-    std::atomic<bool> const_tree_loaded{false};  // CPU flag: true when const tree copy is complete
-    // Reusable allocations for proof generation
-    StepsParams *params_pinned;
-    Goldilocks::Element *pinned_exps_params;
-    Goldilocks::Element *pinned_exps_args;
-    StepsParams *d_params;
-    ExpsArguments *d_expsArgs;
-    DestParamsGPU *d_destParams;
-
-
-    DeviceRecursiveFBuffers() : owns_aux_trace(true), owns_const_tree(true), d_verkey(nullptr), const_tree_loaded(false) {
-        uint64_t maxExps = PINNED_EXPS_SLOTS;
-        cudaStreamCreate(&stream);
-        cudaStreamCreate(&stream_const_tree);
-        timer.init(stream);
-        
-        CHECKCUDAERR(cudaMallocHost((void**)&pinnedBuffer, pinnedBufferSize));
-        CHECKCUDAERR(cudaMallocHost((void**)&pinnedBufferConstTree, pinnedBufferSize));
-        // Allocate reusable buffers
-        CHECKCUDAERR(cudaMallocHost((void **)&params_pinned, sizeof(StepsParams)));
-        CHECKCUDAERR(cudaMallocHost((void **)&pinned_exps_params, maxExps * 2 * sizeof(DestParamsGPU)));
-        CHECKCUDAERR(cudaMallocHost((void **)&pinned_exps_args, maxExps * sizeof(ExpsArguments)));
-        CHECKCUDAERR(cudaMalloc((void **)&d_params, sizeof(StepsParams)));
-        CHECKCUDAERR(cudaMalloc((void **)&d_expsArgs, maxExps * sizeof(ExpsArguments)));
-        CHECKCUDAERR(cudaMalloc((void **)&d_destParams, maxExps * 2 * sizeof(DestParamsGPU)));
-    }
-    
-    ~DeviceRecursiveFBuffers() {
-        cudaStreamDestroy(stream);
-        cudaStreamDestroy(stream_const_tree);
-        cudaFreeHost(pinnedBuffer);
-        cudaFreeHost(pinnedBufferConstTree);
-        cudaFreeHost(params_pinned);
-        cudaFreeHost(pinned_exps_params);
-        cudaFreeHost(pinned_exps_args);
-        cudaFree(d_params);
-        cudaFree(d_expsArgs);
-        cudaFree(d_destParams);
-        if (d_verkey) cudaFree(d_verkey);
-    }
-};
 struct DeviceCommitBuffers
 {
     gl64_t **d_constPols;

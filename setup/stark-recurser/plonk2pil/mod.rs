@@ -8,7 +8,6 @@
 //! aggregation) are over Goldilocks, the final SNARK wraps over BN128.
 
 pub mod check;
-pub mod consts;
 pub mod field;
 pub mod gen;
 pub mod merge_copies;
@@ -427,28 +426,24 @@ mod tests {
         }
     }
 
-    /// A kind is refused on the field it is not over, naming both; the wraps are Poseidon1's and
-    /// blake3's over BN128.
+    /// A kind is refused on the field it is not over, naming both; the blake3 wrap is over BN128.
     #[test]
     fn setup_kind_is_refused_on_the_wrong_field() {
         let goldilocks = build_simple_r1cs_bytes();
         let bn128 = r1cs_bytes(&R1csPrime::Bn128.modulus_le(), &one(32));
-        let p1 = PlonkOptions { hash: HashFamily::Poseidon1, ..Default::default() };
+        let p1 = PlonkOptions { hash: HashFamily::Blake3, ..Default::default() };
         let err = plonk2pil::<Bn128>(&goldilocks, SetupKind::Wrap, &p1).unwrap_err().to_string();
         assert!(err.contains("the r1cs is over Goldilocks, and a wrap is set up over Bn128"), "{err}");
         let err = plonk2pil::<Bn128>(&bn128, SetupKind::Compressor, &p1).unwrap_err().to_string();
         assert!(err.contains("a compressor is not set up over Bn128"), "{err}");
         let err = plonk2pil::<u64>(&goldilocks, SetupKind::Wrap, &p1).unwrap_err().to_string();
         assert!(err.contains("a wrap is not set up over Goldilocks"), "{err}");
-        let p2 = PlonkOptions { hash: HashFamily::Poseidon2, ..Default::default() };
-        let err = plonk2pil::<Bn128>(&bn128, SetupKind::Wrap, &p2).unwrap_err().to_string();
-        assert!(err.contains("there is no BN128 wrap of Poseidon2"), "{err}");
 
         let res = plonk2pil::<Bn128>(&bn128, SetupKind::Wrap, &p1).unwrap();
         let exec = ExecFile::<Bn128>::from_words(&res.exec).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(exec.layout.version(), EXEC_FORMAT_VERSION_WIDE, "a BN128 exec is version 3");
         assert_eq!(exec.layout.n_vars(), Some(4), "the r1cs's nVars, which the additions are numbered from");
-        assert!(res.pil_str.contains("require \"poseidon_bn128/wrap.pil\";"), "{}", res.pil_str);
+        assert!(res.pil_str.contains("require \"blake3_wrap/wrap.pil\";"), "{}", res.pil_str);
     }
 
     /// A Goldilocks r1cs with a gate of the BN128 wraps is refused: the STARK layouts would leave
@@ -456,9 +451,9 @@ mod tests {
     #[test]
     fn a_goldilocks_r1cs_with_a_wrap_gate_is_refused() {
         let mut r1cs = read_r1cs_from_bytes::<Goldilocks>(&build_simple_r1cs_bytes()).unwrap();
-        r1cs.custom_gates.push(r1cs::types::CustomGate { template_name: "PoseidonT".into(), parameters: vec![] });
+        r1cs.custom_gates.push(r1cs::types::CustomGate { template_name: "Num2Bytes".into(), parameters: vec![] });
         let err = gen::refuse_bn128_gates(&r1cs).unwrap_err().to_string();
-        assert!(err.contains("uses PoseidonT, a gate of the BN128 wraps"), "{err}");
+        assert!(err.contains("uses Num2Bytes, a gate of the BN128 wraps"), "{err}");
     }
 
     /// One map entry, by row and column, out of the packed u32 pairs.
@@ -526,7 +521,7 @@ mod tests {
     fn write_exec_file_refuses_a_band_outside_the_live_extent() {
         use r1cs::types::{GateBand, GateBandKind};
         let s_map = vec![vec![1u32, 2, 0, 0]]; // live extent is 2 rows
-        let bands = vec![GateBand { row: 3, kind: GateBandKind::Poseidon1CompressorSponge, payload: 0 }];
+        let bands = vec![GateBand { row: 3, kind: GateBandKind::Blake3Node, payload: 0 }];
         write_exec_file::<Goldilocks>(N_VARS, &[], &s_map, &bands, 0);
     }
 

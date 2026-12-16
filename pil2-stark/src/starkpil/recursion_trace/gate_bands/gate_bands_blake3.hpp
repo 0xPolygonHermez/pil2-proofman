@@ -7,7 +7,7 @@
 // setup places only two rows per lane -- inputs at clock `lane`, outputs at clock 56-LANES+lane --
 // and the 54 columns per lane in between are a pure function of them, so they are recomputed here.
 //
-// Unlike the poseidon expanders this one also owes MULTIPLICITIES: BLAKE3 is the first recursion
+// This expander also owes MULTIPLICITIES: BLAKE3 is the first recursion
 // family whose air uses lookup tables, and `mul_table` / `mul_range` are witness columns nobody
 // else fills. A wrong count fails this air's OWN grand-sum constraint: under
 // STD_MODE_ONE_INSTANCE std_sum.pil pins result = 0 and closes the bus in-air, so there is no

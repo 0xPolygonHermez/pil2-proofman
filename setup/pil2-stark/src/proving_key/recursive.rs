@@ -14,12 +14,9 @@ use crate::proving_key::pipeline::kinds::{self, RecursiveCfg};
 use crate::proving_key::pipeline::{self, CircuitInput, PipelineCtx, ReusedSetup, Step, Tools, VerifierInput};
 
 /// Blowup buys constraint degree: an air whose constraints reach degree d needs
-/// `2^blowup + 1 >= d`. The poseidon aggregator is built at degree 8 and so needs 3; blake3's is
-/// built at degree 5 (`PlonkOptions::max_constraint_degree`), which 2 already covers. Blowup
-/// beyond what the degree needs is paid for in prover time and memory and buys nothing.
-///
-/// Scoped by family rather than lowered for everyone because the recursive grinding bits pin a
-/// query count that the committed poseidon native verifiers and circom fixtures already encode.
+/// `2^blowup + 1 >= d`. blake3's aggregator is built at degree 5
+/// (`PlonkOptions::max_constraint_degree`), which 2 already covers. Blowup beyond what the degree
+/// needs is paid for in prover time and memory and buys nothing.
 ///
 /// blake3's compressor takes the recursion's 2 as well. Measured on the test-recursive circuit, 2^20/
 /// LANES=3 at blowup 1 against the 2^19/LANES=4 the compressor now picks at blowup 2: degree 3
@@ -506,7 +503,7 @@ mod blowup_tests {
         for n in 0..=19 {
             assert!(!super::needs_compressor(RecursiveTemplate::Recursive1, false, n, 19), "n_bits {n}");
         }
-        // Poseidon's threshold is lower, so the same air crosses it earlier.
+        // A lower threshold is crossed earlier by the same air.
         assert!(super::needs_compressor(RecursiveTemplate::Recursive1, false, 18, 17));
         assert!(!super::needs_compressor(RecursiveTemplate::Recursive1, false, 17, 17));
     }
@@ -523,15 +520,10 @@ mod blowup_tests {
                 "{t:?} takes the family value"
             );
         }
-        for t in [RecursiveTemplate::Compressor, RecursiveTemplate::Recursive1, RecursiveTemplate::Recursive2] {
-            assert_eq!(recursive_last_level_verification(t, HashFamily::Poseidon1), None, "{t:?}");
-            assert_eq!(recursive_last_level_verification(t, HashFamily::Poseidon2), None, "{t:?}");
-        }
     }
 
-    /// Degree 5 needs 2^2 + 1; degree 8 needs 2^3 + 1. Raising blake3 back to 3 would cost prover
-    /// time and memory for degree the air never uses, and lowering poseidon would break the query
-    /// count the recursive grinding bits pin into the committed verifiers.
+    /// Degree 5 needs 2^2 + 1. Raising blake3 back to 3 would cost prover time and memory for
+    /// degree the air never uses.
     #[test]
     fn blowup_follows_the_family_constraint_degree() {
         for t in [RecursiveTemplate::Recursive1, RecursiveTemplate::Recursive2] {
@@ -542,11 +534,6 @@ mod blowup_tests {
             2,
             "measured: see recursive_blowup"
         );
-        for h in [HashFamily::Poseidon1, HashFamily::Poseidon2] {
-            assert_eq!(recursive_blowup(RecursiveTemplate::Compressor, h), 2);
-            assert_eq!(recursive_blowup(RecursiveTemplate::Recursive1, h), 3, "{h:?} aggregator is degree 8");
-            assert_eq!(recursive_blowup(RecursiveTemplate::Recursive2, h), 3, "{h:?} aggregator is degree 8");
-        }
     }
 }
 
@@ -562,7 +549,7 @@ mod batch_fit_tests {
             "evMap": [{}], "challengesMap": [{"stage": 2}], "airValuesMap": [],
             "starkStruct": {
                 "nBits": 8, "nBitsExt": 9, "merkleTreeArity": 2, "transcriptArity": 2,
-                "merkleTreeCustom": false, "verificationHashType": "GL",
+                "verificationHashType": "GL",
                 "lastLevelVerification": 4,
                 "foldingFactors": [4], "logDegrees": [8, 4], "logDomainSizes": [9, 5],
                 "numQueries": n_queries, "grindingBitsQueries": 24
@@ -593,13 +580,6 @@ mod batch_fit_tests {
     fn k_is_at_least_one_even_when_nothing_fits() {
         let huge = recursion_batch_fit(HashFamily::Blake3, 12, L, &si(600)).unwrap();
         assert_eq!(huge.k, 1);
-    }
-
-    /// The poseidon aggregators are laid out differently and need their own budget.
-    #[test]
-    fn no_estimate_for_a_family_without_a_block_model() {
-        assert!(recursion_batch_fit(HashFamily::Poseidon1, 17, L, &si(40)).is_none());
-        assert!(recursion_batch_fit(HashFamily::Poseidon2, 17, L, &si(40)).is_none());
     }
 }
 

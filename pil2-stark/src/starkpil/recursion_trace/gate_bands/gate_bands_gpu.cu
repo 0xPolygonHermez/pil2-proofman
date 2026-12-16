@@ -12,14 +12,12 @@
 #include "cuda_utils.cuh"
 #include "gate_bands.hpp"
 #include "gate_bands_blake3_gpu.cuh"
-#include "gate_bands_poseidon_gpu.cuh"
 
 // Dense per-stream scratch a family's expansion needs, in words. Sized from the band list's family
 // so a caller allocates without knowing which one it has; 0 means the family needs none.
 extern "C" uint64_t gateBandScratchWordsGPU(uint64_t family) {
     switch ((gate_bands::Family)family) {
         case gate_bands::Family::Blake3:   return gate_bands::blake3_gpu::SCRATCH_WORDS;
-        case gate_bands::Family::Poseidon: return gate_bands::poseidon_gpu::SCRATCH_WORDS;
         default: return 0;
     }
 }
@@ -28,8 +26,11 @@ extern "C" uint64_t gateBandScratchWordsGPU(uint64_t family) {
 // per-device state: the caller selects the device first. Idempotent, so repeating it per air is
 // harmless, but it must not race work already reading the tables on that device.
 extern "C" void uploadGateBandConstantsGPU(uint64_t family) {
-    if ((gate_bands::Family)family == gate_bands::Family::Poseidon) gate_bands::poseidon_gpu::upload_constants();
-    // BLAKE3's constants are small enough to be materialised in the kernel; nothing to upload.
+    switch ((gate_bands::Family)family) {
+        // BLAKE3's constants are small enough to be materialised in the kernel; nothing to upload.
+        case gate_bands::Family::Blake3: break;
+        default: break;
+    }
 }
 
 // Expands every band in place on the device trace. The band list is already device-resident,
@@ -45,9 +46,6 @@ extern "C" void expandGateBandsGPU(uint64_t *d_trace, uint64_t nCols, uint64_t n
     if (nBands == 0) return;
     const cudaStream_t stream = (cudaStream_t)stream_;
     switch ((gate_bands::Family)family) {
-        case gate_bands::Family::Poseidon:
-            gate_bands::poseidon_gpu::launch(d_trace, nCols, nRows, d_bands, nBands, aux, d_scratch, stream);
-            break;
         case gate_bands::Family::Blake3:
             gate_bands::blake3_gpu::launch(d_trace, nCols, nRows, d_bands, nBands, aux, d_scratch, stream);
             break;

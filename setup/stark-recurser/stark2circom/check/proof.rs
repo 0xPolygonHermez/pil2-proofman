@@ -47,12 +47,9 @@ fn data(s: Option<&Segment>) -> Result<usize> {
     }
 }
 
-/// The offsets `key_<name>(k)` must return for key `si`; none for a BN128-hashed key.
+/// The offsets `key_<name>(k)` must return for key `si`.
 pub fn expected_offsets(si: &StarkInfo) -> Result<Vec<(&'static str, Val)>> {
     let ss = &si.stark_struct;
-    if ss.verification_hash_type == "BN128" {
-        return Ok(Vec::new());
-    }
     let layout = si.proof_layout();
     let segs = layout.segments(0);
     // past the publics' count

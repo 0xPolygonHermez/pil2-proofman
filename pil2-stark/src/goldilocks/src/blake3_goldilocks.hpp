@@ -2,8 +2,8 @@
 #define BLAKE3_GOLDILOCKS_HPP
 
 // ---------------------------------------------------------------------------
-// Blake3Goldilocks -- CPU BLAKE3 hashing over Goldilocks, exposing the subset
-// of the Poseidon interface used by MerkleTreeGL / TranscriptGL / grinding.
+// Blake3Goldilocks -- CPU BLAKE3 hashing over Goldilocks, exposing what
+// MerkleTreeGL / TranscriptGL / grinding use.
 // Forced arity 2 (binary tree). Built on the shared blake3_core so it is
 // bit-identical to the GPU prover.
 // ---------------------------------------------------------------------------

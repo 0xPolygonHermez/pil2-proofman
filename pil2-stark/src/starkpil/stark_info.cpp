@@ -36,9 +36,12 @@ void StarkInfo::load(json j)
     starkStruct.nBits = j["starkStruct"]["nBits"];
     starkStruct.nBitsExt = j["starkStruct"]["nBitsExt"];
     starkStruct.verificationHashType = j["starkStruct"]["verificationHashType"];
+    if(starkStruct.verificationHashType != "GL") {
+        zklog.error("StarkInfo::load() unsupported verificationHashType " + starkStruct.verificationHashType);
+        exitProcess();
+    }
     starkStruct.merkleTreeArity = j["starkStruct"]["merkleTreeArity"];
     starkStruct.transcriptArity = j["starkStruct"]["transcriptArity"];
-    starkStruct.merkleTreeCustom = j["starkStruct"]["merkleTreeCustom"];
     starkStruct.lastLevelVerification = j["starkStruct"]["lastLevelVerification"];
     // The kernels hash with the process-global family: refuse a key committed with another.
     if (j["starkStruct"].contains("commitmentHash") && g_hash_family != HashFamily::Undefined) {
@@ -52,10 +55,6 @@ void StarkInfo::load(json j)
     std::string lowDegreeTest = j["starkStruct"].contains("lowDegreeTest") ? j["starkStruct"]["lowDegreeTest"].get<std::string>() : "FRI";
     if (lowDegreeTest == "STIR") {
         starkStruct.lowDegreeTest = LowDegreeTestKind::STIR;
-        if (starkStruct.verificationHashType != "GL") {
-            zklog.error("StarkInfo::load() STIR supports GL verification hashes only, got " + starkStruct.verificationHashType);
-            exitProcess();
-        }
         json stir = j["starkStruct"];
         starkStruct.stir.foldingFactors = stir["foldingFactors"].get<vector<uint64_t>>();
         starkStruct.stir.logDegrees = stir["logDegrees"].get<vector<uint64_t>>();
@@ -396,8 +395,7 @@ uint64_t StarkInfo::lowDegreeTestTreeWidth(uint64_t i) const {
 // writes for it. Kept here so the proof-size accounting and the writer share one formula.
 uint64_t StarkInfo::stirProofSectionSize() const {
     uint64_t M = starkStruct.stir.numIterations();
-    bool bn128 = starkStruct.verificationHashType == std::string("BN128");
-    uint64_t nFieldElements = bn128 ? 1 : HASH_SIZE;
+    uint64_t nFieldElements = HASH_SIZE;
     uint64_t nSiblingsPerLevel = (starkStruct.merkleTreeArity - 1) * nFieldElements;
     uint64_t numNodesLevel = starkStruct.lastLevelVerification == 0 ? 0 : (uint64_t)std::pow(starkStruct.merkleTreeArity, starkStruct.lastLevelVerification);
 
@@ -406,7 +404,7 @@ uint64_t StarkInfo::stirProofSectionSize() const {
     for (uint64_t i = 0; i < M; ++i) {
         uint64_t k = uint64_t(1) << starkStruct.stir.foldingFactors[i];
         uint64_t logLeaves = starkStruct.stir.logDomainSizes[i] - starkStruct.stir.foldingFactors[i];
-        uint64_t nSiblings = merkleProofLevels(logLeaves, starkStruct.merkleTreeArity, starkStruct.lastLevelVerification, bn128);
+        uint64_t nSiblings = merkleProofLevels(logLeaves, starkStruct.merkleTreeArity, starkStruct.lastLevelVerification);
         size += starkStruct.stir.numQueries[i] * k * FIELD_EXTENSION;           // opened cosets
         size += starkStruct.stir.numQueries[i] * nSiblings * nSiblingsPerLevel; // their Merkle paths
         size += numNodesLevel * nFieldElements;                                 // published last level
@@ -429,7 +427,7 @@ void StarkInfo::getProofSize() {
 
     proofSize += evMap.size() * FIELD_EXTENSION; // Evals
 
-    uint64_t nSiblings = merkleProofLevels(starkStruct.nBitsExt, starkStruct.merkleTreeArity, starkStruct.lastLevelVerification, starkStruct.verificationHashType == std::string("BN128"));
+    uint64_t nSiblings = merkleProofLevels(starkStruct.nBitsExt, starkStruct.merkleTreeArity, starkStruct.lastLevelVerification);
     uint64_t nSiblingsPerLevel = (starkStruct.merkleTreeArity - 1) * 4;
 
     proofSize += starkStruct.nQueries * nConstants; // Constants Values
@@ -463,7 +461,7 @@ void StarkInfo::getProofSize() {
     }
 
     for(uint64_t i = 1; i < starkStruct.logDomainSizes.size(); ++i) {
-        uint64_t nSiblings = merkleProofLevels(starkStruct.logDomainSizes[i], starkStruct.merkleTreeArity, starkStruct.lastLevelVerification, starkStruct.verificationHashType == std::string("BN128"));
+        uint64_t nSiblings = merkleProofLevels(starkStruct.logDomainSizes[i], starkStruct.merkleTreeArity, starkStruct.lastLevelVerification);
         uint64_t nSiblingsPerLevel = (starkStruct.merkleTreeArity - 1) * 4;
         proofSize += starkStruct.nQueries * (1 << (starkStruct.logDomainSizes[i-1] - starkStruct.logDomainSizes[i]))*FIELD_EXTENSION;
         proofSize += starkStruct.nQueries * nSiblings * nSiblingsPerLevel;
@@ -504,7 +502,7 @@ uint64_t StarkInfo::getPinnedProofSize() {
         }
     }
 
-    uint64_t nSiblings = merkleProofLevels(starkStruct.nBitsExt, starkStruct.merkleTreeArity, starkStruct.lastLevelVerification, starkStruct.verificationHashType == std::string("BN128"));
+    uint64_t nSiblings = merkleProofLevels(starkStruct.nBitsExt, starkStruct.merkleTreeArity, starkStruct.lastLevelVerification);
     uint64_t nSiblingsPerLevel = (starkStruct.merkleTreeArity - 1) * HASH_SIZE;
     uint64_t maxProofSize = nSiblings * nSiblingsPerLevel;
 
@@ -565,14 +563,14 @@ void StarkInfo::setMapOffsets() {
 
     // Level 0 must lie below the last levels, and levels >= 2 must fit the build's leaf scratch.
     const uint64_t arity = starkStruct.merkleTreeArity;
-    dropLeafLevel = gpu && starkStruct.verificationHashType == "GL" &&
+    dropLeafLevel = gpu &&
                     NExtended > (uint64_t)std::pow(arity, starkStruct.lastLevelVerification) &&
                     NExtended >= arity * arity * arity;
     uint64_t numNodes = getNumNodesMTCommit(NExtended);
 
     if(gpu) {
         mapOffsets[std::make_pair("const", true)] = mapTotalN;
-        MerkleTreeGL mt(starkStruct.merkleTreeArity, starkStruct.lastLevelVerification, starkStruct.merkleTreeCustom, NExtended, nConstants);
+        MerkleTreeGL mt(starkStruct.merkleTreeArity, starkStruct.lastLevelVerification, NExtended, nConstants);
         uint64_t constTreeSize = (NExtended * nConstants) + numNodes;
         mapTotalN += alignRegion(constTreeSize);
 
@@ -617,16 +615,8 @@ void StarkInfo::setMapOffsets() {
         mapOffsets[std::make_pair("nonce_blocks", false)] = mapTotalN;
         mapTotalN += GRIND_NONCE_BLOCKS_MAX;
 
-        // Align to 4 Goldilocks elements (32 bytes) for BN128 FrElement alignment
-        if (starkStruct.verificationHashType == "BN128") {
-            mapTotalN = ((mapTotalN + 3) / 4) * 4;  // Round up to next multiple of 4
-        }
         mapOffsets[std::make_pair("input_hash_nonce", false)] = mapTotalN;
-        if (starkStruct.verificationHashType == "BN128") {
-            mapTotalN += 12;  // 3 BN128 FrElements = 12 Goldilocks elements
-        } else {
-            mapTotalN += HASH_SIZE;
-        }
+        mapTotalN += HASH_SIZE;
 
         mapOffsets[std::make_pair("evals", false)] = mapTotalN;
         mapTotalN += evMap.size() * FIELD_EXTENSION;
@@ -661,14 +651,8 @@ void StarkInfo::setMapOffsets() {
             }
         }
 
-        uint64_t nSiblings = merkleProofLevels(starkStruct.nBitsExt, starkStruct.merkleTreeArity, starkStruct.lastLevelVerification, starkStruct.verificationHashType == std::string("BN128"));
-        uint64_t nSiblingsPerLevel;
-        if (starkStruct.verificationHashType == "BN128") {
-            // BN128: all arity siblings per level, each is 4 uint64_t (32 bytes)
-            nSiblingsPerLevel = starkStruct.merkleTreeArity * 4;
-        } else {
-            nSiblingsPerLevel = (starkStruct.merkleTreeArity - 1) * HASH_SIZE;
-        }
+        uint64_t nSiblings = merkleProofLevels(starkStruct.nBitsExt, starkStruct.merkleTreeArity, starkStruct.lastLevelVerification);
+        uint64_t nSiblingsPerLevel = (starkStruct.merkleTreeArity - 1) * HASH_SIZE;
         maxProofSize = nSiblings * nSiblingsPerLevel;
 
         maxProofBuffSize = maxTreeWidth + maxProofSize;
@@ -790,18 +774,12 @@ void StarkInfo::setMapOffsets() {
         uint64_t width = ((1 << starkStruct.logDomainSizes[step]) / height) * FIELD_EXTENSION;
         mapOffsets[std::make_pair("fri_" + to_string(step + 1), true)] = mapTotalN;
         mapTotalN += height * width;
-        if(starkStruct.verificationHashType == "GL") {
-            uint64_t numNodes = getNumNodesMT(height);
-            mapOffsets[std::make_pair("mt_fri_" + to_string(step + 1), true)] = mapTotalN;
-            mapTotalN += alignRegion(numNodes);
-        }
+        uint64_t numNodes = getNumNodesMT(height);
+        mapOffsets[std::make_pair("mt_fri_" + to_string(step + 1), true)] = mapTotalN;
+        mapTotalN += alignRegion(numNodes);
     }
 
     if (gpu && starkStruct.lowDegreeTest == LowDegreeTestKind::STIR) {
-        if (starkStruct.verificationHashType != "GL") {
-            zklog.error("setMapOffsets: STIR supports GL verification hashes only");
-            exitProcess();
-        }
         if (starkStruct.stir.logDomainSizes[0] != starkStruct.nBitsExt) {
             zklog.error("setMapOffsets: GPU STIR expects |L_0| = 2^nBitsExt");
             exitProcess();
