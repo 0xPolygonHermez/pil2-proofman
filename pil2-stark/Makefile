@@ -121,6 +121,9 @@ TARGET_POLYNOMIAL_TEST := polynomialTests
 # The pairing curve of pilfflonk (src/pilfflonk/pilfflonk_curve_select.hpp): BLS12_381, or BN254
 # (tests only). Each curve builds into directories of its own, so that their objects never mix.
 PILFFLONK_CURVE ?= BLS12_381
+ifeq ($(filter $(PILFFLONK_CURVE),BN254 BLS12_381),)
+    $(error PILFFLONK_CURVE=$(PILFFLONK_CURVE): BN254 or BLS12_381)
+endif
 CURVE_SUFFIX := -$(shell echo $(PILFFLONK_CURVE) | tr A-Z a-z)
 ifeq ($(PILFFLONK_CURVE),BN254)
     # sppark's field of the curve's NTT and MSM (ntt/parameters.cuh), and their sources.
@@ -202,9 +205,10 @@ else ifeq ($(UNAME_S),Linux)
     # CUDA arch staleness check: gencode flags are baked into the GPU objects
     # and make's .d files don't track them, so a flag change (CUDA_ARCHS=89 ->
     # CUDA_ARCHS=90) would otherwise relink stale objects into the new library.
-    # Record the flags used by the last build and wipe the GPU dirs on a change.
+    # Record the flags used by the last build and wipe the GPU dirs on a change. One stamp per
+    # curve, as its GPU dirs are.
     ifdef NEED_CUDA_ARCH
-    CUDA_ARCH_STAMP := .cuda_arch_stamp
+    CUDA_ARCH_STAMP := .cuda_arch_stamp$(CURVE_SUFFIX)
     LAST_CUDA_FLAGS := $(shell cat $(CUDA_ARCH_STAMP) 2>/dev/null)
     ifneq ($(LAST_CUDA_FLAGS),$(strip $(CUDA_GENCODE_FLAGS)))
         ifndef MAKE_DRY_RUN
