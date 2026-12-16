@@ -426,7 +426,7 @@ them as Rust writes them.
   `~/.cache/pilfflonk/ptau`) as `bls12381_dev_<power>.ptau`: for tests only, as their `τ` is known.
   12 and 15 cover the suites; the blake3 wrap key of wrap-witness's device test needs 22. The script,
   and the reference witnesses of plonk2pil's and wrap-witness's tests, run the `snarkjs` on PATH
-  (`npm install -g snarkjs@0.7.6`, or `$SNARKJS` for the tests): no package of the repository
+  (`npm install -g snarkjs@0.8.0`, or `$SNARKJS` for the tests): no package of the repository
   depends on it. On BN254 they
   read the official files of the Hermez ceremony, those of the table in snarkjs's README, which
   `pilfflonk/tests/download-ptau.sh [<power>...]` downloads from circom.info and checks against the

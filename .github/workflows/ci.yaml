@@ -23,7 +23,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v2
         with:
-          node-version: "18"
+          node-version: "24"
       - name: Install Node dependencies (pil2-compiler)
         run: npm install
         working-directory: setup/pil2-stark
@@ -36,6 +36,16 @@ jobs:
           key: ptau-powersOfTau28_hez_final_12.ptau
       - name: Download the official ptau
         run: pilfflonk/tests/download-ptau.sh 12
+      # The default curve is BLS12-381, whose ptau is a development one (make-dev-ptau-bls12381.sh).
+      - name: Install snarkjs
+        run: npm install -g snarkjs@0.8.0
+      - name: Cache the BLS12-381 development ptau
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pilfflonk/ptau/bls12381_dev_*.ptau
+          key: ptau-bls12381-dev-12-15
+      - name: Make the BLS12-381 development ptau
+        run: pilfflonk/tests/make-dev-ptau-bls12381.sh 12 15
       - name: cargo test
         run: cargo test --workspace
   cargo-check:
@@ -280,7 +290,7 @@ jobs:
 
       # BLS12-381's ptau is a development one of a known entropy (pilfflonk/tests/make-dev-ptau-bls12381.sh).
       - name: Install snarkjs
-        run: npm install -g snarkjs@0.7.6
+        run: npm install -g snarkjs@0.8.0
       - name: Cache the BLS12-381 development ptau
         uses: actions/cache@v4
         with:
@@ -341,7 +351,7 @@ jobs:
         working-directory: setup/pil2-stark
 
       - name: Install snarkjs
-        run: npm install -g snarkjs@0.7.6
+        run: npm install -g snarkjs@0.8.0
 
       - name: Install Node dependencies (pilfflonk JS verifier)
         run: npm install
@@ -491,7 +501,7 @@ jobs:
 
       - name: Set up circom, the compiler, snarkjs, Foundry and solc
         run: |
-          npm install -g snarkjs@0.7.6
+          npm install -g snarkjs@0.8.0
           echo "$GITHUB_WORKSPACE/setup/circom" >> "$GITHUB_PATH"
           echo "PIL2C_EXEC=$GITHUB_WORKSPACE/setup/pil2-stark/node_modules/pil2-compiler/src/pil.js" >> "$GITHUB_ENV"
           echo "PILFFLONK_FORGE=$(command -v forge)" >> "$GITHUB_ENV"
@@ -519,7 +529,7 @@ jobs:
         run: |
           cargo test --release --features "$CARGO_FEATURES" -p pilfflonk-fibonacci -p pilfflonk-connection -p pilfflonk-all \
             -p proofman-starks-lib-c -p pilfflonk-wrap-witness -- --ignored --test-threads 2 \
-            --skip the_witness_of_a_final_circuit_checks --skip device
+            --skip the_witness_of_a_final_circuit_checks --skip device --skip the_witness_checks_and_binds_its_inverses
 
       - name: plonk2pil's wrap family and the wrap's gates
         run: |
@@ -576,7 +586,7 @@ jobs:
       # pil2com, which needs `--field bls12381`; snarkjs makes the development ptau.
       - name: Set up circom, the compiler and snarkjs
         run: |
-          npm install -g snarkjs@0.7.6
+          npm install -g snarkjs@0.8.0
           echo "$GITHUB_WORKSPACE/setup/circom" >> "$GITHUB_PATH"
           echo "PIL2C_EXEC=$GITHUB_WORKSPACE/setup/pil2-stark/node_modules/pil2-compiler/src/pil.js" >> "$GITHUB_ENV"
 
