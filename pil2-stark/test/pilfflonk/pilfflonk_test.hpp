@@ -134,7 +134,8 @@ std::vector<uint8_t> readBytes(const std::string &path);
 std::string repoPath(const std::string &relative);
 
 // The official powers-of-tau file of the fewest powers [τ^i]₁ that holds at least nG1: one of the
-// Hermez ceremony's, which pilfflonk/tests/download-ptau.sh downloads into $PILFFLONK_PTAU_DIR (by
+// curve's ceremony (BLS12-381's of 8 contributions, or BN254's Hermez), which
+// pilfflonk/tests/download-ptau.sh downloads into $PILFFLONK_PTAU_DIR (by
 // default $XDG_CACHE_HOME/pilfflonk/ptau, or ~/.cache/pilfflonk/ptau) and checks against the
 // blake2b of snarkjs's README (pilfflonk/docs/README.md#tests). Its τ is nobody's. The file of
 // power k holds 2^(k+1) - 1 powers [τ^i]₁ and 2^k powers [τ^i]₂. Fails, naming the file to

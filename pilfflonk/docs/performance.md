@@ -593,8 +593,8 @@ target/release/proofman-cli verify-snark -p $B/wrap/snark_proof.bin \
     -k $B/build/provingKeySnark/final/provingKey/final/pilfflonk/pilfflonk.vkey.json
 ```
 
-`setup-snark` sets up the key's recursivef, and its wrap needs 15,204,438 powers `[τ^i]₁`, a ptau of
-power 23, over the build's curve (on BN254, Hermez's `powersOfTau28_hez_final_23`). Then
+`setup-snark` sets up the key's recursivef, and its wrap needs 16,777,311 powers `[τ^i]₁`, a ptau of
+power 24, over the build's curve (`pot28_bls12381_0008_prepared_24`, or Hermez's `powersOfTau28_hez_final_24` on BN254). Then
 `PROVE_SNARK_PROVING_KEY=$B/build/provingKeySnark PROVE_SNARK_PROOF=$B/proofs/vadcop_final_proof.bin`
 runs `cli/tests/snark_pilfflonk.rs` on the key and the proof; CI does not, as the wrap needs about
 35 GB of memory. On the Solidity side, `proofman-cli pilfflonk
@@ -609,7 +609,7 @@ calldata from the proof's bytes, and its words are `verifySnarkProof`'s `proofBy
 ```sh
 cargo build --release --features proofman-starks-lib-c/cpu-only \
     --bin proofman-cli --bin proofman-setup --example pilfflonk_bench_inputs
-pilfflonk/tests/download-ptau.sh 24             # 2^25 − 1 powers, 19 GB
+pilfflonk/tests/download-ptau.sh --curve bn254 24   # 2^25 − 1 powers, 19 GB
 export BENCH_DIR=/tmp/pilfflonk-bench PIL2C_EXEC=<pil2-compiler>/src/pil.js
 export BENCH_PTAU=~/.cache/pilfflonk/ptau/powersOfTau28_hez_final_24.ptau
 BENCH_PACKING="packed nopacking" BENCH_REPEATS=3 pilfflonk/bench/bench.sh run fibonacci 10 12 14 16 18 20 22

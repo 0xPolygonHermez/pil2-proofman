@@ -127,8 +127,8 @@ gets the circuit's witness calculator and `.exec`, the pilfflonk `provingKey/`
 and the Solidity verifiers. The ptau needs at least as many powers `[τ^i]₁` as
 the layout's largest degree, which the setup logs with the SRS it writes
 (`pilfflonk.srs.bin`). fibonacci-square's wrap is an AIR of `N = 2^19` rows
-and needs 15,204,438 powers: a ptau of power 23 or more over the build's curve (on BN254, the
-official one). `proofman-cli prove-snark` and `verify-snark` prove and verify with that key
+and needs 16,777,311 powers: a ptau of power 24 or more over the build's curve (the official
+one of `pilfflonk/tests/download-ptau.sh`). `proofman-cli prove-snark` and `verify-snark` prove and verify with that key
 ([pilfflonk/docs/README.md](../../pilfflonk/docs/README.md#prove-snark-and-verify-snark)).
 
 ## `setup-recursive-test`

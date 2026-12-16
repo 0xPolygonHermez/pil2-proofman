@@ -35,17 +35,18 @@ jobs:
           path: ~/.cache/pilfflonk/ptau/powersOfTau28_hez_final_12.ptau
           key: ptau-powersOfTau28_hez_final_12.ptau
       - name: Download the official ptau
-        run: pilfflonk/tests/download-ptau.sh 12
-      # The default curve is BLS12-381, whose ptau is a development one (make-dev-ptau-bls12381.sh).
+        run: pilfflonk/tests/download-ptau.sh --curve bn254 12
       - name: Install snarkjs
         run: npm install -g snarkjs@0.8.0
-      - name: Cache the BLS12-381 development ptau
+      - name: Cache the BLS12-381 official ptau of powers 12 and 15
         uses: actions/cache@v4
         with:
-          path: ~/.cache/pilfflonk/ptau/bls12381_dev_*.ptau
-          key: ptau-bls12381-dev-12-15
-      - name: Make the BLS12-381 development ptau
-        run: pilfflonk/tests/make-dev-ptau-bls12381.sh 12 15
+          path: |
+            ~/.cache/pilfflonk/ptau/pot28_bls12381_0008_prepared_12.ptau
+            ~/.cache/pilfflonk/ptau/pot28_bls12381_0008_prepared_15.ptau
+          key: ptau-pot28_bls12381_0008_prepared-12-15
+      - name: Download the BLS12-381 official ptau
+        run: pilfflonk/tests/download-ptau.sh 12 15
       - name: cargo test
         run: cargo test --workspace
   cargo-check:
@@ -286,18 +287,17 @@ jobs:
           path: ~/.cache/pilfflonk/ptau/powersOfTau28_hez_final_12.ptau
           key: ptau-powersOfTau28_hez_final_12.ptau
       - name: Download the official ptau
-        run: pilfflonk/tests/download-ptau.sh 12
+        run: pilfflonk/tests/download-ptau.sh --curve bn254 12
 
-      # BLS12-381's ptau is a development one of a known entropy (pilfflonk/tests/make-dev-ptau-bls12381.sh).
-      - name: Install snarkjs
-        run: npm install -g snarkjs@0.8.0
-      - name: Cache the BLS12-381 development ptau
+      - name: Cache the BLS12-381 official ptau of powers 12 and 15
         uses: actions/cache@v4
         with:
-          path: ~/.cache/pilfflonk/ptau/bls12381_dev_*.ptau
-          key: ptau-bls12381-dev-12-15
-      - name: Make the BLS12-381 development ptau
-        run: pilfflonk/tests/make-dev-ptau-bls12381.sh 12 15
+          path: |
+            ~/.cache/pilfflonk/ptau/pot28_bls12381_0008_prepared_12.ptau
+            ~/.cache/pilfflonk/ptau/pot28_bls12381_0008_prepared_15.ptau
+          key: ptau-pot28_bls12381_0008_prepared-12-15
+      - name: Download the BLS12-381 official ptau
+        run: pilfflonk/tests/download-ptau.sh 12 15
 
       - name: C++ tests (CPU, BLS12-381)
         run: make -C pil2-stark -j"$(nproc)" pilfflonk_test
@@ -401,7 +401,7 @@ jobs:
           path: ~/.cache/pilfflonk/ptau/powersOfTau28_hez_final_22.ptau
           key: ptau-powersOfTau28_hez_final_22.ptau
       - name: Download the official ptau
-        run: pilfflonk/tests/download-ptau.sh 12 19 22
+        run: pilfflonk/tests/download-ptau.sh --curve bn254 12 19 22
 
       - name: The std over BN128, the oracle and setup-pilfflonk from setup-snark's crate
         run: |
@@ -496,7 +496,7 @@ jobs:
           sudo apt-get install -y openmpi-bin openmpi-common libopenmpi-dev
 
       # circom is the committed setup/circom/circom (2.2.3); PIL2C_EXEC is setup/pil2-stark's
-      # pil2com, which needs `--field bls12381`; snarkjs makes the development ptau.
+      # pil2com, which needs `--field bls12381`.
       - name: Install Foundry
         uses: foundry-rs/foundry-toolchain@v1
         with:
@@ -516,15 +516,15 @@ jobs:
           echo "PILFFLONK_FORGE=$(command -v forge)" >> "$GITHUB_ENV"
           echo "PILFFLONK_SOLC=$RUNNER_TEMP/solc" >> "$GITHUB_ENV"
 
-      # BLS12-381 has no official ptau the tests read: development ones of a known entropy
-      # (pilfflonk/tests/make-dev-ptau-bls12381.sh), cached.
-      - name: Cache the development ptau
+      - name: Cache the BLS12-381 official ptau of powers 12 and 15
         uses: actions/cache@v4
         with:
-          path: ~/.cache/pilfflonk/ptau/bls12381_dev_*.ptau
-          key: ptau-bls12381-dev-12-15
-      - name: Make the development ptau
-        run: pilfflonk/tests/make-dev-ptau-bls12381.sh 12 15
+          path: |
+            ~/.cache/pilfflonk/ptau/pot28_bls12381_0008_prepared_12.ptau
+            ~/.cache/pilfflonk/ptau/pot28_bls12381_0008_prepared_15.ptau
+          key: ptau-pot28_bls12381_0008_prepared-12-15
+      - name: Download the BLS12-381 official ptau
+        run: pilfflonk/tests/download-ptau.sh 12 15
 
       - name: The oracle and setup-pilfflonk from setup-snark's crate
         run: |
@@ -554,7 +554,7 @@ jobs:
     # prove-snark's proofs and verify-snark on the Fibonacci fixture (cli/tests/snark_pilfflonk.rs):
     # its JSON views, and verify-snark accepting it and refusing a changed evaluation, a changed
     # public and another key's vkey. The wrap of a real vadcop_final proof is not run here: the
-    # blake3 wrap of fibonacci-square needs about 35 GB of memory and a ptau of 2^23.
+    # blake3 wrap of fibonacci-square needs about 35 GB of memory and a ptau of 2^24.
     name: Test the final SNARK on the Fibonacci fixture
     runs-on: ubuntu-latest
     env:
@@ -592,22 +592,22 @@ jobs:
           sudo apt-get install -y openmpi-bin openmpi-common libopenmpi-dev
 
       # circom is the committed setup/circom/circom (2.2.3); PIL2C_EXEC is setup/pil2-stark's
-      # pil2com, which needs `--field bls12381`; snarkjs makes the development ptau.
+      # pil2com, which needs `--field bls12381`.
       - name: Set up circom, the compiler and snarkjs
         run: |
           npm install -g snarkjs@0.8.0
           echo "$GITHUB_WORKSPACE/setup/circom" >> "$GITHUB_PATH"
           echo "PIL2C_EXEC=$GITHUB_WORKSPACE/setup/pil2-stark/node_modules/pil2-compiler/src/pil.js" >> "$GITHUB_ENV"
 
-      # BLS12-381 has no official ptau the tests read: development ones of a known entropy
-      # (pilfflonk/tests/make-dev-ptau-bls12381.sh), cached.
-      - name: Cache the development ptau
+      - name: Cache the BLS12-381 official ptau of powers 12 and 15
         uses: actions/cache@v4
         with:
-          path: ~/.cache/pilfflonk/ptau/bls12381_dev_*.ptau
-          key: ptau-bls12381-dev-12-15
-      - name: Make the development ptau
-        run: pilfflonk/tests/make-dev-ptau-bls12381.sh 12 15
+          path: |
+            ~/.cache/pilfflonk/ptau/pot28_bls12381_0008_prepared_12.ptau
+            ~/.cache/pilfflonk/ptau/pot28_bls12381_0008_prepared_15.ptau
+          key: ptau-pot28_bls12381_0008_prepared-12-15
+      - name: Download the BLS12-381 official ptau
+        run: pilfflonk/tests/download-ptau.sh 12 15
 
       - name: verify-snark on a pilfflonk proof of the fixture
         run: |

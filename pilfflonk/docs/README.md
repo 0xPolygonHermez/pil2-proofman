@@ -420,19 +420,17 @@ them as Rust writes them.
 
 ## Tests
 
-- **Powers of tau.** On BLS12-381 the tests read development ptau files, of one snarkjs
-  beacon of a fixed hash, which `pilfflonk/tests/make-dev-ptau-bls12381.sh [<power>...]`
-  makes into `PILFFLONK_PTAU_DIR` (by default `$XDG_CACHE_HOME/pilfflonk/ptau`, or
-  `~/.cache/pilfflonk/ptau`) as `bls12381_dev_<power>.ptau`: for tests only, as their `τ` is known.
-  12 and 15 cover the suites; the blake3 wrap key of wrap-witness's device test needs 22. The script,
-  and the reference witnesses of plonk2pil's and wrap-witness's tests, run the `snarkjs` on PATH
-  (`npm install -g snarkjs@0.8.0`, or `$SNARKJS` for the tests): no package of the repository
-  depends on it. On BN254 they
-  read the official files of the Hermez ceremony, those of the table in snarkjs's README, which
-  `pilfflonk/tests/download-ptau.sh [<power>...]` downloads from circom.info and checks against the
-  README's blake2b, pinned in the script: 12 (8191 powers `[τ^i]₁`, 4.8 MB), 19 (1,048,575, 604 MB,
-  for the wraps' keys) and 22 (8,388,607, 4.8 GB). The blake3 wrap of fibonacci-square needs 23
-  (16,777,215). A test takes the file of the fewest powers that holds what it needs
+- **Powers of tau.** The tests read the official files of the tables in snarkjs's README: on
+  BLS12-381 those of its ceremony of 8 contributions (`pot28_bls12381_0008_prepared_<power>.ptau`),
+  on BN254 those of the Hermez ceremony (`powersOfTau28_hez_final_<power>.ptau`), which
+  `pilfflonk/tests/download-ptau.sh [--curve bls12381|bn254] [<power>...]` downloads from
+  circom.info into `PILFFLONK_PTAU_DIR` (by default `$XDG_CACHE_HOME/pilfflonk/ptau`, or
+  `~/.cache/pilfflonk/ptau`) and checks against the README's blake2b, pinned in the script. 12
+  (8191 powers `[τ^i]₁`; 7.1 MB on BLS12-381, 4.8 MB on BN254) and 15 cover the suites; 19
+  (1,048,575) the wraps' keys; BN254's 22 (8,388,607, 4.8 GB) the blake3 wrap key of
+  wrap-witness's device test. The blake3 wrap of fibonacci-square needs 24 (its 16,777,311 powers are 96 more than 23 holds). The
+  reference witnesses of plonk2pil's and wrap-witness's tests run the `snarkjs` on PATH
+  (`npm install -g snarkjs@0.8.0`, or `$SNARKJS`): no package of the repository depends on it. A test takes the file of the fewest powers that holds what it needs
   (`pilfflonk/tests/data/ptau.rs` in Rust, `officialPtau` in C++), and fails, naming the script to
   run, if there is none; the tests never make or download one. A test checks a commitment against the
   SRS's, or a proof by verifying it, and a malformed ptau, or one of another `[τ]₂`, is a copy of one
@@ -461,11 +459,11 @@ them as Rust writes them.
 - **CI.** The workspace's `cargo test` runs what needs neither the compiler nor Foundry.
   `test-pilfflonk` runs the C++ tests against the CPU library, on both curves, and the JS verifier's;
   `test-pilfflonk-bls12381` the `#[ignore]`d suites with the compiler, the Solidity verifier on
-  Foundry and solc and its differential fuzzer included (development ptau of powers 12 and 15);
+  Foundry and solc and its differential fuzzer included (official ptau of powers 12 and 15);
   `test-pilfflonk-bn254` the same with `--features ...bn254`, plus what only BN254 has so far
   (pil-info over BN128; official ptau of powers 12, 19 and 22); and `test-snark-pilfflonk` `prove-snark`'s proof and `verify-snark`
   on the Fibonacci fixture. The wrap of a real vadcop_final proof is not in CI: the blake3 wrap of
-  fibonacci-square needs about 35 GB of memory in `prove-snark` and a ptau of power 23
+  fibonacci-square needs about 35 GB of memory in `prove-snark` and a ptau of power 24
   ([performance.md#reproducing-the-wrap](performance.md#reproducing-the-wrap)). Each job caches the
   ptau files it reads.
   The GPU tests need a GPU, which CI has not; `pilfflonk_gpu_test` reads the ptau of power 19.

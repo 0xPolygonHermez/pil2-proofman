@@ -86,9 +86,9 @@ cargo run --bin proofman-setup -- setup-snark \
 
 By default the final SNARK is pilfflonk, which wraps the blake3 key's recursivef
 (`provingKeySnark/recursivef/`): `setup-snark` sets that up first, as `setup-recursivef` does, if there
-is none. The ptau needs 15,204,438 powers `[τ^i]₁`: a BLS12-381 ptau of power 23 or more (on a
-`bn254` build, the official `powersOfTau28_hez_final_23.ptau`, which `pilfflonk/tests/download-ptau.sh
-23` downloads). The wrap's AIR is compiled over the curve's `Fr` by a pil2-compiler that has
+is none. The ptau needs 16,777,311 powers `[τ^i]₁`: the official
+`pot28_bls12381_0008_prepared_24.ptau` (29 GB) or larger, which `pilfflonk/tests/download-ptau.sh 24`
+downloads (on a `bn254` build, `powersOfTau28_hez_final_24.ptau`, with `--curve bn254`). The wrap's AIR is compiled over the curve's `Fr` by a pil2-compiler that has
 `--field` (`PIL2C_EXEC`), as `setup/pil2-stark`'s does.
 
 If only wants to generate the recursive final for debugging purposes, run:

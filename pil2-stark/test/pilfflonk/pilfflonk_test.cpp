@@ -160,8 +160,7 @@ std::string officialPtau(uint64_t nG1) {
         assert(!cache.empty() || !home.empty());
         dir = (cache.empty() ? home + "/.cache" : cache) + "/pilfflonk/ptau";
     }
-    // The README's table: powers 8 to 28, the last one's file without a suffix. BLS12-381's are
-    // pilfflonk/tests/make-dev-ptau-bls12381.sh's, of a known τ.
+    // The README's tables, of each curve: powers 8 to 28, the last one's file without a suffix.
     uint32_t fewest = 0;
     for (uint32_t power = 8; power <= 28; ++power) {
         if ((uint64_t(2) << power) - 1 < nG1) {
@@ -172,7 +171,11 @@ std::string officialPtau(uint64_t nG1) {
         }
         char name[64];
 #if defined(PILFFLONK_CURVE_BLS12_381)
-        std::snprintf(name, sizeof(name), "bls12381_dev_%02u.ptau", power);
+        if (power == 28) {
+            std::snprintf(name, sizeof(name), "pot28_bls12381_0008_prepared.ptau");
+        } else {
+            std::snprintf(name, sizeof(name), "pot28_bls12381_0008_prepared_%02u.ptau", power);
+        }
 #else
         if (power == 28) {
             std::snprintf(name, sizeof(name), "powersOfTau28_hez_final.ptau");
@@ -191,9 +194,9 @@ std::string officialPtau(uint64_t nG1) {
                  "pilfflonk/tests/%s %u\n",
                  static_cast<unsigned long long>(nG1), dir.c_str(),
 #if defined(PILFFLONK_CURVE_BLS12_381)
-                 "make-dev-ptau-bls12381.sh",
-#else
                  "download-ptau.sh",
+#else
+                 "download-ptau.sh --curve bn254",
 #endif
                  fewest);
     std::exit(1);

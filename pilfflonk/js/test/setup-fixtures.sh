@@ -9,8 +9,7 @@
 #    with the compiler PIL2C_EXEC names, which must have `--field` (develop-0.14.0's silently
 #    compiles over Goldilocks), and `proofman-setup setup-pilfflonk` writes <dir>/build/provingKey,
 #    grouped as it does by default, with the ptau of power 12 of the tests in $PILFFLONK_PTAU_DIR
-#    (BLS12-381's development one, pilfflonk/tests/make-dev-ptau-bls12381.sh; BN254's official one,
-#    pilfflonk/tests/download-ptau.sh);
+#    (the official one of the curve, pilfflonk/tests/download-ptau.sh);
 # 2. `cargo test --test js_fixtures fibonacci_proof` writes <dir>/proof.json and <dir>/publics.json,
 #    a proof of the prover;
 # 3. `cargo test --test js_fixtures q_at_xi` writes <dir>/q_at_xi.json from the Rust oracle;
@@ -25,9 +24,9 @@ set -eu
 : "${PIL2C_EXEC:?must name a pil2com that has --field, e.g. ../pil2-compiler/src/pil.js}"
 export PIL2C_EXEC
 if [ "${PILFFLONK_BN254:-}" = 1 ]; then
-    field=bn128 ptau_name=powersOfTau28_hez_final_12.ptau make_ptau=download-ptau.sh features=,pilfflonk-setup/bn254
+    field=bn128 ptau_name=powersOfTau28_hez_final_12.ptau make_ptau='download-ptau.sh --curve bn254' features=,pilfflonk-setup/bn254
 else
-    field=bls12381 ptau_name=bls12381_dev_12.ptau make_ptau=make-dev-ptau-bls12381.sh features=
+    field=bls12381 ptau_name=pot28_bls12381_0008_prepared_12.ptau make_ptau=download-ptau.sh features=
 fi
 ptau="${PILFFLONK_PTAU_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/pilfflonk/ptau}/$ptau_name"
 [ -f "$ptau" ] || {

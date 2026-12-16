@@ -1,11 +1,11 @@
 //! The powers-of-tau files of the tests (pilfflonk/docs/README.md#tests), for the curve the C++
 //! library is built for, in `PILFFLONK_PTAU_DIR` (by default `$XDG_CACHE_HOME/pilfflonk/ptau`, or
 //! `~/.cache/pilfflonk/ptau`):
-//! - BN254: the official ones of the Hermez ceremony, of the table in snarkjs's README, which
-//!   `pilfflonk/tests/download-ptau.sh` downloads and checks against the README's blake2b. Their
-//!   `τ` is nobody's.
-//! - BLS12-381: development ones, with one snarkjs beacon of a fixed hash, which
-//!   `pilfflonk/tests/make-dev-ptau-bls12381.sh` makes. For tests only.
+//! - BLS12-381: the official ones of its ceremony of 8 contributions;
+//! - BN254: the official ones of the Hermez ceremony;
+//!
+//! of the tables in snarkjs's README, which `pilfflonk/tests/download-ptau.sh` downloads and checks
+//! against the README's blake2b. Their `τ` is nobody's.
 //!
 //! The tests never download or make one: a test checks a commitment against another
 //! implementation, or a proof by verifying it, and a test of a malformed file, or of another SRS,
@@ -27,9 +27,9 @@ use std::path::{Path, PathBuf};
 
 const BLS12_381: bool = matches!(proofman_starks_lib_c::PILFFLONK_CURVE.as_bytes(), b"bls12_381");
 
-/// The script that downloads, or makes, them.
+/// The command that downloads them.
 pub const DOWNLOAD: &str =
-    if BLS12_381 { "pilfflonk/tests/make-dev-ptau-bls12381.sh" } else { "pilfflonk/tests/download-ptau.sh" };
+    if BLS12_381 { "pilfflonk/tests/download-ptau.sh" } else { "pilfflonk/tests/download-ptau.sh --curve bn254" };
 
 /// Bytes of a point `[τ^i]₁` and of a point `[τ^i]₂`.
 pub const G1_BYTES: usize = 2 * proofman_starks_lib_c::PILFFLONK_FQ_BYTES;
@@ -53,8 +53,10 @@ pub fn dir() -> PathBuf {
 
 /// The name of the file of `power`.
 pub fn file_name(power: u32) -> String {
-    if BLS12_381 {
-        format!("bls12381_dev_{power:02}.ptau")
+    if BLS12_381 && power == 28 {
+        "pot28_bls12381_0008_prepared.ptau".to_string()
+    } else if BLS12_381 {
+        format!("pot28_bls12381_0008_prepared_{power:02}.ptau")
     } else if power == 28 {
         "powersOfTau28_hez_final.ptau".to_string()
     } else {
