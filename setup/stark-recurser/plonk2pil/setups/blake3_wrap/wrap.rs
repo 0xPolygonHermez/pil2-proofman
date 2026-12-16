@@ -134,7 +134,8 @@ pub fn wrap(r1cs: &R1csFile<Fr>, options: &PlonkOptions) -> Result<SetupResult<F
     let n_bits = n_bits_natural.max(options.min_n_bits.unwrap_or(0));
     ensure!(
         n_bits <= Fr::TWO_ADICITY,
-        "plonk2pil: the wrap needs 2^{n_bits} rows ({n_used} used), and BN128 has domains of at most 2^{}",
+        "plonk2pil: the wrap needs 2^{n_bits} rows ({n_used} used), and {} has domains of at most 2^{}",
+        proofman_pilfflonk::curve::NAME,
         Fr::TWO_ADICITY
     );
     let n = 1usize << n_bits;

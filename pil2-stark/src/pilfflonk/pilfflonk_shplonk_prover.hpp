@@ -107,11 +107,11 @@ public:
     using Evaluator = std::function<Evaluations(const ShplonkProver &prover)>;
 
     // Checks the opening, derives the roots and computes the evaluations. Throws
-    // std::invalid_argument, before any work, if there are no polynomials; if nBits exceeds 28;
+    // std::invalid_argument, before any work, if there are no polynomials; if nBits exceeds Curve::TWO_ADICITY;
     // if powerW is not the lcm of every k; if xiSeed is zero; if an f_i has no components, a null
     // one, one of no coefficients or one elsewhere whose degree is not below its number of
     // coefficients; if its k does not divide r - 1 or kN goes beyond the 2-adicity
-    // 2^28 of r - 1 (v₂(k) + nBits > 28); if its offsets are none, not distinct modulo N, or some
+    // of r - 1 (v₂(k) + nBits > Curve::TWO_ADICITY); if its offsets are none, not distinct modulo N, or some
     // |s| >= N; or if k times the most coefficients of a p_j, or k·|O_i|, exceeds INT_MAX (the
     // most rapidsnark's Polynomial counts in its interpolation, a bound kept for f_i's coefficients
     // too: the largest ptau has 2^29 - 1 powers); and, as the host evaluates them, if a component

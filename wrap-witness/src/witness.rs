@@ -50,9 +50,10 @@ impl DeviceWitness {
 }
 
 impl WrapWitness {
-    /// Loads the files of `artifacts`. Refuses a file that is not there, an exec that is not one
+    /// Loads the files of `artifacts`. Refuses a file that is not there, an exec that cannot be read
     /// over the curve's `Fr` or whose gate bands are not the blake3 wrap's, and a witness calculator
-    /// that cannot be loaded.
+    /// that cannot be loaded. The exec does not record its curve: one of another curve whose values
+    /// are all below this `r` is read.
     pub fn load(artifacts: &WrapArtifacts) -> WrapWitnessResult<Self> {
         for (what, path) in [
             ("witness calculator", &artifacts.witness_calculator),

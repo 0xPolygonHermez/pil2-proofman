@@ -496,8 +496,8 @@ AirDegrees airDegrees(const PilfflonkInfo &info, const std::string &name) {
             d.maxOpenings = std::max<uint64_t>(d.maxOpenings, f.offsets.size());
         }
     }
-    // qDeg·N + (qDeg+1)·|O|_max + 1 <= (2·qDeg + 1)·2^28 + 1, with N <= 2^28 and |O|_max <= N: below
-    // 2^63 if qDeg < 2^34. A larger qDeg has an extended domain above 2^28 anyway.
+    // qDeg·N + (qDeg+1)·|O|_max + 1 <= (2·qDeg + 1)·2^32 + 1, with N <= 2^TWO_ADICITY <= 2^32 and
+    // |O|_max <= N: below 2^63 if qDeg < 2^30. A larger qDeg has an extended domain above 2^32 anyway.
     const uint64_t max = std::numeric_limits<uint64_t>::max();
     if (info.qDeg > (max >> (MAX_NBITS_EXT + 2)) || d.maxOpenings > d.n) {
         throw FormatError(name + ": qDeg = " + std::to_string(info.qDeg) + " and |O|max = " +

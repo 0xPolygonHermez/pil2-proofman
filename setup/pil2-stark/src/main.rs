@@ -31,8 +31,8 @@ enum Commands {
     Stats(StatsArgs),
     /// Generate final SNARK setup (recursivef + pilfflonk final by default, or plonk/fflonk).
     SetupSnark(SetupSnarkArgs),
-    /// Set up a BN128 pilout for the pilfflonk backend (one AIR, one instance): write its
-    /// provingKey/.
+    /// Set up a pilout over the build's curve's Fr for the pilfflonk backend (one AIR, one
+    /// instance): write its provingKey/.
     SetupPilfflonk(SetupPilfflonkArgs),
     /// Write the Solidity verifier of an existing pilfflonk vkey (pilfflonk.vkey.json), as
     /// `setup-pilfflonk --solidity` writes it with the key.
@@ -233,7 +233,8 @@ struct SetupSnarkArgs {
 
 #[derive(Parser)]
 struct SetupPilfflonkArgs {
-    /// Path to the compiled .pilout file, over BN128
+    /// Path to the compiled .pilout file, over the build's curve's Fr (BLS12-381, or BN254 with the
+    /// `bn254` feature)
     #[arg(short = 'a', long)]
     airout: String,
 
@@ -419,8 +420,8 @@ struct CompilePilArgs {
     #[arg(short = 'u', long = "fixed-dir")]
     fixed_dir: Option<String>,
 
-    /// The prime field to compile over, passed to pil2com's `--field`: `goldilocks` (default) or
-    /// `bn128`
+    /// The prime field to compile over, passed to pil2com's `--field`: `goldilocks` (default),
+    /// `bls12381` or `bn128`
     #[arg(long = "field")]
     field: Option<String>,
 

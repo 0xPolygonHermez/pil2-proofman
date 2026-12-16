@@ -69,7 +69,7 @@ impl FixedColumns {
     /// length, none for 0). Refuses a column without a value per row, and a value that is not
     /// below `r` (pilfflonk/docs/README.md#what-the-setup-refuses): a pilout over BN128 has none,
     /// and reducing it would hide a compiler bug. `air` must have a power of two of rows, of at
-    /// most `2^28` ([`crate::validate::validate`] checks it).
+    /// most `2^TWO_ADICITY` ([`crate::validate::validate`] checks it).
     pub fn from_air(air: &pb::Air) -> Result<Self, SetupError> {
         let n_bits = n_bits_of(air)?;
         let n_rows = 1usize << n_bits;
@@ -235,7 +235,7 @@ impl FixedColumns {
     }
 }
 
-/// `log2(N)` of `air`, which must have a power of two of rows, of at most `2^28`.
+/// `log2(N)` of `air`, which must have a power of two of rows, of at most `2^TWO_ADICITY`.
 fn n_bits_of(air: &pb::Air) -> Result<u64, SetupError> {
     let num_rows = air.num_rows.unwrap_or(0);
     if !num_rows.is_power_of_two() || u64::from(num_rows.trailing_zeros()) > MAX_NBITS {

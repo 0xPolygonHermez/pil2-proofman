@@ -50,8 +50,9 @@ pub fn refuse_bn128_gates(r1cs: &R1csFile<Goldilocks>) -> Result<()> {
     if let Some(gate) = r1cs.custom_gates.iter().find(|g| of_the_wrap(&g.template_name)) {
         bail!(
             "plonk2pil: the r1cs is over Goldilocks and uses {}, a gate of the {BLAKE3_WRAP_FAMILY} family, which is \
-             over BN128",
-            gate.template_name
+             over {}",
+            gate.template_name,
+            proofman_pilfflonk::curve::NAME
         );
     }
     Ok(())

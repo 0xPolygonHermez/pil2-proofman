@@ -353,7 +353,8 @@ struct Buckets {
 };
 
 // The window that minimises the additions into buckets (with the batch's inversion) plus their
-// sums, ~4 times as costly each, with buckets of at most 2 MB.
+// sums, ~4 times as costly each: at most 2^15 buckets of one cache line on BN254 (2 MB), two on
+// BLS12-381 (4 MB).
 uint32_t chooseWindow(uint64_t n, uint64_t threads) {
     uint32_t best = 2;
     double bestCost = 1e300;

@@ -73,7 +73,7 @@ struct AirDegrees {
     std::vector<uint64_t> qPieceCoefficients;
 };
 
-// Throws FormatError, naming `name`, if nBitsExt exceeds 28, or maxQDegree is not 0 while it does not
+// Throws FormatError, naming `name`, if nBitsExt exceeds Curve::TWO_ADICITY, or maxQDegree is not 0 while it does not
 // split Q (maxQDegree >= qDeg: the setup writes 0 then).
 AirDegrees airDegrees(const PilfflonkInfo &info, const std::string &name);
 

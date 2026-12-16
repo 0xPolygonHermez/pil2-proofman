@@ -136,8 +136,8 @@ fn check_shape(vkey: &Vkey, proof: &Proof, publics: &[FrBytes]) -> PilfflonkResu
 }
 
 /// Absorbs `point`, the value `name` of the proof. The transcript refuses a point that is not on
-/// the curve, the point at infinity and a point with a coordinate below 2^192
-/// (pilfflonk/docs/protocol.md#transcript), as the JS verifier's does: then the verifier rejects
+/// the curve, the point at infinity and a point with a coordinate below
+/// 2^(8·FQ_BYTES − 64), 2^192 on BN254 (pilfflonk/docs/protocol.md#transcript), as the JS verifier's does: then the verifier rejects
 /// the proof, and its challenges cannot be replayed.
 fn absorb_point(transcript: &mut Transcript, point: &G1Affine, name: &str) -> PilfflonkResult<()> {
     transcript.points(std::slice::from_ref(point)).map_err(|e| match e {
@@ -166,7 +166,7 @@ fn absorb_point(transcript: &mut Transcript, point: &G1Affine, name: &str) -> Pi
 /// 5. absorb `[W]₁`; squeeze `y`.
 ///
 /// Refuses a proof or publics not of the vkey's shape, and a proof with a point the transcript
-/// refuses (off the curve, the point at infinity, or with a coordinate below 2^192), which it
+/// refuses (off the curve, the point at infinity, or with a coordinate below 2^(8·FQ_BYTES − 64)), which it
 /// names.
 pub fn verifier_challenges(vkey: &Vkey, proof: &Proof, publics: &[FrBytes]) -> PilfflonkResult<VerifierChallenges> {
     check_shape(vkey, proof, publics)?;

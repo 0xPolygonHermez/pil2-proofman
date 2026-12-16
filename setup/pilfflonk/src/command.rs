@@ -72,7 +72,7 @@ pub const DEFAULT_MAX_Q_DEGREE: u64 = 0;
 /// The arguments of `setup-pilfflonk` (pilfflonk/docs/README.md#setup-pilfflonk).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SetupPilfflonkOptions {
-    /// `-a`: the pilout, compiled over BN128.
+    /// `-a`: the pilout, compiled over the curve's Fr.
     pub airout_path: PathBuf,
     /// `-b`: the build directory, where `provingKey/` goes.
     pub build_dir: PathBuf,
