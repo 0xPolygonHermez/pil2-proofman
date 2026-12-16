@@ -19,7 +19,7 @@ pub const MAX_RANGE_CHECK_BITS: usize = (BLAKE3_WRAP_RANGE_CHECK_CELLS - 1) * RA
 
 const _: () = assert!(BLAKE3_WRAP_RANGE_CHECK_SLOTS * BLAKE3_WRAP_RANGE_CHECK_CELLS <= BAND_COLS);
 
-/// What the pilfflonk setup of a BN128 wrap takes.
+/// What the pilfflonk setup of a wrap takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WrapKnobs {
     /// The PIL's `set_max_constraint_degree` by default, and the bound of pilfflonk's degree search.
@@ -28,13 +28,33 @@ pub struct WrapKnobs {
     pub extra_muls: u64,
 }
 
-/// The knobs of the BN128 wrap of `hash`: blake3's degree 4, below the 5 of the canonical split
-/// under the node selector, so the quotient is of degree 3 with 2 im pols; 5 extra muls, the fewest
-/// a 2^24 ptau holds at degree 4.
+/// The knobs of the wrap of `hash`: blake3's degree 4, below the 5 of the canonical split under the
+/// node selector, so the quotient is of degree 3 with 2 im pols.
 pub fn wrap_knobs(hash: HashFamily) -> Result<WrapKnobs> {
     match hash {
-        HashFamily::Blake3 => Ok(WrapKnobs { max_constraint_degree: 4, extra_muls: 5 }),
+        HashFamily::Blake3 => Ok(WrapKnobs { max_constraint_degree: 4, extra_muls: BLAKE3_WRAP_EXTRA_MULS }),
     }
+}
+
+/// The blake3 wrap's `--extra-muls`: the fewest with the proof time of more (fflonk's grouping
+/// follows r − 1's factors, so it is per curve). BLS12-381, fibonacci wrap, 2^24 ptau:
+/// 5 → 298,840 gas, 4 → 291,369 (same 782 ms, same SRS), 3 → 282,541 (+15% time, +78% SRS).
+/// BN254 takes 5: at 4 its fixed columns make one commitment 64 powers past the official 2^24 ptau.
+const BLAKE3_WRAP_EXTRA_MULS: u64 = if str_eq(proofman_pilfflonk::curve::ID, "bn254") { 5 } else { 4 };
+
+const fn str_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
 }
 
 fn run(signal: usize, len: usize, col: usize, row: usize) -> Run {
@@ -188,7 +208,7 @@ fn admit_wrap<F: PrimeField>(hash: HashFamily, r1cs: &R1csFile<F>) -> Result<Vec
                 (1 + chunks, Some(chunks), label)
             }
             _ => bail!(
-                "plonk2pil: the {hash} BN128 wrap places {} and Num2Bytes(nBits), 0 < nBits <= {MAX_RANGE_CHECK_BITS}, \
+                "plonk2pil: the {hash} wrap places {} and Num2Bytes(nBits), 0 < nBits <= {MAX_RANGE_CHECK_BITS}, \
                  only, and custom gate {id} is {label}",
                 "Blake3Node, Blake3Compress"
             ),

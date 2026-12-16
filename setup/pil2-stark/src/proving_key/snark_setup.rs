@@ -17,7 +17,7 @@ use pilfflonk_setup::command::{DEFAULT_MAX_Q_DEGREE, PROVING_KEY_DIR};
 use pilfflonk_setup::solidity::VERIFIER_SOL_FILE;
 use pilfflonk_setup::{run_setup_pilfflonk_with_external_fixed, ExternalFixedColumn, SetupPilfflonkOptions};
 use proofman_common::hash_family::HashFamily;
-use proofman_fields::Bn128;
+use proofman_pilfflonk::curve::{Fr, FIELD_NAME, NAME as CURVE_NAME};
 use proofman_pilfflonk::{CalldataLayout, FrBytes, JsonFile, PilfflonkGlobalInfo, Vkey};
 use crate::commands::common::parse_root_strings;
 use crate::proving_key::pipeline::steps::{check_plonk_result, compile_plonk_pil, Prime, Step, VerifierGen};
@@ -128,7 +128,7 @@ fn gen_final_snark(
         serde_json::from_str(&fs::read_to_string(&vi_path).with_context(|| format!("reading {}", vi_path.display()))?)?;
     let stark_info: Value = serde_json::from_str(starkinfo_rf_json)?;
 
-    // The final circuit: the recursivef's BN128 verifier and the publics hash, over BN128.
+    // The final circuit: the recursivef's BN128 verifier and the publics hash, over the curve's Fr.
     let opts = StarkVerifierOptions {
         verkey_input: false,
         enable_input: false,
@@ -289,7 +289,7 @@ fn remove_rapidsnark_keys(final_dir: &Path) -> Result<()> {
 /// ```text
 /// provingKeySnark/final/
 /// ├── final.so, final.dat    the circuit's witness calculator
-/// ├── final.exec             plonk2pil's BN128 exec (version 3): the AIR's stage-1 columns out of
+/// ├── final.exec             plonk2pil's wide exec (version 3): the AIR's stage-1 columns out of
 /// │                          the circuit's witness
 /// ├── provingKey/            what `setup-pilfflonk -b provingKeySnark/final --solidity` writes
 /// │   │                      (pilfflonk/docs/formats.md#provingkey)
@@ -378,7 +378,7 @@ struct WrapAirFiles {
     /// The PIL's pilout. Its stem is the pilout's name, which names the key's directory in
     /// `provingKey/`.
     pilout: PathBuf,
-    /// plonk2pil's exec of the AIR, over BN128.
+    /// plonk2pil's exec of the AIR, over the curve's `Fr`.
     exec: PathBuf,
 }
 
@@ -408,13 +408,13 @@ impl WrapKey {
     }
 }
 
-/// Sets up the AIR plonk2pil makes of the circuit `r1cs`, over BN128, for pilfflonk, writing
+/// Sets up the AIR plonk2pil makes of the circuit `r1cs`, over the curve's `Fr`, for pilfflonk, writing
 /// `files` and `provingKey/` under `key_dir`:
-/// 1. plonk2pil lays out the r1cs as the BN128 wrap of `family.hash` (blake3 blocks, range checks
+/// 1. plonk2pil lays out the r1cs as the wrap of `family.hash` (blake3 blocks, range checks
 ///    and PLONK rows), and its PIL and exec are written. The PIL has the std group its buses' terms
 ///    to the family's degree ([`wrap_knobs`]), plonk2pil's by default;
-/// 2. pil2com compiles the PIL over BN128, with `includes` (plonk2pil's PIL and the std):
-///    `--field bn128`, which only a pil2com that has `--field` takes (`PIL2C_EXEC`,
+/// 2. pil2com compiles the PIL over the curve's `Fr`, with `includes` (plonk2pil's PIL and the std):
+///    `--field <FIELD_NAME>`, which only a pil2com that has `--field` takes (`PIL2C_EXEC`,
 ///    pilfflonk/docs/README.md#compile-pil). One that ignores it compiles over Goldilocks, and the
 ///    setup refuses the pilout, saying so;
 /// 3. setup-pilfflonk sets the pilout up with plonk2pil's fixed columns, which the pilout declares
@@ -429,17 +429,17 @@ fn set_up_wrap_air(
     key_dir: &Path,
     family: &WrapFamily,
 ) -> Result<WrapKey> {
-    tracing::info!("plonk2pil: the {} BN128 wrap of {}...", family.hash, r1cs.display());
+    tracing::info!("plonk2pil: the {} {CURVE_NAME} wrap of {}...", family.hash, r1cs.display());
     let r1cs_data = fs::read(r1cs).with_context(|| format!("Failed to read {}", r1cs.display()))?;
     let options = PlonkOptions { hash: family.hash, ..Default::default() };
-    let res: PlonkResult<Bn128> = plonk2pil::plonk2pil(&r1cs_data, SetupKind::Wrap, &options)
+    let res: PlonkResult<Fr> = plonk2pil::plonk2pil(&r1cs_data, SetupKind::Wrap, &options)
         .with_context(|| format!("plonk2pil failed for {}", r1cs.display()))?;
     drop(r1cs_data);
     fs::write(&files.pil, &res.pil_str)?;
     crate::proving_key::pipeline::steps::write_exec(&files.exec, &res.exec)?;
 
-    tracing::info!("Compiling {} over BN128...", files.pil.display());
-    let pilout = compile_plonk_pil("the wrap", &files.pil, &files.pilout, includes, Some("bn128"))?;
+    tracing::info!("Compiling {} over {CURVE_NAME}...", files.pil.display());
+    let pilout = compile_plonk_pil("the wrap", &files.pil, &files.pilout, includes, Some(FIELD_NAME))?;
     let r1cs_data = fs::read(r1cs)?; // re-read: peak memory unchanged
     check_plonk_result(&r1cs.display().to_string(), &r1cs_data, &res, &pilout)?;
     drop((r1cs_data, pilout));
@@ -508,7 +508,7 @@ fn write_project_verifier(
 }
 
 /// Launch the build of the final circuit's witness library, `final.so`, in the background. The
-/// circuit is BN128-based and requires fr.cpp/fr.asm: it takes the dedicated final_snark_circom
+/// circuit is over the curve's Fr and requires its fr.asm: it takes the dedicated final_snark_circom
 /// helpers dir, not the goldilocks circom one.
 fn run_final_witness_library_generation(
     config: &SnarkSetupConfig<'_>,
@@ -543,7 +543,7 @@ pub(crate) mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
     }
 
-    /// The exec at `exec` is the blake3 wrap's, over BN128 (version 3): `n_blocks` blake3 blocks
+    /// The exec at `exec` is the blake3 wrap's, over the curve's `Fr` (version 3): `n_blocks` blake3 blocks
     /// and `n_range_rows` range-check rows its gate bands, in no more rows than the AIR of the key at
     /// `proving_key` has, and in no more columns than its stage 1.
     pub(crate) fn assert_exec_gathers_the_air_columns(
@@ -552,7 +552,7 @@ pub(crate) mod tests {
         n_blocks: usize,
         n_range_rows: usize,
     ) {
-        let exec = ExecFile::<Bn128>::read(exec).unwrap_or_else(|e| panic!("{e}"));
+        let exec = ExecFile::<Fr>::read(exec).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(exec.layout.version(), EXEC_FORMAT_VERSION_WIDE);
         assert_eq!(exec.layout.coef_words(), 4);
         assert_eq!(exec.band_aux, BLAKE3_WRAP_BLOCK_ROWS as u64, "the band section's aux word, a block's rows");
@@ -709,12 +709,12 @@ pub(crate) mod tests {
     }
 
     /// `setup/stark-recurser/tests/fixtures/bn128/wrap.circom`: PLONK gates past a block of rows,
-    /// and one public. Its r1cs, compiled for BN128 into `dir` with the committed circom.
+    /// and one public. Its r1cs, compiled over the curve's `Fr` into `dir` with the committed circom.
     fn small_wrap_r1cs(dir: &Path) -> PathBuf {
         let root = repo_root();
         let circom = root.join("setup/circom").join(if cfg!(target_os = "macos") { "circom_mac" } else { "circom" });
         let out = Command::new(&circom)
-            .args(["--O1", "--r1cs", "--prime", "bn128"])
+            .args(["--O1", "--r1cs", "--prime", FIELD_NAME])
             .arg(root.join("setup/stark-recurser/tests/fixtures/bn128/wrap.circom"))
             .arg("-o")
             .arg(dir)

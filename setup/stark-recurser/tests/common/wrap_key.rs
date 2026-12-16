@@ -1,6 +1,6 @@
 //! The pilfflonk key of a plonk2pil wrap, which the tests of its witness (`wrap-witness/tests`) set
 //! up alike: plonk2pil's PIL compiled with
-//! `PIL2C_EXEC` over BN128, and set up with plonk2pil's fixed columns and the family's knobs
+//! `PIL2C_EXEC` over the curve's `Fr`, and set up with plonk2pil's fixed columns and the family's knobs
 //! (`wrap_knobs`: extra muls here, the degree in the PIL). Included with `#[path]` from
 //! outside this crate, so it reads nothing of `common` and is told where the repository is.
 
@@ -16,7 +16,7 @@ use proofman_common::hash_family::HashFamily;
 use pil2_stark_recurser::plonk2pil::PlonkResult;
 use pilfflonk_setup::command::{DEFAULT_MAX_Q_DEGREE, PROVING_KEY_DIR};
 use pilfflonk_setup::{run_setup_pilfflonk_with_external_fixed, ExternalFixedColumn, SetupPilfflonkOptions};
-use proofman_fields::Bn128;
+use proofman_pilfflonk::curve::Fr;
 use proofman_pilfflonk::FrBytes;
 
 #[path = "../../../../pilfflonk/tests/data/ptau.rs"]
@@ -24,7 +24,7 @@ mod ptau;
 
 /// Compiles the PIL of `res` in `dir` and sets it up there: the key's directory, `provingKey/`.
 /// `repo_root` is the repository's root, where plonk2pil's PIL and the std are.
-pub fn set_up_key(repo_root: &Path, dir: &Path, res: &PlonkResult<Bn128>) -> PathBuf {
+pub fn set_up_key(repo_root: &Path, dir: &Path, res: &PlonkResult<Fr>) -> PathBuf {
     // More powers than the layout's largest degree, 32·N + 31 at the blake3 wrap's knobs.
     let knobs = wrap_knobs(HashFamily::Blake3).unwrap();
     set_up_key_with(repo_root, dir, res, 33 << res.n_bits, knobs.extra_muls, knobs.max_constraint_degree as u64)
@@ -35,7 +35,7 @@ pub fn set_up_key(repo_root: &Path, dir: &Path, res: &PlonkResult<Bn128>) -> Pat
 pub fn set_up_key_with(
     repo_root: &Path,
     dir: &Path,
-    res: &PlonkResult<Bn128>,
+    res: &PlonkResult<Fr>,
     n_g1: usize,
     extra_muls: u64,
     max_constraint_degree: u64,
@@ -64,7 +64,7 @@ pub fn set_up_key_with(
     setup.build_dir.join(PROVING_KEY_DIR)
 }
 
-/// Compiles `pil` in `dir` with `PIL2C_EXEC` over BN128 (`--field bn128`), with plonk2pil's PIL and the std
+/// Compiles `pil` in `dir` with `PIL2C_EXEC` over the curve's `Fr` (`--field <FIELD_NAME>`), with plonk2pil's PIL and the std
 /// on the include path, as the pilfflonk fixtures are compiled: the pilout.
 pub fn compile_pil(repo_root: &Path, dir: &Path, pil: &str) -> PathBuf {
     let (source, pilout) = (dir.join("wrap.pil"), dir.join("wrap.pilout"));
@@ -76,7 +76,7 @@ pub fn compile_pil(repo_root: &Path, dir: &Path, pil: &str) -> PathBuf {
         .arg("-I")
         .arg(includes.join(","))
         .arg("--field")
-        .arg("bn128")
+        .arg(proofman_pilfflonk::curve::FIELD_NAME)
         .arg("-o")
         .arg(&pilout)
         .output()

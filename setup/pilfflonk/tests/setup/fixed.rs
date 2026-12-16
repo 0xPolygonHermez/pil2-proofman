@@ -42,14 +42,16 @@ fn any_big_endian_spelling_of_a_value_is_read() {
         vec![0],
         vec![0; 40],
         vec![0, 0, 1, 2],
-        [vec![0; 8], big(R_MINUS_ONE).to_bytes_be()].concat(),
+        [vec![0; 8], r_minus_one().to_bytes_be()].concat(),
         big(WIDE).to_bytes_be(),
         vec![7],
         vec![0, 0, 0, 7],
     ];
     air.fixed_cols[0].values = spellings;
     let fixed = FixedColumns::from_air(air).unwrap();
-    let expected: Vec<FrBytes> = ["0", "0", "0", "258", R_MINUS_ONE, WIDE, "7", "7"].iter().map(|v| fr(v)).collect();
+    let r_minus_one = r_minus_one().to_str_radix(10);
+    let expected: Vec<FrBytes> =
+        ["0", "0", "0", "258", r_minus_one.as_str(), WIDE, "7", "7"].iter().map(|v| fr(v)).collect();
     assert_eq!(fixed.column(0).unwrap(), expected.as_slice());
 }
 
@@ -125,7 +127,10 @@ fn the_reader_refuses_a_file_of_another_size_or_a_value_not_below_r() {
     );
 
     assert!(matches!(FixedColumns::read_const(&dir.file("missing"), N_BITS, 4), Err(SetupError::Io { .. })));
-    assert!(matches!(FixedColumns::read_const(&path, 29, 4), Err(SetupError::NBits { n_bits: 29 })));
+    let too_many = proofman_pilfflonk::curve::TWO_ADICITY + 1;
+    assert!(
+        matches!(FixedColumns::read_const(&path, too_many, 4), Err(SetupError::NBits { n_bits }) if n_bits == too_many)
+    );
 }
 
 #[test]
@@ -134,7 +139,8 @@ fn columns_must_have_a_value_per_row() {
     FixedColumns::new(N_BITS, vec![column.clone(), column.clone()]).unwrap();
     let err = FixedColumns::new(N_BITS, vec![column, vec![FrBytes::ZERO; N - 1]]).unwrap_err();
     assert!(matches!(err, SetupError::FixedValues { column: 1, n_values: 7, n_rows: 8 }), "{err}");
-    assert!(matches!(FixedColumns::new(29, vec![]), Err(SetupError::NBits { n_bits: 29 })));
+    let too_many = proofman_pilfflonk::curve::TWO_ADICITY + 1;
+    assert!(matches!(FixedColumns::new(too_many, vec![]), Err(SetupError::NBits { n_bits }) if n_bits == too_many));
 }
 
 fn with_external(pilout: &pb::PilOut, external: Vec<ExternalFixedColumn>) -> Result<FixedColumns, SetupError> {

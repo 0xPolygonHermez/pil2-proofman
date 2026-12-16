@@ -1,7 +1,7 @@
-//! BN128 values as pilfflonk's files carry them: scalars of `Fr`, affine points of G1 and G2 and
-//! the vkey digest.
+//! Values of the curve ([`crate::curve`]) as pilfflonk's files carry them: scalars of `Fr`, affine
+//! points of G1 and G2 and the vkey digest.
 //!
-//! In memory a scalar or a coordinate is its canonical 32 bytes, little-endian, as the C API
+//! In memory a scalar or a coordinate is its canonical bytes, little-endian, as the C API
 //! passes it (pilfflonk/docs/README.md#c-api). In JSON it is a decimal string
 //! (pilfflonk/docs/formats.md#json-encoding), written without sign, spaces or leading zeros, and
 //! read only in that form: a file this crate accepts is one it could have written, so a value has a
@@ -16,73 +16,60 @@ use std::fmt;
 use std::sync::OnceLock;
 
 use num_bigint::BigUint;
-use proofman_fields::Bn128;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::curve::Fr;
 use crate::error::{invalid, PilfflonkResult};
 
-/// `r`: the order of BN128's G1, the modulus of `Fr`, in decimal. It is `"modulus"` in the
-/// globalInfo (pilfflonk/docs/formats.md#globalinfo).
-pub const BN128_R: &str = "21888242871839275222246405745257275088548364400416034343698204186575808495617";
-
-/// `q`: the modulus of BN128's base field `Fq`, where the coordinates of the points live.
-pub const BN128_Q: &str = "21888242871839275222246405745257275088696311157297823662689037894645226208583";
-
-/// Bytes of a scalar or a coordinate.
-pub const FIELD_BYTES: usize = 32;
+pub use crate::curve::{FQ_BYTES, FR_BYTES, G2_GENERATOR, Q_DECIMAL, R_DECIMAL};
 
 /// Bytes of an affine G1 point `x‖y`.
-pub const G1_BYTES: usize = 2 * FIELD_BYTES;
+pub const G1_BYTES: usize = 2 * FQ_BYTES;
 
 /// Bytes of an affine G2 point `x.c0‖x.c1‖y.c0‖y.c1` at the C API.
-pub const G2_BYTES: usize = 4 * FIELD_BYTES;
+pub const G2_BYTES: usize = 4 * FQ_BYTES;
 
 fn modulus(cell: &'static OnceLock<BigUint>, decimal: &str) -> &'static BigUint {
     cell.get_or_init(|| BigUint::parse_bytes(decimal.as_bytes(), 10).unwrap_or_default())
 }
 
-/// `r` ([`BN128_R`]).
+/// `r` ([`R_DECIMAL`]).
 pub fn r() -> &'static BigUint {
     static R: OnceLock<BigUint> = OnceLock::new();
-    modulus(&R, BN128_R)
+    modulus(&R, R_DECIMAL)
 }
 
-/// `q` ([`BN128_Q`]).
+/// `q` ([`Q_DECIMAL`]).
 pub fn q() -> &'static BigUint {
     static Q: OnceLock<BigUint> = OnceLock::new();
-    modulus(&Q, BN128_Q)
+    modulus(&Q, Q_DECIMAL)
 }
 
-/// Whether the big-endian integer `bytes` is `r`: whether a pilout's `baseField` is BN128's `Fr`.
+/// Whether the big-endian integer `bytes` is `r`: whether a pilout's `baseField` is the curve's `Fr`.
 pub fn is_r_be(bytes: &[u8]) -> bool {
     BigUint::from_bytes_be(bytes) == *r()
 }
 
-fn modulus_le(cell: &'static OnceLock<[u8; FIELD_BYTES]>, modulus: &BigUint) -> &'static [u8; FIELD_BYTES] {
-    cell.get_or_init(|| to_le_array(modulus).unwrap_or_default())
+fn modulus_le<const N: usize>(cell: &'static OnceLock<[u8; N]>, modulus: &BigUint) -> &'static [u8; N] {
+    cell.get_or_init(|| to_le_array(modulus).unwrap_or([0; N]))
 }
 
-/// `r` as 32 little-endian bytes, to compare scalars with ([`is_below`]).
-fn r_le() -> &'static [u8; FIELD_BYTES] {
-    static R_LE: OnceLock<[u8; FIELD_BYTES]> = OnceLock::new();
+/// `r` as little-endian bytes, to compare scalars with ([`is_below`]).
+fn r_le() -> &'static [u8; FR_BYTES] {
+    static R_LE: OnceLock<[u8; FR_BYTES]> = OnceLock::new();
     modulus_le(&R_LE, r())
 }
 
-fn q_le() -> &'static [u8; FIELD_BYTES] {
-    static Q_LE: OnceLock<[u8; FIELD_BYTES]> = OnceLock::new();
+fn q_le() -> &'static [u8; FQ_BYTES] {
+    static Q_LE: OnceLock<[u8; FQ_BYTES]> = OnceLock::new();
     modulus_le(&Q_LE, q())
 }
 
-/// Whether the little-endian integer `bytes` is below `modulus`, as two 128-bit halves, the high
-/// one first: a witness has millions of values to check, which a `BigUint` each would allocate.
-fn is_below(bytes: &[u8; FIELD_BYTES], modulus: &[u8; FIELD_BYTES]) -> bool {
-    let halves = |b: &[u8; FIELD_BYTES]| {
-        let (low, high) = b.split_at(FIELD_BYTES / 2);
-        let half = |h: &[u8]| u128::from_le_bytes(h.try_into().unwrap_or_default());
-        (half(high), half(low))
-    };
-    halves(bytes) < halves(modulus)
+/// Whether the little-endian integer `bytes` is below `modulus`, from the most significant byte: a
+/// witness has millions of values to check, which a `BigUint` each would allocate.
+fn is_below<const N: usize>(bytes: &[u8; N], modulus: &[u8; N]) -> bool {
+    bytes.iter().rev().lt(modulus.iter().rev())
 }
 
 /// The integer a decimal string spells, if it is in canonical form: digits only, and no leading
@@ -96,33 +83,40 @@ pub(crate) fn parse_canonical_decimal(s: &str) -> Option<BigUint> {
     }
 }
 
-fn to_le_array(value: &BigUint) -> Option<[u8; FIELD_BYTES]> {
+fn to_le_array<const N: usize>(value: &BigUint) -> Option<[u8; N]> {
     let digits = value.to_bytes_le();
-    if digits.len() > FIELD_BYTES {
+    if digits.len() > N {
         return None;
     }
-    let mut bytes = [0u8; FIELD_BYTES];
+    let mut bytes = [0u8; N];
     bytes[..digits.len()].copy_from_slice(&digits);
     Some(bytes)
 }
 
-fn reversed(mut bytes: [u8; FIELD_BYTES]) -> [u8; FIELD_BYTES] {
+fn reversed<const N: usize>(mut bytes: [u8; N]) -> [u8; N] {
     bytes.reverse();
     bytes
 }
 
 macro_rules! field_element {
-    ($(#[$doc:meta])* $name:ident, $modulus:ident, $modulus_le:ident, $modulus_name:literal) => {
+    ($(#[$doc:meta])* $name:ident, $bytes:ident, $modulus:ident, $modulus_le:ident, $modulus_name:literal) => {
         $(#[$doc])*
-        #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
-        pub struct $name([u8; FIELD_BYTES]);
+        #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+        pub struct $name([u8; $bytes]);
+
+        // Arrays only derive `Default` up to 32 elements.
+        impl Default for $name {
+            fn default() -> Self {
+                Self::ZERO
+            }
+        }
 
         impl $name {
-            pub const ZERO: Self = Self([0; FIELD_BYTES]);
+            pub const ZERO: Self = Self([0; $bytes]);
 
             /// From its canonical little-endian bytes, the C API's form
             /// (pilfflonk/docs/README.md#c-api).
-            pub fn from_le_bytes(bytes: [u8; FIELD_BYTES]) -> PilfflonkResult<Self> {
+            pub fn from_le_bytes(bytes: [u8; $bytes]) -> PilfflonkResult<Self> {
                 if is_below(&bytes, $modulus_le()) {
                     Ok(Self(bytes))
                 } else {
@@ -132,7 +126,7 @@ macro_rules! field_element {
 
             /// From its canonical big-endian bytes, the form of the proof bytes
             /// (pilfflonk/docs/formats.md#proof).
-            pub fn from_be_bytes(bytes: [u8; FIELD_BYTES]) -> PilfflonkResult<Self> {
+            pub fn from_be_bytes(bytes: [u8; $bytes]) -> PilfflonkResult<Self> {
                 Self::from_le_bytes(reversed(bytes))
             }
 
@@ -149,16 +143,16 @@ macro_rules! field_element {
             }
 
             pub fn from_u64(value: u64) -> Self {
-                let mut bytes = [0u8; FIELD_BYTES];
+                let mut bytes = [0u8; $bytes];
                 bytes[..8].copy_from_slice(&value.to_le_bytes());
                 Self(bytes)
             }
 
-            pub fn to_le_bytes(&self) -> [u8; FIELD_BYTES] {
+            pub fn to_le_bytes(&self) -> [u8; $bytes] {
                 self.0
             }
 
-            pub fn to_be_bytes(&self) -> [u8; FIELD_BYTES] {
+            pub fn to_be_bytes(&self) -> [u8; $bytes] {
                 reversed(self.0)
             }
 
@@ -167,7 +161,7 @@ macro_rules! field_element {
             }
 
             pub fn is_zero(&self) -> bool {
-                self.0 == [0; FIELD_BYTES]
+                self.0 == [0; $bytes]
             }
         }
 
@@ -202,30 +196,32 @@ field_element!(
     /// A canonical element of `Fr` (`< r`): a column value, an evaluation, a public, a challenge.
     /// The C API's `FrBytes` (pilfflonk/docs/README.md#c-api).
     FrBytes,
+    FR_BYTES,
     r,
     r_le,
     "r"
 );
 
-/// A `Bn128` is an element of `Fr` in the type a witness is computed in
+/// An [`Fr`] is an element of `Fr` in the type a witness is computed in
 /// (pilfflonk/docs/README.md#witness). It is always below `r`, as an `FrBytes` is, so the
 /// conversions cannot fail: they only change the representation.
-impl From<Bn128> for FrBytes {
-    fn from(value: Bn128) -> Self {
+impl From<Fr> for FrBytes {
+    fn from(value: Fr) -> Self {
         Self(value.to_le_bytes())
     }
 }
 
-impl From<FrBytes> for Bn128 {
+impl From<FrBytes> for Fr {
     fn from(value: FrBytes) -> Self {
-        // Below r, so it is a Bn128.
-        Bn128::from_le_bytes(value.0).unwrap_or_default()
+        // Below r, so it is an Fr.
+        Fr::from_le_bytes(value.0).unwrap_or_default()
     }
 }
 
 field_element!(
     /// A canonical element of `Fq` (`< q`): a coordinate of a point.
     FqBytes,
+    FQ_BYTES,
     q,
     q_le,
     "q"
@@ -247,23 +243,34 @@ impl G1Affine {
         self.x.is_zero() && self.y.is_zero()
     }
 
-    /// Whether the point is in G1: the point at infinity or a point of the curve `y² = x³ + 3`,
-    /// which is the group, as the cofactor of G1 is 1.
+    /// Whether the point is in G1: the point at infinity, or a point of the curve
+    /// `y² = x³ + G1_B` and, unless the cofactor is 1, of order `r`.
     pub fn is_in_g1(&self) -> bool {
         if self.is_infinity() {
             return true;
         }
         let x = BigUint::from_bytes_le(&self.x.to_le_bytes());
         let y = BigUint::from_bytes_le(&self.y.to_le_bytes());
-        (&y * &y) % q() == (&x * &x * &x + 3u32) % q()
+        let on_curve = (&y * &y) % q() == (&x * &x * &x + crate::curve::G1_B) % q();
+        on_curve && (crate::curve::G1_COFACTOR_ONE || jacobian_mul(&x, &y, r()).is_none())
     }
 
-    /// `x‖y`, each coordinate 32 bytes big-endian: the transcript's and the proof's encoding
+    /// `[k]·self`, for a point of the curve (tests make points of G1 with it).
+    pub fn mul(&self, k: &BigUint) -> Self {
+        if self.is_infinity() {
+            return Self::INFINITY;
+        }
+        let int = |c: &FqBytes| BigUint::from_bytes_be(&c.to_be_bytes());
+        let fq = |c: &BigUint| FqBytes::from_decimal(&c.to_str_radix(10)).expect("below q");
+        jacobian_mul(&int(&self.x), &int(&self.y), k).map_or(Self::INFINITY, |(x, y)| Self { x: fq(&x), y: fq(&y) })
+    }
+
+    /// `x‖y`, each coordinate big-endian: the transcript's and the proof's encoding
     /// (pilfflonk/docs/protocol.md#transcript, pilfflonk/docs/formats.md#proof).
     pub fn to_be_bytes(&self) -> [u8; G1_BYTES] {
         let mut bytes = [0u8; G1_BYTES];
-        bytes[..FIELD_BYTES].copy_from_slice(&self.x.to_be_bytes());
-        bytes[FIELD_BYTES..].copy_from_slice(&self.y.to_be_bytes());
+        bytes[..FQ_BYTES].copy_from_slice(&self.x.to_be_bytes());
+        bytes[FQ_BYTES..].copy_from_slice(&self.y.to_be_bytes());
         bytes
     }
 
@@ -272,12 +279,11 @@ impl G1Affine {
         Ok(Self { x: FqBytes::from_be_bytes(x)?, y: FqBytes::from_be_bytes(y)? })
     }
 
-    /// `x‖y`, each coordinate 32 bytes little-endian: the C API's encoding
-    /// (pilfflonk/docs/README.md#c-api).
+    /// `x‖y`, each coordinate little-endian: the C API's encoding (pilfflonk/docs/README.md#c-api).
     pub fn to_le_bytes(&self) -> [u8; G1_BYTES] {
         let mut bytes = [0u8; G1_BYTES];
-        bytes[..FIELD_BYTES].copy_from_slice(&self.x.to_le_bytes());
-        bytes[FIELD_BYTES..].copy_from_slice(&self.y.to_le_bytes());
+        bytes[..FQ_BYTES].copy_from_slice(&self.x.to_le_bytes());
+        bytes[FQ_BYTES..].copy_from_slice(&self.y.to_le_bytes());
         bytes
     }
 
@@ -287,11 +293,70 @@ impl G1Affine {
     }
 }
 
-fn split_coordinates(bytes: &[u8; G1_BYTES]) -> ([u8; FIELD_BYTES], [u8; FIELD_BYTES]) {
-    let mut x = [0u8; FIELD_BYTES];
-    let mut y = [0u8; FIELD_BYTES];
-    x.copy_from_slice(&bytes[..FIELD_BYTES]);
-    y.copy_from_slice(&bytes[FIELD_BYTES..]);
+/// `[k](x, y)` for a point of `y² = x³ + b`, affine, `None` if it is the point at infinity:
+/// double-and-add in Jacobian coordinates over `Fq`, infinity being `Z = 0`.
+fn jacobian_mul(x: &BigUint, y: &BigUint, k: &BigUint) -> Option<(BigUint, BigUint)> {
+    let q = q();
+    let sub = |a: &BigUint, b: &BigUint| (a + q - b) % q;
+    let mul = |a: &BigUint, b: &BigUint| a * b % q;
+    let zero = BigUint::ZERO;
+    let double = |(px, py, pz): (BigUint, BigUint, BigUint)| {
+        if pz == zero || py == zero {
+            return (zero.clone(), BigUint::from(1u32), zero.clone());
+        }
+        let (a, b) = (mul(&px, &px), mul(&py, &py));
+        let c = mul(&b, &b);
+        let d = mul(&BigUint::from(2u32), &sub(&sub(&mul(&(&px + &b), &(&px + &b)), &a), &c));
+        let e = mul(&BigUint::from(3u32), &a);
+        let x3 = sub(&mul(&e, &e), &mul(&BigUint::from(2u32), &d));
+        let y3 = sub(&mul(&e, &sub(&d, &x3)), &mul(&BigUint::from(8u32), &c));
+        let z3 = mul(&BigUint::from(2u32), &mul(&py, &pz));
+        (x3, y3, z3)
+    };
+    let mut acc = (zero.clone(), BigUint::from(1u32), zero.clone());
+    for i in (0..k.bits()).rev() {
+        acc = double(acc);
+        if !k.bit(i) {
+            continue;
+        }
+        // acc + (x, y), mixed addition.
+        let (px, py, pz) = acc.clone();
+        if pz == zero {
+            acc = (x.clone(), y.clone(), BigUint::from(1u32));
+            continue;
+        }
+        let zz = mul(&pz, &pz);
+        let h = sub(&mul(x, &zz), &px);
+        let rr = sub(&mul(y, &mul(&pz, &zz)), &py);
+        if h == zero {
+            acc = if rr == zero {
+                double((x.clone(), y.clone(), BigUint::from(1u32)))
+            } else {
+                (zero.clone(), BigUint::from(1u32), zero.clone())
+            };
+            continue;
+        }
+        let hh = mul(&h, &h);
+        let hhh = mul(&h, &hh);
+        let v = mul(&px, &hh);
+        let x3 = sub(&sub(&mul(&rr, &rr), &hhh), &mul(&BigUint::from(2u32), &v));
+        let y3 = sub(&mul(&rr, &sub(&v, &x3)), &mul(&py, &hhh));
+        acc = (x3, y3, mul(&pz, &h));
+    }
+    let (ax, ay, az) = acc;
+    if az == zero {
+        return None;
+    }
+    let z_inv = az.modpow(&(q - 2u32), q);
+    let z_inv2 = mul(&z_inv, &z_inv);
+    Some((mul(&ax, &z_inv2), mul(&ay, &mul(&z_inv2, &z_inv))))
+}
+
+fn split_coordinates(bytes: &[u8; G1_BYTES]) -> ([u8; FQ_BYTES], [u8; FQ_BYTES]) {
+    let mut x = [0u8; FQ_BYTES];
+    let mut y = [0u8; FQ_BYTES];
+    x.copy_from_slice(&bytes[..FQ_BYTES]);
+    y.copy_from_slice(&bytes[FQ_BYTES..]);
     (x, y)
 }
 
@@ -317,15 +382,6 @@ pub struct G2Affine {
     pub y: [FqBytes; 2],
 }
 
-/// `[1]₂`, the generator of G2, as `x.c0, x.c1, y.c0, y.c1` in decimal: the `[1]₂` of every BN128
-/// library and every ptau.
-pub const G2_GENERATOR: [&str; 4] = [
-    "10857046999023057135944570762232829481370756359578518086990519993285655852781",
-    "11559732032986387107991004021392285783925812861821192530917403151452391805634",
-    "8495653923123431417604973247489272438418190587263600148770280649306958101930",
-    "4082367875863433681332203403145435568316851327593401208105741076214120093531",
-];
-
 impl G2Affine {
     /// `[1]₂` ([`G2_GENERATOR`]).
     pub fn generator() -> PilfflonkResult<Self> {
@@ -336,22 +392,22 @@ impl G2Affine {
         })
     }
 
-    /// `x.c0‖x.c1‖y.c0‖y.c1`, each coordinate 32 bytes little-endian: the C API's encoding, which
+    /// `x.c0‖x.c1‖y.c0‖y.c1`, each coordinate little-endian: the C API's encoding, which
     /// `pilfflonk_g2_check` reads.
     pub fn to_le_bytes(&self) -> [u8; G2_BYTES] {
         let mut bytes = [0u8; G2_BYTES];
         let coordinates = [self.x[0], self.x[1], self.y[0], self.y[1]];
-        for (chunk, coordinate) in bytes.as_chunks_mut::<FIELD_BYTES>().0.iter_mut().zip(coordinates) {
+        for (chunk, coordinate) in bytes.as_chunks_mut::<FQ_BYTES>().0.iter_mut().zip(coordinates) {
             *chunk = coordinate.to_le_bytes();
         }
         bytes
     }
 
-    /// `x.c0‖x.c1‖y.c0‖y.c1`, each coordinate 32 bytes little-endian: the C API's encoding
+    /// `x.c0‖x.c1‖y.c0‖y.c1`, each coordinate little-endian: the C API's encoding
     /// (`pilfflonk_srs_g2`). Refuses a coordinate that is not below `q`.
     pub fn from_le_bytes(bytes: &[u8; G2_BYTES]) -> PilfflonkResult<Self> {
         let mut coordinates = [FqBytes::ZERO; 4];
-        for (coordinate, le) in coordinates.iter_mut().zip(bytes.as_chunks::<FIELD_BYTES>().0) {
+        for (coordinate, le) in coordinates.iter_mut().zip(bytes.as_chunks::<FQ_BYTES>().0) {
             *coordinate = FqBytes::from_le_bytes(*le)?;
         }
         let [x_c0, x_c1, y_c0, y_c1] = coordinates;
@@ -382,7 +438,7 @@ impl Digest {
     /// the 32 bytes read as a big-endian integer, as the hexadecimal string spells it.
     pub fn to_fr(&self) -> FrBytes {
         let reduced = BigUint::from_bytes_be(&self.0) % r();
-        // Below r, so it fits in 32 bytes.
+        // Below r, so it fits in FR_BYTES bytes.
         FrBytes(to_le_array(&reduced).unwrap_or_default())
     }
 
@@ -438,27 +494,25 @@ impl<'de> Deserialize<'de> for Digest {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const R_HEX: &str = "30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001";
-    const Q_HEX: &str = "30644e72e131a029b85045b68181585d97816a916871ca8d3c208c16d87cfd47";
+    use crate::curve::Fr;
 
     #[test]
-    fn the_moduli_are_bn128s() {
+    fn the_moduli_are_the_curves() {
         // Written out independently in hexadecimal, as pil2-stark/test/pilfflonk has them.
-        assert_eq!(*r(), BigUint::parse_bytes(R_HEX.as_bytes(), 16).unwrap());
-        assert_eq!(*q(), BigUint::parse_bytes(Q_HEX.as_bytes(), 16).unwrap());
+        assert_eq!(*r(), BigUint::parse_bytes(crate::curve::R_HEX.as_bytes(), 16).unwrap());
+        assert_eq!(*q(), BigUint::parse_bytes(crate::curve::Q_HEX.as_bytes(), 16).unwrap());
     }
 
     #[test]
     fn a_scalar_is_below_r() {
         let r_minus_1 = (r() - 1u32).to_str_radix(10);
         assert_eq!(FrBytes::from_decimal(&r_minus_1).unwrap().to_decimal(), r_minus_1);
-        assert!(FrBytes::from_decimal(BN128_R).is_err());
+        assert!(FrBytes::from_decimal(R_DECIMAL).is_err());
         // Between r and q: a coordinate, not a scalar.
         let r_plus_1 = (r() + 1u32).to_str_radix(10);
         assert!(FrBytes::from_decimal(&r_plus_1).is_err());
         assert!(FqBytes::from_decimal(&r_plus_1).is_ok());
-        assert!(FqBytes::from_decimal(BN128_Q).is_err());
+        assert!(FqBytes::from_decimal(Q_DECIMAL).is_err());
 
         let mut r_le = [0u8; 32];
         let digits = r().to_bytes_le();
@@ -468,66 +522,86 @@ mod tests {
         assert!(FrBytes::from_le_bytes([0xff; 32]).is_err());
     }
 
-    /// The comparison by halves agrees with `BigUint`'s around both moduli: in each byte, one below
-    /// and one above them, and with the low half or the high half alone at its extremes.
-    #[test]
-    fn the_range_check_is_the_integer_comparison() {
-        for (modulus, bytes) in [(r(), r_le()), (q(), q_le())] {
-            assert_eq!(BigUint::from_bytes_le(bytes), *modulus);
-            let mut values = vec![*bytes, [0; 32], [0xff; 32]];
-            for i in 0..FIELD_BYTES {
-                for delta in [-1i16, 1] {
-                    let mut v = *bytes;
-                    v[i] = (i16::from(v[i]) + delta).rem_euclid(256) as u8;
-                    values.push(v);
-                }
-            }
-            let mut low_only = [0u8; 32];
-            low_only[..16].copy_from_slice(&[0xff; 16]);
-            let mut high_only = [0u8; 32];
-            high_only[16..].copy_from_slice(&bytes[16..]);
-            values.extend([low_only, high_only]);
-            for v in values {
-                assert_eq!(is_below(&v, bytes), BigUint::from_bytes_le(&v) < *modulus, "{v:?}");
+    /// The comparison agrees with `BigUint`'s around a modulus: in each byte, one below and one
+    /// above it, and with the low half or the high half alone at its extremes.
+    fn check_range<const N: usize>(modulus: &BigUint, bytes: &[u8; N]) {
+        assert_eq!(BigUint::from_bytes_le(bytes), *modulus);
+        let mut values = vec![*bytes, [0; N], [0xff; N]];
+        for i in 0..N {
+            for delta in [-1i16, 1] {
+                let mut v = *bytes;
+                v[i] = (i16::from(v[i]) + delta).rem_euclid(256) as u8;
+                values.push(v);
             }
         }
+        let mut low_only = [0u8; N];
+        low_only[..N / 2].fill(0xff);
+        let mut high_only = [0u8; N];
+        high_only[N / 2..].copy_from_slice(&bytes[N / 2..]);
+        values.extend([low_only, high_only]);
+        for v in values {
+            assert_eq!(is_below(&v, bytes), BigUint::from_bytes_le(&v) < *modulus, "{v:?}");
+        }
+    }
+
+    #[test]
+    fn the_range_check_is_the_integer_comparison() {
+        check_range(r(), r_le());
+        check_range(q(), q_le());
     }
 
     #[test]
     fn g1_is_the_curve_and_the_point_at_infinity() {
-        let point = |x: u64, y: u64| G1Affine { x: FqBytes::from_u64(x), y: FqBytes::from_u64(y) };
-        assert!(point(1, 2).is_in_g1());
+        let point =
+            |x: &str, y: &str| G1Affine { x: FqBytes::from_decimal(x).unwrap(), y: FqBytes::from_decimal(y).unwrap() };
+        let [gx, gy] = crate::curve::G1_GENERATOR;
+        assert!(point(gx, gy).is_in_g1());
         assert!(G1Affine::INFINITY.is_in_g1());
-        assert!(!point(1, 3).is_in_g1());
-        assert!(!point(0, 1).is_in_g1());
+        assert!(!point(gx, "3").is_in_g1());
+        assert!(!point("0", "1").is_in_g1());
+        // (0, √b) is on the curve and of order 3: in G1 only if the cofactor is 1, which it then is not.
+        let b = BigUint::from(crate::curve::G1_B);
+        let root = b.sqrt();
+        if &root * &root == b {
+            assert_eq!(point("0", &root.to_str_radix(10)).is_in_g1(), crate::curve::G1_COFACTOR_ONE);
+        }
+        // The generator has order r.
+        let (x, y) =
+            (BigUint::parse_bytes(gx.as_bytes(), 10).unwrap(), BigUint::parse_bytes(gy.as_bytes(), 10).unwrap());
+        assert!(jacobian_mul(&x, &y, r()).is_none());
+        assert_eq!(jacobian_mul(&x, &y, &(r() - 1u32)), Some((x.clone(), (q() - &y) % q())));
+        assert_eq!(jacobian_mul(&x, &y, &BigUint::from(1u32)), Some((x.clone(), y.clone())));
+        let g = point(gx, gy);
+        assert!(g.mul(&BigUint::from(12345u32)).is_in_g1());
+        assert_eq!(g.mul(&BigUint::from(2u32)), g.mul(&(r() + 2u32)));
     }
 
     #[test]
-    fn a_bn128_is_an_fr_bytes() {
+    fn an_fr_is_an_fr_bytes() {
         use proofman_fields::{Field, QuotientMap};
 
         let r_minus_1 = (r() - 1u32).to_str_radix(10);
         let values = [
-            Bn128::ZERO,
-            Bn128::ONE,
-            Bn128::NEG_ONE,
-            Bn128::GENERATOR,
-            Bn128::from_int(-2),
-            Bn128::W[28],
-            Bn128::W[28].inverse(),
+            Fr::ZERO,
+            Fr::ONE,
+            Fr::NEG_ONE,
+            Fr::GENERATOR,
+            Fr::from_int(-2),
+            Fr::W[Fr::TWO_ADICITY],
+            Fr::W[Fr::TWO_ADICITY].inverse(),
         ];
         for x in values {
             let bytes = FrBytes::from(x);
             assert_eq!(bytes.to_le_bytes(), x.to_le_bytes());
-            assert_eq!(Bn128::from(bytes), x);
+            assert_eq!(Fr::from(bytes), x);
             assert_eq!(bytes.to_decimal(), x.to_string());
             // The two JSON forms are the same.
             assert_eq!(serde_json::to_string(&bytes).unwrap(), serde_json::to_string(&x).unwrap());
         }
-        assert_eq!(FrBytes::from(Bn128::NEG_ONE).to_decimal(), r_minus_1);
-        assert_eq!(Bn128::from(FrBytes::from_decimal(&r_minus_1).unwrap()), Bn128::NEG_ONE);
-        assert_eq!(Bn128::from(FrBytes::from_u64(u64::MAX)), Bn128::from_int(u64::MAX));
-        assert_eq!(Bn128::from(Digest([0xff; 32]).to_fr()).to_string(), Digest([0xff; 32]).to_fr().to_decimal());
+        assert_eq!(FrBytes::from(Fr::NEG_ONE).to_decimal(), r_minus_1);
+        assert_eq!(Fr::from(FrBytes::from_decimal(&r_minus_1).unwrap()), Fr::NEG_ONE);
+        assert_eq!(Fr::from(FrBytes::from_u64(u64::MAX)), Fr::from_int(u64::MAX));
+        assert_eq!(Fr::from(Digest([0xff; 32]).to_fr()).to_string(), Digest([0xff; 32]).to_fr().to_decimal());
     }
 
     #[test]
@@ -543,7 +617,7 @@ mod tests {
     #[test]
     fn bytes_are_little_endian_in_memory_and_big_endian_in_the_proof() {
         let v = FrBytes::from_u64(0x0102);
-        let mut le = [0u8; 32];
+        let mut le = [0u8; FR_BYTES];
         le[0] = 0x02;
         le[1] = 0x01;
         assert_eq!(v.to_le_bytes(), le);
@@ -552,10 +626,10 @@ mod tests {
 
         let p = G1Affine { x: FqBytes::from_u64(1), y: FqBytes::from_u64(2) };
         let be = p.to_be_bytes();
-        assert_eq!((be[31], be[63]), (1, 2));
+        assert_eq!((be[FQ_BYTES - 1], be[2 * FQ_BYTES - 1]), (1, 2));
         assert_eq!(G1Affine::from_be_bytes(&be).unwrap(), p);
         let le = p.to_le_bytes();
-        assert_eq!((le[0], le[32]), (1, 2));
+        assert_eq!((le[0], le[FQ_BYTES]), (1, 2));
         assert_eq!(G1Affine::from_le_bytes(&le).unwrap(), p);
     }
 

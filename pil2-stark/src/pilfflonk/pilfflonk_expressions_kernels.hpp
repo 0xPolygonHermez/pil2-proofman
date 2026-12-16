@@ -7,7 +7,7 @@
 // The kernels of the prover mode of the interpreter on the device (pilfflonk_expressions.cu), with
 // C linkage as pilfflonk_kernels.hpp's, and the tables their operands are read from, which the host
 // builds (ExpressionsGpu, pilfflonk_expressions_gpu.hpp) and the kernels and the host's tests read
-// through operandAddress. Pointers are device memory unless said otherwise; an element is a BN128
+// through operandAddress. Pointers are device memory unless said otherwise; an element is a
 // scalar of 32 bytes in Montgomery form; the kernels run on the legacy default stream, return before
 // they finish, and abort the process on a CUDA failure (CHECKCUDAERR).
 
@@ -90,7 +90,7 @@ void pilfflonk_gpu_calculate_expression(const PilFflonk::ExpressionLaunch *launc
 
 // Zi of a firstRow or lastRow boundary on the `size` points x_i = shift·ω^i of a part of the coset
 // (ExpressionsDomain::cosetPart): out[i] = zh[i & zhMask]·(x_i − root)^−1, with ω^i =
-// bases[i >> 8]·powers[i & 255] (gpu_plonk_precompute_omega_tables_async's tables of ω, blocks of
+// bases[i >> 8]·powers[i & 255] (pilfflonk_gpu_power_tables_async's tables of ω, blocks of
 // 256). shift and root are host pointers to an element.
 void pilfflonk_gpu_one_row_zerofier(void *out, uint64_t size, const void *shift, const void *bases,
                                     const void *powers, const void *root, const void *zh, uint64_t zhMask);

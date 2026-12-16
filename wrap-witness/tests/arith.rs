@@ -47,7 +47,7 @@ use pilfflonk_setup::command::{DEFAULT_EXTRA_MULS, DEFAULT_MAX_CONSTRAINT_DEGREE
 use pilfflonk_setup::{run_setup_pilfflonk_with_external_fixed, ExternalFixedColumn, SetupPilfflonkOptions};
 use pilfflonk_wrap_witness::{witness_from_circom, WrapArtifacts, WrapWitness, WrapWitnessError};
 use proofman_fields::{Field, Goldilocks};
-use proofman_fields::Bn128 as Fr;
+use proofman_pilfflonk::curve::Fr;
 use proofman_pilfflonk::{
     check, compute_witness, js_verifier, load_witness_library, prove, AirShape, CheckOptions, FrBytes, JsonFile,
     PilfflonkError, PilfflonkGlobalInfo, ProveOptions, ProvingKey, Publics, Witness, WitnessShape,
@@ -315,7 +315,10 @@ fn files_and_keys_that_do_not_fit_are_refused() {
     circuit.write_exec::<Goldilocks>(&goldilocks, &[], &[]);
     let err = WrapWitness::load(&WrapArtifacts { exec: goldilocks, ..artifacts.clone() }).unwrap_err();
     assert!(matches!(err, WrapWitnessError::Exec(_)), "{err}");
-    assert!(err.to_string().contains(&format!("not version 3 with the 4-word ones of {}", "BN128")), "{err}");
+    assert!(
+        err.to_string().contains(&format!("not version 3 with the 4-word ones of {}", proofman_pilfflonk::curve::NAME)),
+        "{err}"
+    );
     let banded = circuit.file("banded.exec");
     let band = GateBand { row: 0, kind: GateBandKind::Blake3Node, payload: 0 };
     circuit.write_exec(&banded, &circuit.additions, &[band]);
@@ -404,7 +407,7 @@ fn the_witness_proves_on_an_air_of_the_gates() {
         Command::new(compiler)
             .arg(manifest.join("tests/fixtures/plonk.pil"))
             .arg("--field")
-            .arg("bn128")
+            .arg(proofman_pilfflonk::curve::FIELD_NAME)
             .arg("-o")
             .arg(&pilout),
         "pil2com",

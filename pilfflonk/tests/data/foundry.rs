@@ -43,7 +43,8 @@ impl Tools {
 }
 
 /// What `verifyProof` must do with a case: return `true`, return `false`, or revert (the ABI
-/// decoder, on calldata shorter than its arguments). `BadReturn`, a call that returns something
+/// decoder, on calldata shorter than its arguments, or a precompile that failed); `Refuse`, either
+/// of the last two (BLS12-381, where only G1MSM, at the end, checks a point's group). `BadReturn`, a call that returns something
 /// other than a bool, is never what a case must do: the fuzzer's Foundry test reports it, and the
 /// verifier's (`test/PilfflonkVerifier.t.sol`) fails on it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +52,7 @@ pub enum Outcome {
     Accept,
     Reject,
     Revert,
+    Refuse,
     BadReturn,
 }
 
@@ -60,6 +62,7 @@ impl Outcome {
             Outcome::Accept => "accept",
             Outcome::Reject => "reject",
             Outcome::Revert => "revert",
+            Outcome::Refuse => "refuse",
             Outcome::BadReturn => "badreturn",
         }
     }
@@ -69,6 +72,7 @@ impl Outcome {
             "accept" => Outcome::Accept,
             "reject" => Outcome::Reject,
             "revert" => Outcome::Revert,
+            "refuse" => Outcome::Refuse,
             "badreturn" => Outcome::BadReturn,
             other => panic!("an outcome {other}"),
         }
@@ -77,9 +81,16 @@ impl Outcome {
     pub fn of_js(verdict: bool) -> Self {
         if verdict {
             Outcome::Accept
-        } else {
+        } else if proofman_pilfflonk::curve::G1_COFACTOR_ONE {
             Outcome::Reject
+        } else {
+            Outcome::Refuse
         }
+    }
+
+    /// Whether `outcome`, what a call did, is what this case expects.
+    pub fn allows(self, outcome: Outcome) -> bool {
+        self == outcome || (self == Outcome::Refuse && matches!(outcome, Outcome::Reject | Outcome::Revert))
     }
 }
 
@@ -209,7 +220,13 @@ pub fn check_on_foundry(tools: &Tools, dir: &Path, sol: &Path, title: &str, case
     }
     print!("{report}");
     for (case, (outcome, _)) in cases.iter().zip(&outcomes) {
-        assert_eq!(*outcome, case.expected, "{} on {title}", case.label);
+        assert!(
+            case.expected.allows(*outcome),
+            "{} on {title}: {} for {}",
+            case.label,
+            outcome.as_str(),
+            case.expected.as_str()
+        );
     }
     outcomes.into_iter().map(|(_, used)| used).collect()
 }

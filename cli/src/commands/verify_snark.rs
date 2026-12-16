@@ -52,7 +52,7 @@ impl VerifySnark {
                 let info = PublicsInfo::from_file(info)?;
                 let publics: Vec<u64> = serde_json::from_str(&std::fs::read_to_string(publics)?)?;
                 let rootc: [u64; 4] = serde_json::from_str(&std::fs::read_to_string(rootc)?)?;
-                Some(info.snark_public_digest(&publics, &rootc)?)
+                Some(info.snark_public_digest(&publics, &rootc, proofman_pilfflonk::curve::R_DECIMAL)?)
             }
             _ => None,
         };

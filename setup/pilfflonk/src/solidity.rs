@@ -6,9 +6,10 @@
 //! `// @generated <part>` lines, which this module replaces with what it computes from the vkey. It is
 //! snarkjs 0.7.6's fflonk verifier (`templates/verifier_fflonk.sol.ejs`) generalised as the JS
 //! verifier (`pilfflonk/js/src/verify.js`, pilfflonk/docs/verifier.md#js-verifier) generalises
-//! snarkjs's `fflonk_verify.js`, and it accepts exactly the proofs the JS verifier accepts. The
-//! parts:
-//! - the constants: `[τ]₂`, the fixed commitments, `digest mod r` and the roots of unity;
+//! snarkjs's `fflonk_verify.js`, and it accepts exactly the proofs the JS verifier accepts. Over
+//! BLS12-381 its group operations are EIP-2537's (pilfflonk/docs/verifier.md#bls12-381), from
+//! `sol/bls12_381.yul`; over BN254 EIP-196/197's, from `sol/bn254.yul`. The parts:
+//! - the constants: the curve's, `[τ]₂`, the fixed commitments, `digest mod r` and the roots of unity;
 //! - where each value is in the calldata ([`CalldataLayout`]) and in memory;
 //! - the transcript (`challenges.js`, pilfflonk/docs/protocol.md#transcript) and the vkey's
 //!   `qVerifier` (`qverifier.js`), as straight-line Yul;
@@ -31,8 +32,8 @@ use std::fs;
 use std::path::Path;
 
 use num_bigint::BigUint;
-use proofman_pilfflonk::calldata::SELECTOR_BYTES;
-use proofman_pilfflonk::field::r;
+use proofman_pilfflonk::calldata::{POINT_WORDS, SELECTOR_BYTES};
+use proofman_pilfflonk::field::{q, r, FqBytes, FQ_BYTES, G1_BYTES};
 use proofman_pilfflonk::names::evaluation_name;
 use proofman_pilfflonk::{Boundary, CalldataLayout, FrBytes, JsonFile, PolType, Vkey};
 use serde_json::Value;
@@ -45,6 +46,9 @@ pub const VERIFIER_SOL_FILE: &str = "pilfflonk.verifier.sol";
 
 /// The static contract (see the module), whose `// @generated <part>` lines [`contract`] replaces.
 const VERIFIER_SOL: &str = include_str!("sol/verifier_pilfflonk.sol");
+
+/// The curve's Yul parts of the contract, each after a `// @part <name>` line ([`curve_parts`]).
+const CURVE_YUL: &str = if BLS { include_str!("sol/bls12_381.yul") } else { include_str!("sol/bn254.yul") };
 
 /// Bytes of a word of the calldata and of the memory.
 const WORD: u64 = 32;
@@ -59,7 +63,7 @@ fn fail<T>(message: impl Into<String>) -> Result<T, SetupError> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// BN128's scalar field, with num-bigint: the constants the contract embeds
+// The curve's scalar field, with num-bigint: the constants the contract embeds
 // ---------------------------------------------------------------------------------------------
 
 fn fr_pow(base: &BigUint, exponent: u64) -> BigUint {
@@ -75,13 +79,15 @@ fn fr_neg(a: &BigUint) -> BigUint {
     (r() - a) % r()
 }
 
-/// `5^((r−1)/n)`, a primitive `n`-th root of unity for `n | r − 1` (`shplonk.js`, `rootOfUnity`).
+/// `g^((r−1)/n)` for `g` the curve's `ROOT_GENERATOR`, a primitive `n`-th root of unity for
+/// `n | r − 1` (`shplonk.js`, `rootOfUnity`).
 fn root_of_unity(n: &BigUint) -> Result<BigUint, SetupError> {
     let order = r() - 1u32;
     if n == &BigUint::ZERO || &order % n != BigUint::ZERO {
         return fail(format!("there is no root of unity of order {n}: it does not divide r − 1"));
     }
-    Ok(BigUint::from(5u32).modpow(&(order / n), r()))
+    let generator = BigUint::parse_bytes(proofman_pilfflonk::curve::ROOT_GENERATOR.as_bytes(), 10).unwrap_or_default();
+    Ok(generator.modpow(&(order / n), r()))
 }
 
 /// `base^s`, the inverse of `base^|s|` for `s < 0` (`shplonk.js`, `signedPower`).
@@ -97,6 +103,39 @@ fn signed_pow(base: &BigUint, s: i64) -> BigUint {
 // ---------------------------------------------------------------------------------------------
 // The calldata
 // ---------------------------------------------------------------------------------------------
+
+/// `c` as an integer.
+fn fq_of(c: &FqBytes) -> BigUint {
+    BigUint::from_bytes_be(&c.to_be_bytes())
+}
+
+/// Whether the verifier is BLS12-381's, on EIP-2537's precompiles (BN254's, on EIP-196/197's, if not).
+const BLS: bool = FQ_BYTES > WORD as usize;
+
+/// An `Fp` element as the precompiles take it: on BLS12-381 EIP-2537's 64 bytes, the words `hi` (its
+/// top 16 bytes) and `lo`; on BN254 a word.
+fn fp_words(v: &BigUint) -> Vec<String> {
+    if BLS {
+        let lo_mask = (BigUint::from(1u32) << 256u32) - 1u32;
+        vec![format!("0x{:x}", v >> 256u32), format!("0x{:x}", v & lo_mask)]
+    } else {
+        vec![v.to_str_radix(10)]
+    }
+}
+
+/// A G2 point `x.c0, x.c1, y.c0, y.c1` as the pairing takes it: `c0` first on EIP-2537, `c1` first
+/// on EIP-197.
+fn g2_words(c: [BigUint; 4]) -> Vec<String> {
+    let [x0, x1, y0, y1] = c;
+    let order = if BLS { [x0, x1, y0, y1] } else { [x1, x0, y1, y0] };
+    order.iter().flat_map(fp_words).collect()
+}
+
+/// The words of a G1 constant `name`, `name_0, name_1, …`: the arguments of setK and addK.
+fn point_args(name: &str) -> String {
+    let n = 2 * fp_words(&BigUint::ZERO).len();
+    (0..n).map(|w| format!("{name}_{w}")).collect::<Vec<_>>().join(", ")
+}
 
 /// The byte offset of `word` of the `proof` argument in the calldata, after the selector.
 fn calldata_offset(word: u64) -> u64 {
@@ -481,12 +520,12 @@ fn contract(vkey: &Vkey) -> Result<String, SetupError> {
     };
     let mut commitment_of = BTreeMap::new();
     for (c, (i, f)) in layout.iter().enumerate().skip(n_fixed).enumerate() {
-        let name = cd_slot(format!("pF{i}"), 2 * c as u64, format!("[f{i}]_1, stage {}", f.stage));
+        let name = cd_slot(format!("pF{i}"), POINT_WORDS * c as u64, format!("[f{i}]_1, stage {}", f.stage));
         commitment_of.insert(i, name);
     }
     let n_c = cd.n_commitments;
-    cd_slot("pW".into(), 2 * n_c, "[W]_1".into());
-    cd_slot("pWp".into(), 2 * n_c + 2, "[W']_1".into());
+    cd_slot("pW".into(), POINT_WORDS * n_c, "[W]_1".into());
+    cd_slot("pWp".into(), POINT_WORDS * (n_c + 1), "[W']_1".into());
 
     // The evaluations, in the proof's order: the fixed columns' first, each in evMap order.
     let names: HashMap<(PolType, u64), &str> = layout
@@ -548,11 +587,11 @@ fn contract(vkey: &Vkey) -> Result<String, SetupError> {
     // --- checkInput: the points, those the transcript absorbs, the scalars and publics -------
     let mut check_input = Lines::new(16);
     for i in 0..n_c + 2 {
-        check_input.line(format!("checkPointBelongsToBN128Curve({})", calldata_offset(2 * i)));
+        check_input.line(format!("checkPoint({})", calldata_offset(POINT_WORDS * i)));
     }
     check_input.line("// Those the transcript absorbs: the commitments and W (challenges.js).");
     for i in 0..n_c + 1 {
-        check_input.line(format!("checkAbsorbed({})", calldata_offset(2 * i)));
+        check_input.line(format!("checkAbsorbed({})", calldata_offset(POINT_WORDS * i)));
     }
     check_input.line("let r := q");
     check_input.line("let bad := 0");
@@ -695,9 +734,6 @@ fn contract(vkey: &Vkey) -> Result<String, SetupError> {
         .map(|i| (i > 0).then(|| mem.alloc(format!("pInvZt{i}"), 1, format!("Z_T(y) of f{i}, then its inverse"))))
         .collect();
     let p_r: Vec<String> = (0..layout.len()).map(|i| mem.alloc(format!("pR{i}"), 1, format!("r_{i}(y)"))).collect();
-    mem.alloc("pF".into(), 2, "[F]_1".into());
-    mem.alloc("pE".into(), 2, "[E]_1".into());
-    mem.alloc("pJ".into(), 2, "[J]_1".into());
 
     // --- The transcript, challenges.js ----------------------------------------------------
     let mut t = TranscriptCode::default();
@@ -709,7 +745,7 @@ fn contract(vkey: &Vkey) -> Result<String, SetupError> {
     let absorb_stage = |t: &mut TranscriptCode, s: u64| {
         let of_stage: Vec<usize> = committed.iter().filter(|(_, stage)| *stage == s).map(|(i, _)| *i).collect();
         if let Some(first) = of_stage.first() {
-            t.calldata(&commitment_of[first], 2 * WORD * of_stage.len() as u64);
+            t.calldata(&commitment_of[first], G1_BYTES as u64 * of_stage.len() as u64);
         }
     };
     for s in 1..=n_stages {
@@ -735,7 +771,7 @@ fn contract(vkey: &Vkey) -> Result<String, SetupError> {
     }
     t.squeeze("pAlpha");
     t.comment("Step 5: [W]_1; y");
-    t.calldata("pW", 2 * WORD);
+    t.calldata("pW", G1_BYTES as u64);
     t.squeeze("pY");
     let mut compute_challenges = Lines::new(16);
     t.lines.iter().for_each(|line| compute_challenges.line(line));
@@ -813,7 +849,7 @@ fn contract(vkey: &Vkey) -> Result<String, SetupError> {
     // --- The f_i (shplonk.js: openingEvaluations of verify.js, computeR, computeF) ---------
     let mut inv_zt_of_fs = Lines::new(16);
     let mut compute_r = Lines::new(16);
-    let mut compute_fej = Lines::new(16);
+    let mut compute_p = Lines::new(16);
     for (i, f) in layout.iter().enumerate() {
         let set = &root_sets[set_of[i]];
         let t = if f.stage == 0 { PolType::Const } else { PolType::Cm };
@@ -874,28 +910,30 @@ fn contract(vkey: &Vkey) -> Result<String, SetupError> {
                 l.line(format!("mstore({}, acc)", p_r[i]));
             });
         }
-        if i == 0 {
-            compute_fej.line(format!("let zt0 := mload({})", set.p_zt));
-            compute_fej.line(format!("let e := mload({})", p_r[i]));
+        // The term of f_i: a constant of the vkey's, or the calldata's.
+        let term = |op: &str, first: &str, rest: &str| {
             if f.stage == 0 {
-                compute_fej.line(format!("mstore(pF, {commitment}x)"));
-                compute_fej.line(format!("mstore(add(pF, 32), {commitment}y)"));
+                format!("{op}K({first}, {}{rest})", point_args(&commitment))
             } else {
-                compute_fej.line(format!("calldatacopy(pF, {commitment}, 64)"));
+                format!("{op}C({first}, {commitment}{rest})")
             }
+        };
+        if i == 0 {
+            compute_p.line(format!("let zt0 := mload({})", set.p_zt));
+            compute_p.line(format!("let e := mload({})", p_r[i]));
+            compute_p.line(format!("// f{i}"));
+            compute_p.line(format!("let m := {}", term("set", "pP", "")));
             continue;
         }
-        compute_fej.line(format!("// f{i}"));
-        compute_fej.line("alphaPow := mulmod(alphaPow, alpha, q)");
+        compute_p.line(format!("// f{i}"));
+        compute_p.line("alphaPow := mulmod(alphaPow, alpha, q)");
         let p_inv_zt = p_inv_zt[i].as_deref().unwrap_or_default();
-        compute_fej.line(format!("quotient := mulmod(alphaPow, mulmod(zt0, mload({p_inv_zt}), q), q)"));
-        if f.stage == 0 {
-            compute_fej.line(format!("g1_mulAccC(pF, {commitment}x, {commitment}y, quotient)"));
-        } else {
-            compute_fej.line(format!("g1_mulAcc(pF, {commitment}, quotient)"));
-        }
-        compute_fej.line(format!("e := addmod(e, mulmod(quotient, mload({}), q), q)", p_r[i]));
+        compute_p.line(format!("quotient := mulmod(alphaPow, mulmod(zt0, mload({p_inv_zt}), q), q)"));
+        compute_p.line(format!("e := addmod(e, mulmod(quotient, mload({}), q), q)", p_r[i]));
+        compute_p.line(format!("m := {}", term("add", "m", ", quotient")));
     }
+    compute_p.line("// -E = -e·[1]_1");
+    compute_p.line(format!("m := addK(m, {}, sub(q, e))", point_args("G1")));
 
     // --- computeInversions: B = G·ξ^E·Π_i Z_{T_i}(y) and the ξ^(−(t−1)) of the root sets ----
     let mut compute_inversions = Lines::new(16);
@@ -924,19 +962,44 @@ fn contract(vkey: &Vkey) -> Result<String, SetupError> {
         compute_inversions.out += &crt.done();
     }
 
-    // --- The constants: the vkey's, the calldata's and the memory's -------------------------
+    // --- The constants: the curve's, the vkey's, the calldata's and the memory's -----------
     let mut l = Lines::new(4);
+    l.line("// Scalar field size");
+    l.line(format!("uint256 constant q    = {};", r()));
+    if !BLS {
+        l.line("// Base field size");
+        l.line(format!("uint256 constant qf   = {};", q()));
+    }
+    l.line("// The bytes of a coordinate of a point in the calldata");
+    l.line(format!("uint256 constant fqBytes = {FQ_BYTES};"));
+    if BLS {
+        l.line("// The points as the precompiles take them: EIP-2537's, an Fp element as 64 bytes, the");
+        l.line("// words hi (its top 16 bytes) and lo, and an Fp2 element as c0 then c1");
+    } else {
+        l.line("// The points as the precompiles take them: EIP-196/197's, an Fp element a word, and an Fp2");
+        l.line("// element as c1 then c0");
+    }
+    let decimal = |c: &str| BigUint::parse_bytes(c.as_bytes(), 10).unwrap_or_default();
+    let words = |l: &mut Lines, name: &str, words: Vec<String>| {
+        for (w, v) in words.iter().enumerate() {
+            l.line(format!("uint256 constant {name}_{w} = {v};"));
+        }
+    };
+    l.line("// [1]_1");
+    words(&mut l, "G1", proofman_pilfflonk::curve::G1_GENERATOR.map(decimal).iter().flat_map(fp_words).collect());
+    l.line("// [1]_2");
+    words(&mut l, "G2", g2_words(proofman_pilfflonk::curve::G2_GENERATOR.map(decimal)));
+    l.line("");
     let aux = cd.words() - cd.proof_words();
     let aux = if aux > 0 { format!(", then {aux} auxiliary inverses") } else { String::new() };
     l.line(format!("// The vkey with digest {}: `proof` is {} words{aux}", vkey.digest.to_hex(), cd.proof_words()));
     l.line(format!("uint32 constant n = {n_rows}; // Domain size, N = 2^{}", vkey.power));
     l.line(format!("uint256 constant powerW = {}; // xi = xiSeed^powerW", vkey.power_w));
     l.line("");
-    l.line("// Verifier preprocessed input x·[1]_2: the vkey's X_2, [tau]_2");
+    l.line("// -[x]_2, the vkey's X_2 negated: the pairing checks e(P, [1]_2)·e([W'], -[x]_2) = 1");
     let x2 = &vkey.x_2;
-    for (name, v) in [("X2x1", &x2.x[0]), ("X2x2", &x2.x[1]), ("X2y1", &x2.y[0]), ("X2y2", &x2.y[1])] {
-        l.line(format!("uint256 constant {name} = {};", v.to_decimal()));
-    }
+    let neg = |c: &FqBytes| (q() - fq_of(c)) % q();
+    words(&mut l, "NX2", g2_words([fq_of(&x2.x[0]), fq_of(&x2.x[1]), neg(&x2.y[0]), neg(&x2.y[1])]));
     l.line("");
     l.line("// The vkey's digest mod r, the first value of the transcript");
     l.line(format!("uint256 constant DIGEST = {};", vkey.digest.to_fr().to_decimal()));
@@ -944,8 +1007,7 @@ fn contract(vkey: &Vkey) -> Result<String, SetupError> {
         l.line("");
         l.line("// The commitments of the fixed f_i, the vkey's: never the proof's");
         for (index, p) in vkey.fixed_commitments.0.iter().enumerate() {
-            l.line(format!("uint256 constant f{index}x = {};", p.x.to_decimal()));
-            l.line(format!("uint256 constant f{index}y = {};", p.y.to_decimal()));
+            words(&mut l, &format!("f{index}"), [&p.x, &p.y].into_iter().flat_map(|c| fp_words(&fq_of(c))).collect());
         }
     }
     l.line("");
@@ -982,10 +1044,28 @@ fn contract(vkey: &Vkey) -> Result<String, SetupError> {
         ("computeZ", compute_z.done()),
         ("computeInversions", compute_inversions.done()),
         ("computeR", compute_r.done()),
-        ("computeFEJ", compute_fej.done()),
+        ("computeP", compute_p.done()),
         ("checkQPiecesCall", check_q_pieces_call),
     ];
+    let parts: Vec<(&str, String)> = parts.into_iter().chain(curve_parts(CURVE_YUL)?).collect();
     splice(VERIFIER_SOL, &parts)
+}
+
+/// The parts of `src` ([`CURVE_YUL`]): each `// @part <name>` line starts one, up to the next; what
+/// precedes the first is the file's header.
+fn curve_parts(src: &str) -> Result<Vec<(&str, String)>, SetupError> {
+    let mut parts: Vec<(&str, String)> = Vec::new();
+    for line in src.split_inclusive('\n') {
+        if let Some(name) = line.trim().strip_prefix("// @part ") {
+            parts.push((name, String::new()));
+        } else if let Some((_, text)) = parts.last_mut() {
+            text.push_str(line);
+        }
+    }
+    if parts.is_empty() {
+        return fail("the curve's Yul has no part");
+    }
+    Ok(parts)
 }
 
 /// `src` with each `// @generated <part>` line replaced by that part's text, every part exactly once.

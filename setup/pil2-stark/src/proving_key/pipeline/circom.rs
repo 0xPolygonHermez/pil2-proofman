@@ -17,7 +17,7 @@ use super::PipelineCtx;
 pub fn circom_args(prime: Prime, libs: &[String], circom_file: &Path, out_dir: &Path) -> Vec<String> {
     let field = match prime {
         Prime::Goldilocks => &["--prime", "goldilocks"][..],
-        Prime::Bn128 => &["--prime", "bn128", "--inspect", "--wasm"][..],
+        Prime::Bn128 => &["--prime", proofman_pilfflonk::curve::FIELD_NAME, "--inspect", "--wasm"][..],
     };
     let mut a: Vec<String> =
         ["--O1", "--r1cs"].iter().chain(field).chain(&["--c", "--verbose"]).map(|s| s.to_string()).collect();
@@ -240,7 +240,7 @@ mod tests {
             assert!(a.contains(&f.to_string()), "missing {f}: {a:?}");
         }
         let f = circom_args(Prime::Bn128, &libs, Path::new("c.circom"), Path::new("/o"));
-        for x in ["bn128", "--inspect", "--wasm"] {
+        for x in [proofman_pilfflonk::curve::FIELD_NAME, "--inspect", "--wasm"] {
             assert!(f.contains(&x.to_string()), "missing {x}: {f:?}");
         }
     }

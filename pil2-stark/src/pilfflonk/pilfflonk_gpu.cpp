@@ -1,7 +1,6 @@
 // pilfflonk's GPU and its MSMs and NTTs on device data (pilfflonk_gpu.hpp): compiled into the GPU
-// library only (libstarksgpu.a, the Makefile's %_gpu.cpp rule), with g++, as
-// final_snark_proof_gpu.cpp. It calls the GPU entry points of pil2-stark through their C linkage, as
-// plonk_prover_gpu.c.cuh does, and has no kernel of its own.
+// library only (libstarksgpu.a, the Makefile's %_gpu.cpp rule), with g++. It calls
+// the GPU entry points of pil2-stark through their C linkage, and has no kernel of its own.
 #include "pilfflonk_gpu.hpp"
 
 #include <atomic>
@@ -11,15 +10,14 @@
 
 #include "pilfflonk_error.hpp"
 #include "pilfflonk_kernels.hpp"
-#include "../bn128/src/msm/msm_window.hpp"
 
 namespace PilFflonk {
 
 namespace {
 
-using Engine = AltBn128::Engine;
+using Engine = Curve::Engine;
 
-// The device of the GPU path (setGpuDevice): device 0, the PLONK GPU prover's default, until set.
+// The device of the GPU path (setGpuDevice): device 0, CUDA's default, until set.
 std::atomic<int> gpuDevice{0};
 // The GpuKeys alive (holdGpuDevice): their memory is on gpuDevice, which then stays.
 std::atomic<int> gpuKeys{0};
@@ -35,9 +33,8 @@ G1Point msmOnDevice(const void *points, const void *scalars, uint64_t n) {
         Engine::F1Element X, Y, Z;
     } jacobian;
     const DeviceScope device;
-    gpu_plonk_cuda_device_sync();
-    // The faster window (msm_window_points), whose temporaries spparkMsmBytes budgets.
-    msm_bn128_gpu_dev_ptr_window(&jacobian, points, scalars, n, true, msm_window_points(n));
+    pilfflonk_cuda_device_sync();
+    curve_msm_gpu_dev_ptr(&jacobian, points, scalars, n, true);
     // ffiasm's extended Jacobian point: (x, y, zz, zzz) is (x/zz, y/zzz), zz = Z² and zzz = Z³.
     G1Point result;
     result.x = jacobian.X;
@@ -52,14 +49,14 @@ void transformOnDevice(void *data, uint64_t bits, bool inverse) {
     if (bits == 0) {
         return;
     }
-    // As the PLONK GPU prover before each NTT: the data may come from the default stream, and the
+    // Before each NTT: the data may come from the default stream, and the
     // NTT runs on sppark's, which it synchronises before it returns.
     const DeviceScope device;
-    gpu_plonk_cuda_device_sync();
+    pilfflonk_cuda_device_sync();
     if (inverse) {
-        intt_bn128_gpu_dev_ptr(data, static_cast<uint32_t>(bits));
+        curve_intt_gpu_dev_ptr(data, static_cast<uint32_t>(bits));
     } else {
-        ntt_bn128_gpu_dev_ptr(data, static_cast<uint32_t>(bits));
+        curve_ntt_gpu_dev_ptr(data, static_cast<uint32_t>(bits));
     }
 }
 
@@ -82,13 +79,13 @@ void releaseGpuDevice() { gpuKeys.fetch_sub(1); }
 
 DeviceScope::DeviceScope() : previous(pilfflonk_gpu_current_device()), device(gpuDevice.load()) {
     if (previous != device) {
-        gpu_plonk_set_device(device);
+        pilfflonk_cuda_set_device(device);
     }
 }
 
 DeviceScope::~DeviceScope() {
     if (previous != device) {
-        gpu_plonk_set_device(previous);
+        pilfflonk_cuda_set_device(previous);
     }
 }
 
@@ -104,7 +101,7 @@ Gpu::Gpu(uint64_t n, const Fill &fill, void *at) {
     const DeviceScope device;
     owned = at == nullptr;
     if (owned) {
-        gpu_plonk_cuda_malloc(&devicePoints, n * sizeof(G1PointAffine));
+        pilfflonk_cuda_malloc(&devicePoints, n * sizeof(G1PointAffine));
     } else {
         devicePoints = at;
     }
@@ -114,7 +111,7 @@ Gpu::Gpu(uint64_t n, const Fill &fill, void *at) {
     } catch (...) {
         // A constructor that throws runs no destructor.
         if (owned) {
-            gpu_plonk_cuda_free(devicePoints);
+            pilfflonk_cuda_free(devicePoints);
         }
         throw;
     }
@@ -125,7 +122,7 @@ Gpu::~Gpu() {
         return;
     }
     const DeviceScope device;
-    gpu_plonk_cuda_free(devicePoints);
+    pilfflonk_cuda_free(devicePoints);
 }
 
 } // namespace PilFflonk

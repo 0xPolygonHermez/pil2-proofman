@@ -35,7 +35,7 @@ pub fn circuits_bn128() -> PathBuf {
     manifest().join("stark2circom/circom_verifier/circuits.bn128")
 }
 
-/// The `snarkjs` command (`npm install -g snarkjs@0.7.6`), or `$SNARKJS`.
+/// The `snarkjs` command (`npm install -g snarkjs@0.8.0`), or `$SNARKJS`.
 pub fn snarkjs() -> PathBuf {
     std::env::var_os("SNARKJS").map_or_else(|| PathBuf::from("snarkjs"), PathBuf::from)
 }
@@ -45,7 +45,7 @@ pub fn missing_prerequisite() -> Option<String> {
     // snarkjs without arguments prints its help: found is enough.
     match Command::new(snarkjs()).output() {
         Ok(_) => None,
-        Err(e) => Some(format!("{}: {e} (npm install -g snarkjs@0.7.6)", snarkjs().display())),
+        Err(e) => Some(format!("{}: {e} (npm install -g snarkjs@0.8.0)", snarkjs().display())),
     }
 }
 
@@ -89,7 +89,7 @@ pub fn compile_and_witness(dir: &Path, src: &Path, input: &Path) -> (Vec<u8>, Ve
     // --O1 keeps the linear constraints, which are what reach plonk2pil's sum gates.
     run(
         Command::new(circom())
-            .args(["--O1", "--r1cs", "--wasm", "--prime", "bn128", "-l"])
+            .args(["--O1", "--r1cs", "--wasm", "--prime", proofman_pilfflonk::curve::FIELD_NAME, "-l"])
             .arg(circuits_bn128())
             .arg(src)
             .arg("-o")

@@ -12,8 +12,7 @@
 #include <stdexcept>
 #include <vector>
 
-#include "alt_bn128.hpp"
-#include "fft.hpp"
+#include "pilfflonk_curve.hpp"
 #include "pilfflonk_api.hpp"
 #include "pilfflonk_commit.hpp"
 #include "pilfflonk_gpu.hpp"
@@ -28,7 +27,7 @@ namespace PilFflonkTest {
 
 namespace {
 
-using Engine = AltBn128::Engine;
+using Engine = PilFflonk::Curve::Engine;
 using FrElement = Engine::FrElement;
 using G1Point = Engine::G1Point;
 using G1PointAffine = Engine::G1PointAffine;
@@ -332,8 +331,7 @@ void testPackRefusesArguments() {
 // The evaluations on H, in natural order, of the polynomial with these coefficients.
 Column evaluationsOf(const Column &coefs, uint64_t nBits) {
     const uint64_t N = uint64_t(1) << nBits;
-    FFT<Engine::Fr> fft(std::max<uint64_t>(N, 2));
-    const FrElement w = nBits == 0 ? E.fr.one() : fft.root(nBits, 1);
+    const FrElement w = referenceRoot(nBits);
     Column evals(N);
     const std::unique_ptr<Poly> p = polynomial(coefs);
     FrElement x = E.fr.one();
@@ -451,10 +449,10 @@ void encodeColumns(const std::vector<Column> &columns, std::vector<uint8_t> &byt
     }
 }
 
-G1PointAffine decodeG1(const uint8_t bytes[64]) {
+G1PointAffine decodeG1(const uint8_t bytes[G1_BYTES]) {
     G1PointAffine p;
-    E.f1.fromRprLE(p.x, bytes, 32);
-    E.f1.fromRprLE(p.y, bytes + 32, 32);
+    E.f1.fromRprLE(p.x, bytes, PilFflonk::Curve::FQ_BYTES);
+    E.f1.fromRprLE(p.y, bytes + PilFflonk::Curve::FQ_BYTES, PilFflonk::Curve::FQ_BYTES);
     return p;
 }
 
@@ -476,7 +474,7 @@ void testApiCommitFixed() {
     assert(srs != nullptr);
 
     std::vector<uint8_t> bytes;
-    uint8_t out[64];
+    uint8_t out[G1_BYTES];
     for (uint64_t nBits : {0, 2, 4}) {
         const Lde lde(nBits, nBits);
         for (uint64_t k : PACKINGS) {
@@ -496,18 +494,17 @@ void testApiCommitFixed() {
     encodeColumns(zeros, bytes);
     std::memset(out, 0xff, sizeof(out));
     assert(pilfflonk_commit_fixed(srs, 4, 2, bytes.data(), out) == PILFFLONK_OK);
-    const uint8_t infinity[64] = {};
+    const uint8_t infinity[G1_BYTES] = {};
     assert(std::memcmp(out, infinity, sizeof(out)) == 0);
     // The generator: a constant column of ones, whose f is 1.
     encodeColumns({Column(8, E.fr.one())}, bytes);
     assert(pilfflonk_commit_fixed(srs, 3, 1, bytes.data(), out) == PILFFLONK_OK);
-    const Bytes32 one("0000000000000000000000000000000000000000000000000000000000000001");
-    const Bytes32 two("0000000000000000000000000000000000000000000000000000000000000002");
-    assert(std::memcmp(out, one.bytes, 32) == 0 && std::memcmp(out + 32, two.bytes, 32) == 0);
+    const BytesFq x(G1_X_HEX), y(G1_Y_HEX);
+    assert(std::memcmp(out, x.bytes, PilFflonk::Curve::FQ_BYTES) == 0 && std::memcmp(out + PilFflonk::Curve::FQ_BYTES, y.bytes, PilFflonk::Curve::FQ_BYTES) == 0);
 
     // Refusals leave out_g1 as it was.
     encodeColumns({random.column(16), random.column(16), random.column(16)}, bytes);
-    uint8_t untouched[64];
+    uint8_t untouched[G1_BYTES];
     std::memset(out, 0xab, sizeof(out));
     std::memcpy(untouched, out, sizeof(out));
     expectStatus(pilfflonk_commit_fixed(nullptr, 4, 3, bytes.data(), out), PILFFLONK_ERR_INVALID_ARGUMENT,
@@ -517,10 +514,10 @@ void testApiCommitFixed() {
                  "out_g1 is NULL");
     expectStatus(pilfflonk_commit_fixed(srs, 4, 0, bytes.data(), out), PILFFLONK_ERR_INVALID_ARGUMENT,
                  "k = 0: f packs no columns");
-    expectStatus(pilfflonk_commit_fixed(srs, 29, 1, bytes.data(), out), PILFFLONK_ERR_INVALID_ARGUMENT,
-                 "n_bits = 29 exceeds 28");
+    expectStatus(pilfflonk_commit_fixed(srs, PilFflonk::Curve::TWO_ADICITY + 1, 1, bytes.data(), out),
+                 PILFFLONK_ERR_INVALID_ARGUMENT, (nBitsAboveTwoAdicity() + exceedsTwoAdicity()).c_str());
     expectStatus(pilfflonk_commit_fixed(srs, UINT64_MAX, 1, bytes.data(), out), PILFFLONK_ERR_INVALID_ARGUMENT,
-                 "exceeds 28");
+                 exceedsTwoAdicity().c_str());
     // The SRS holds 256 powers: 16 columns of 16 fit, 17 do not; nor does k = 2^64 - 1.
     expectStatus(pilfflonk_commit_fixed(srs, 4, 17, bytes.data(), out), PILFFLONK_ERR_INVALID_ARGUMENT,
                  "f's k·N = 17·16 coefficients exceed the 256 powers [τ^i]₁ of the SRS");
@@ -561,7 +558,7 @@ void testTheGpuCommitsAsTheCpu() {
     const PilFflonk::DeviceBuffer coefs(N_G1 * sizeof(FrElement)), work(N_G1 * sizeof(FrElement)),
         zero(sizeof(uint64_t));
     const uint64_t offset = 0;
-    gpu_plonk_memcpy_h2d(zero.data(), &offset, sizeof(offset));
+    pilfflonk_cuda_memcpy_h2d(zero.data(), &offset, sizeof(offset));
 
     auto affine = [](G1Point p) {
         G1PointAffine a;
@@ -569,7 +566,7 @@ void testTheGpuCommitsAsTheCpu() {
         return std::vector<uint8_t>(reinterpret_cast<uint8_t *>(&a), reinterpret_cast<uint8_t *>(&a) + sizeof(a));
     };
     auto onGpu = [&](const Column &c, uint64_t n) {
-        gpu_plonk_memcpy_h2d(coefs.data(), c.data(), n * sizeof(FrElement));
+        pilfflonk_cuda_memcpy_h2d(coefs.data(), c.data(), n * sizeof(FrElement));
         key.addShiftSums(PilFflonk::shiftSums(cpu, {n}));
         return key.commit(coefs.data(), reinterpret_cast<const uint64_t *>(zero.data()), 1, n, n, work.data());
     };

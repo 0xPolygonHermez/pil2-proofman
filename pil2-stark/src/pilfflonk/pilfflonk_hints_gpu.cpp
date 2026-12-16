@@ -1,6 +1,6 @@
 // The hint columns and im pols of the stages on a key on the GPU (pilfflonk_hints_gpu.hpp): compiled
 // into the GPU library only (the Makefile's %_gpu.cpp rule), with g++. It calls the kernels of
-// pilfflonk_hints.cu and the PLONK GPU prover's helpers (rapidsnark/plonk_prover.cu) through their C
+// pilfflonk_hints.cu and the CUDA runtime's helpers (pilfflonk_device.cu) through their C
 // linkage.
 #include "pilfflonk_hints_gpu.hpp"
 
@@ -107,7 +107,7 @@ void computeStageColumns(const GpuAirKey &air, uint64_t stage, const ProverValue
     FrElement *fixed = elements(base, scratch.fixedValues);
     for (uint64_t k = 0; k < scratch.fixed.size(); ++k) {
         FrElement *column = fixed + k * N;
-        gpu_plonk_memcpy_d2d(column, air.fixedCoefficients() + scratch.fixed[k] * N, N * sizeof(FrElement));
+        pilfflonk_cuda_memcpy_d2d(column, air.fixedCoefficients() + scratch.fixed[k] * N, N * sizeof(FrElement));
         transformOnDevice(column, info.nBits, false);
         values.columns[0][scratch.fixed[k]] = column;
     }
@@ -154,12 +154,12 @@ void computeStageColumns(const GpuAirKey &air, uint64_t stage, const ProverValue
             throw zeroDenominatorError(key, hint, row);
         }
         if (hint.kind == StdHint::Kind::Prod) {
-            gpu_plonk_prefix_scan_multiply(dest, N, work);
+            pilfflonk_gpu_prefix_scan_multiply(dest, N, work);
         } else if (hint.kind == StdHint::Kind::Sum) {
             pilfflonk_gpu_prefix_scan_add(dest, N, work);
         }
     }
-    gpu_plonk_cuda_device_sync();
+    pilfflonk_cuda_device_sync();
     TimerStopAndLogExpr(PILFFLONK_HINT_COLUMNS, stage);
 
     TimerStartExpr(PILFFLONK_IM_POLS, stage);
@@ -167,7 +167,7 @@ void computeStageColumns(const GpuAirKey &air, uint64_t stage, const ProverValue
         const PolMapEntry &p = info.cmPolsMap[id];
         interpreter.calculateExpression(p.expId, trace, values, evaluations(air, stage) + p.stagePos * N);
     }
-    gpu_plonk_cuda_device_sync();
+    pilfflonk_cuda_device_sync();
     TimerStopAndLogExpr(PILFFLONK_IM_POLS, stage);
 }
 

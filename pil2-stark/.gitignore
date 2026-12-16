@@ -1,11 +1,12 @@
 build
-.cuda_arch_stamp
+.cuda_arch_stamp*
 .build_lock
 runtime/*
 !runtime/README.md
 MyLogFile.log
 lib/
-lib-gpu/
+# Each curve builds into lib-<curve>/ and lib-gpu-<curve>/ (Makefile CURVE_SUFFIX).
+lib-*/
 src/goldilocks/CudaArch.mk
 src/goldilocks/build/
 src/goldilocks/build_gpu/

@@ -33,11 +33,11 @@
 //!
 //! [`ExecFile::committed_pols`] applies a file to a circom witness, over either field: the
 //! semantics of the gather the STARK prover runs in C++ over Goldilocks, in the witness library's
-//! `getWitnessTrace` (setup/circom/main.cpp). The pilfflonk wrap runs it over BN128.
+//! `getWitnessTrace` (setup/circom/main.cpp). The pilfflonk wrap runs it over the curve's `Fr`.
 
 use std::path::Path;
 
-use proofman_fields::{Bn128, Field, Goldilocks, PrimeField64, QuotientMap};
+use proofman_fields::{Bls12381, Bn128, Field, Goldilocks, PrimeField64, QuotientMap};
 use rayon::prelude::*;
 
 use crate::{ProofmanError, ProofmanResult};
@@ -206,6 +206,7 @@ macro_rules! wide_exec_field {
 }
 
 wide_exec_field!(Bn128, "BN128");
+wide_exec_field!(Bls12381, "BLS12-381");
 
 /// What an exec file's header says: its version, the width of a coefficient, in version 3 the
 /// r1cs's wire count, and the extents of what follows, and from them where each part lies.

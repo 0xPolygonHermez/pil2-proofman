@@ -215,7 +215,9 @@ impl<F: PlonkField> Air<F> {
         };
         let (field, opening) = match F::PRIME {
             R1csPrime::Goldilocks => (FieldCfg::goldilocks(), Opening::Deep),
-            R1csPrime::Bn128 => (FieldCfg::bn128(), Opening::Shplonk),
+            prime @ (R1csPrime::Bn128 | R1csPrime::Bls12381) => {
+                (FieldCfg::prime(num_bigint::BigUint::from_bytes_le(&prime.modulus_le())), Opening::Shplonk)
+            }
         };
         let every = |e: Expr| Constraint { e, boundary: Boundary::EveryRow, label: String::new() };
         let cs = ConstraintSystem {

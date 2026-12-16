@@ -11,6 +11,8 @@
 //!     --test std_bn128 -- --include-ignored
 //! ```
 
+#![cfg(feature = "bn254")]
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -21,7 +23,7 @@ use pil2_pilout::pilout::{self as pb, operand, SymbolType};
 use pil2_pilout::pilout_proxy::PilOutProxy;
 use proofman_fields::{Bn128, Field, PrimeField};
 use proofman_pilfflonk::global_info::MAX_NBITS;
-use proofman_pilfflonk::{oracle, BN128_R};
+use proofman_pilfflonk::{oracle, R_DECIMAL};
 
 /// The standard 2^28-th root of unity of BN128, `5^((r − 1)/2^28)`.
 const BN128_ROOT_28: &str = "19103219067921713944291392827692070036145651957329286315305642004821462161904";
@@ -180,7 +182,7 @@ fn bn128_r_minus_1_primes(f: &FieldConstants) -> Vec<BigUint> {
 #[test]
 fn bn128_r_is_the_scalar_field_of_bn128() {
     let f = FieldConstants::bn128();
-    assert_eq!(f.prime, big(BN128_R));
+    assert_eq!(f.prime, big(R_DECIMAL));
     assert!(is_probable_prime(&f.prime));
 }
 

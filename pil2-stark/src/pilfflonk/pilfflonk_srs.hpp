@@ -9,7 +9,7 @@
 #include <string>
 #include <vector>
 
-#include "alt_bn128.hpp"
+#include "pilfflonk_curve.hpp"
 
 namespace BinFileUtils {
 class BinFile;
@@ -19,16 +19,16 @@ namespace PilFflonk {
 
 class SrsPowersFile;
 
-using FrElement = AltBn128::Engine::FrElement;
-using G1Point = AltBn128::Engine::G1Point;
-using G1PointAffine = AltBn128::Engine::G1PointAffine;
-using G2PointAffine = AltBn128::Engine::G2PointAffine;
+using FrElement = Curve::Engine::FrElement;
+using G1Point = Curve::Engine::G1Point;
+using G1PointAffine = Curve::Engine::G1PointAffine;
+using G2PointAffine = Curve::Engine::G2PointAffine;
 
 // A point as a snarkjs ptau, a zkey and pilfflonk.srs.bin store it: affine, x‖y, every Fq
-// coordinate in ffiasm's Montgomery form (x·2^256 mod q), little-endian. A G2 coordinate is an Fq2
+// coordinate in ffiasm's Montgomery form (x·2^(8·FQ_BYTES) mod q), little-endian. A G2 coordinate is an Fq2
 // element c0 + c1·u, stored c0‖c1. These are ffiasm's in-memory affine points, byte for byte.
-constexpr uint64_t SRS_G1_BYTES = 64;
-constexpr uint64_t SRS_G2_BYTES = 128;
+constexpr uint64_t SRS_G1_BYTES = 2 * Curve::FQ_BYTES;
+constexpr uint64_t SRS_G2_BYTES = 4 * Curve::FQ_BYTES;
 static_assert(sizeof(G1PointAffine) == SRS_G1_BYTES, "ffiasm's affine G1 point must be the stored one");
 static_assert(sizeof(G2PointAffine) == SRS_G2_BYTES, "ffiasm's affine G2 point must be the stored one");
 
@@ -46,8 +46,8 @@ struct PtauHeader {
     uint64_t nG2; // [τ^i]₂ in section 3
 };
 
-// Reads and checks section 1 of the snarkjs ptau at `path` (4-byte n8q = 32, q in n8q bytes
-// little-endian, which must be BN128's base field modulus, then 4-byte power and ceremonyPower)
+// Reads and checks section 1 of the snarkjs ptau at `path` (4-byte n8q = FQ_BYTES, q in n8q
+// bytes little-endian, which must be the curve's base field modulus, then 4-byte power and ceremonyPower)
 // and the sizes of sections 2 and 3, which must hold whole points. Reads nothing else.
 // Throws IoError if the file cannot be opened or read, FormatError if it is not such a file, and
 // std::runtime_error where ffiasm has no assembly backend.
@@ -80,11 +80,11 @@ G2Error checkG2(const G2PointAffine &p);
 // then each section as u32 id, u64 size in bytes and its contents; integers little-endian), of
 // type "pfsr" and with three sections, the ids of their counterparts in the ptau:
 //
-//   1  header, 88 bytes:
-//        u32  n8q = 32
-//        q    n8q bytes, little-endian: BN128's base field modulus
-//        u32  n8r = 32
-//        r    n8r bytes, little-endian: BN128's scalar field modulus
+//   1  header, 4 + n8q + 4 + n8r + 16 bytes (88 on BN128):
+//        u32  n8q = FQ_BYTES
+//        q    n8q bytes, little-endian: the curve's base field modulus
+//        u32  n8r = FR_BYTES
+//        r    n8r bytes, little-endian: the curve's scalar field modulus
 //        u64  nG1, the points in section 2: 1 <= nG1 <= MAX_SRS_G1
 //        u64  nG2, the points in section 3: 2
 //   2  [τ^i]₁ for i < nG1: nG1 · SRS_G1_BYTES bytes
