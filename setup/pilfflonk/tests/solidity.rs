@@ -367,27 +367,28 @@ fn verify_on_foundry(tools: &Tools, setup: &Setup) {
 
     // What only the calldata can hold, which is no proof (the proof's bytes are canonical): a
     // coordinate x + q, a scalar e + r and, when there are any, a wrong auxiliary inverse, which
-    // verifyProof refuses with false; and calldata one word short, which the ABI decoder reverts.
+    // verifyProof refuses with false (x + q on BLS12-381 maybe in G1MSM, which reverts); and calldata
+    // one word short, which the ABI decoder reverts.
     let layout = CalldataLayout::of(vkey);
     let good = cases[0].calldata.clone();
     let word_at = |word: u64| SELECTOR_BYTES + 32 * word as usize;
     // `add` to the `bytes` big-endian bytes from `word`.
-    let mut calldata_only = |label: &str, word: u64, bytes: usize, add: &BigUint| {
+    let mut calldata_only = |label: &str, word: u64, bytes: usize, add: &BigUint, expected: Outcome| {
         let mut calldata = good.clone();
         let at = word_at(word);
         let value = (BigUint::from_bytes_be(&calldata[at..at + bytes]) + add).to_bytes_be();
         calldata[at..at + bytes].fill(0);
         calldata[at + bytes - value.len()..at + bytes].copy_from_slice(&value);
-        cases.push(Case { label: label.into(), js: None, expected: Outcome::Reject, calldata });
+        cases.push(Case { label: label.into(), js: None, expected, calldata });
     };
-    calldata_only("coordinate x + q", 0, FQ_BYTES, &q());
-    calldata_only("evaluation + r", layout.first_scalar(), 32, &r());
+    calldata_only("coordinate x + q", 0, FQ_BYTES, &q(), Outcome::of_js(false));
+    calldata_only("evaluation + r", layout.first_scalar(), 32, &r(), Outcome::Reject);
     if !layout.aux_rows.is_empty() {
         // 1/(ξ − ω^j) + 1 mod r: below r, and not the inverse.
         let at = word_at(layout.proof_words());
         let aux = BigUint::from_bytes_be(&good[at..at + 32]);
         let one = if aux == r() - 1u32 { r() - aux } else { BigUint::from(1u32) };
-        calldata_only("wrong auxiliary inverse", layout.proof_words(), 32, &one);
+        calldata_only("wrong auxiliary inverse", layout.proof_words(), 32, &one, Outcome::Reject);
     }
     let mut short_calldata = good.clone();
     short_calldata.truncate(good.len() - 32);

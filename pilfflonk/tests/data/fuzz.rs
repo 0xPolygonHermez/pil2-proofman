@@ -74,6 +74,16 @@ fn same_place(check: Check) -> bool {
     !(BLS && matches!(check, Check::CoordinateNotBelowQ | Check::OffCurve | Check::NotInG1))
 }
 
+/// Whether the verifier's `outcome` is the one of `expected`, the check the JS verifier names. A
+/// check it does not make in the same place is either a later `fail()` or G1MSM's revert.
+fn agrees(expected: Check, outcome: Outcome) -> bool {
+    if same_place(expected) {
+        expected.outcome() == outcome
+    } else {
+        matches!(outcome, Outcome::Reject | Outcome::Revert)
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // The checks
 // ---------------------------------------------------------------------------------------------
@@ -112,10 +122,10 @@ pub enum Check {
     Inv,
     /// The pairing (`checkPairing`; `isValidPairing`).
     Pairing,
-    /// A precompile that did not return what it must (`checkPointResult`).
+    /// A precompile that did not return what it must (`checkPointResult`, `checkPairing`): a revert.
     PrecompileResult,
     /// EIP-2537's G1MSM refused a point (`sumP`): a coordinate not below `q`, off the curve or not
-    /// in G1, which the BLS12-381 contract checks there only.
+    /// in G1, which the BLS12-381 contract checks there only. A revert.
     G1Msm,
     /// The call reverted: the ABI decoder, on calldata shorter than the arguments.
     Revert,
@@ -148,7 +158,7 @@ impl Check {
     fn outcome(self) -> Outcome {
         match self {
             Check::Accepted => Outcome::Accept,
-            Check::Revert => Outcome::Revert,
+            Check::Revert | Check::G1Msm | Check::PrecompileResult => Outcome::Revert,
             _ => Outcome::Reject,
         }
     }
@@ -191,7 +201,7 @@ fn site_check(function: &str, ordinal: usize) -> Check {
         ("computeZ", 0) => Check::XiSeedZero,
         ("computeInversions", _) => Check::ZeroZerofier,
         ("checkInv", 0) => Check::Inv,
-        ("checkPointResult", 0) => Check::PrecompileResult,
+        ("checkPointResult", 0) | ("checkPairing", 0) => Check::PrecompileResult,
         _ => panic!("the verifier has a fail() of {function} (#{ordinal}) that the probe does not know: see fuzz.rs"),
     }
 }
@@ -267,12 +277,23 @@ impl Probe {
                 fail_defined += 1;
                 i += 4;
                 continue;
-            } else if text.contains("fail()") {
-                assert_eq!(text, "fail()", "a fail() that is not a statement of its own: {line}");
+            } else if text == "function precompileFailed() {" {
+                // The probe returns where the verifier reverts, as from a fail().
+                let body: Vec<&str> = lines[i + 1..i + 3].iter().map(|l| l.trim()).collect();
+                assert_eq!(body, ["revert(0, 0)", "}"], "precompileFailed() of the template changed");
+                out.push(line.replace("precompileFailed()", "precompileFailed(site)"));
+                out.push(format!("{}    fail(site)", indent(line)));
+                out.push(format!("{}}}", indent(line)));
+                i += 3;
+                continue;
+            } else if text == "fail()" || text == "precompileFailed()" {
                 let ordinal = ordinals.entry(function.clone()).or_insert(0);
                 sites.push(site_check(&function, *ordinal));
                 *ordinal += 1;
-                out.push(line.replace("fail()", &format!("fail({})", sites.len())));
+                let call = text.trim_end_matches("()");
+                out.push(line.replace(text, &format!("{call}({})", sites.len())));
+            } else if text.contains("fail()") || text.contains("precompileFailed()") {
+                panic!("a fail() that is not a statement of its own: {line}");
             } else if text == "mstore(0x40, lastMem)" {
                 // The body's first statement: the memory is the constants' up to lastMem, and the
                 // probe's words go after it.
@@ -1565,6 +1586,7 @@ pub fn run_key(tools: &Tools, key: &FuzzKey, honest: &[Honest], n: usize, seed: 
             let solidity = match (run.outcome, &run.probe) {
                 (Outcome::Revert, None) => Check::Revert,
                 (Outcome::Accept | Outcome::Reject, Some(words)) => probe.check(words),
+                (Outcome::Revert, Some(words)) if probe.check(words).outcome() == Outcome::Revert => probe.check(words),
                 _ => {
                     report.problems.push(format!(
                         "{}, {} ({}): the verifier's call {} and the probe's {}",
@@ -1581,9 +1603,7 @@ pub fn run_key(tools: &Tools, key: &FuzzKey, honest: &[Honest], n: usize, seed: 
             let mut problems = Vec::new();
             match expected {
                 None => problems.push("a message of the JS verifier names no check"),
-                Some(expected) if expected.outcome() != run.outcome => {
-                    problems.push("DISAGREEMENT: the outcomes differ")
-                }
+                Some(expected) if !agrees(expected, run.outcome) => problems.push("DISAGREEMENT: the outcomes differ"),
                 Some(expected) if expected != solidity && same_place(expected) => {
                     problems.push("the checks that refused it differ")
                 }
@@ -1598,7 +1618,7 @@ pub fn run_key(tools: &Tools, key: &FuzzKey, honest: &[Honest], n: usize, seed: 
             if solidity == Check::Pairing && run.gas * PAIRING_GAS.1 < honest_gas * PAIRING_GAS.0 {
                 problems.push("refused by the pairing for less than 90 % of the gas of the honest proof");
             }
-            let agree = expected.is_some_and(|e| e.outcome() == run.outcome);
+            let agree = expected.is_some_and(|e| agrees(e, run.outcome));
             report.families.entry(case.family).or_default().add(solidity, agree, run.gas);
             if !problems.is_empty() {
                 if !agree {

@@ -99,8 +99,10 @@ closed forms of the Lagrange denominators ([Closed forms](#closed-forms)); and t
 `0x07` and `0x08`. It departs from snarkjs where the JS verifier does: a list of `f_i` with their `k`
 and offsets, the `qVerifier`, and the challenges of `numChallenges`; and where it sums the opening:
 `computeP` adds every term into one point `P = F − E − J + y·[W']`, the negations in the scalars, and
-the pairing takes `−[x]_2`, a constant, so the contract never negates a point. Four Yul functions per
-curve, `setC`/`setK`/`addC`/`addK` (and `sumP`), are the only difference between the curves there. Every step names the JS function
+the pairing takes `−[x]_2`, a constant, so the contract never negates a point. The curves differ in
+`checkPoint` and in how P is summed: BN254's `checkPointResult`, `setC`, `setK`, `addC`, `addK` and an
+empty `sumP` with ecMul and ecAdd; BLS12-381's `g1FromCalldata`, `store4`, `setC`, `setK`, `addC`,
+`addK` and `sumP` with one G1MSM; and in `checkPairing`'s precompile. Every step names the JS function
 it does, so the two can be read side by side. The old system's two contracts, `PilFflonkVerifier` and
 shplonkjs's `ShPlonkVerifier`, called with `staticcall`, are the structural reference for `computeQ`
 and for the roots shared between `f` of the same shape; here there is one contract, as in snarkjs.
@@ -108,8 +110,10 @@ and for the roots shared between `f` of the same shape; here there is one contra
 **Interface**, `FflonkVerifier`'s: `verifyProof(bytes32[W] calldata proof, uint256[P] calldata
 pubSignals) public view returns (bool)`, with `P = nPublic` and `W` fixed by the vkey
 ([formats.md#calldata](formats.md#calldata)). With no publics there is no `pubSignals`. A proof that
-does not verify, or malformed values, returns `false`, as snarkjs; only calldata shorter than the
-arguments reverts, in Solidity's ABI decoder.
+does not verify, or malformed values, returns `false`, as snarkjs. It reverts on calldata shorter
+than the arguments, in Solidity's ABI decoder, and when a precompile fails (`precompileFailed`): out
+of gas, missing on the chain, or, on BLS12-381, G1MSM refusing a point. Running out of gas is then
+no verdict, and `eth_estimateGas` finds a limit that suffices.
 
 **Compilation.** With the optimizer at 200 runs (the tests' `foundry.toml`), solc 0.8.37 compiles it
 with no warning. The contract uses `shr` (Constantinople) and the Byzantium precompiles, with
@@ -189,12 +193,12 @@ scalar half (transcript, `Z_H`, `Q(ξ)`, inversions, `r_i(y)`) is unchanged, as 
   (`checkAbsorbed`) reads the top 64 bits of each 48-byte coordinate.
 - **Gas of a failed call.** A precompile that refuses its input burns all the gas it is given, and
   the contract gives G1MSM and the pairing all of it but 2,000, as BN254's precompiles: a proof with a
-  point outside G1 costs its sender about 63/64 of the gas limit. A bound at today's prices would make
+  point outside G1 reverts and costs its sender about 63/64 of the gas limit. A bound at today's prices would make
   the contract, which cannot change, refuse every honest proof after a repricing or on a chain that
   charges more.
 
-**Gas.** About 7 % more than BN254 on the same key, and 20 % more calldata (3 words a point, not 2):
-Fibonacci 182,843 (BN254: 170,160), `all_sum` 224,409 (208,296), `signed_unpacked_d2` 307,880; the
+**Gas.** About 8 % more than BN254 on the same key, and 20 % more calldata (3 words a point, not 2):
+Fibonacci 183,185 (BN254: 170,067), `all_sum` 224,845 (208,359), `signed_unpacked_d2` 309,139; the
 code is the same size. The tests of [Tests](#tests) and the differential fuzzer run on both curves; on
 BLS12-381 the fuzzer compares only the verdict of a coordinate not below q, a point off the curve
 or one not in G1, which the contract leaves to the G1MSM precompile.
@@ -355,14 +359,15 @@ outside G1; two scalars or two points swapped; a public (`+ 1`, random, `p + r`,
 - **What is compared.** The JS verdict (`verify()` of `verify.js`, in batches, one Node process per
   round: `pilfflonk/tests/data/js_batch.mjs`), the checks only the calldata has (each auxiliary inverse
   `1/(ξ − ω^j)` and below `r`; short calldata reverts), what `verifyProof` does on Foundry (`true`,
-  `false`, or a revert only for short calldata), and **the check that refuses each case**, which the JS
+  `false`, or a revert: short calldata, or on BLS12-381 a point G1MSM refuses), and **the check that refuses each case**, which the JS
   message and a probe of the contract must name alike. The probe is an instrumented copy of the
-  generated contract that the test writes (never the generator): each `fail` says where it is, and the
+  generated contract that the test writes (never the generator): each `fail` and `precompileFailed` says where it is (returning where the contract reverts), and the
   body records the gas left after each step. Each family must reach the checks it aims at, and a case
   refused by the pairing must cost at least 90 % of the honest proof's gas.
 - **Runs.** 403 cases by default (31 per key) in 37 s with the setups; 10,400 (`PILFFLONK_FUZZ_CASES=10400`)
   in 94 s. Foundry runs in rounds of 250 cases, without isolation. **No discrepancy**: every verdict
-  and every refusing check agree, the contract only reverts on short calldata, and it accepts no
+  and every refusing check agree, the contract reverts only on short calldata and on a point G1MSM
+  refuses, and it accepts no
   mutated proof (the accepted cases of the length family are honest proofs with trailing bytes). Three
   checks are out of reach: `xiSeed = 0` and `Z_T(y) = 0` need the transcript to give one value
   (probability about `2^−254`), and the precompiles' answers only fail on a chain without EIP-196 and
@@ -372,7 +377,7 @@ outside G1; two scalars or two points swapped; a public (`+ 1`, random, `p + r`,
 
 Foundry v1.8.3 and solc 0.8.37, pinned and installed outside the repository. The tests find them at
 `PILFFLONK_FORGE` and `PILFFLONK_SOLC`, as the compiler at `PIL2C_EXEC`, and are `#[ignore]` without
-them, so a `cargo test` without Foundry passes; CI's `test-pilfflonk-bn254` installs both. The
+them, so a `cargo test` without Foundry passes; CI's `test-pilfflonk-bls12381` and `test-pilfflonk-bn254` install both. The
 Foundry project has no `forge-std`: its tests declare the cheatcodes they use. `foundry.toml` sets
 `offline = true` and `solc = "0.8.37"`, and the tests give the compiler's path with
 `FOUNDRY_SOLC=$PILFFLONK_SOLC`, so Foundry downloads nothing.

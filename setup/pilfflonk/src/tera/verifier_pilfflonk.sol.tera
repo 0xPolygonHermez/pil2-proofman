@@ -78,6 +78,12 @@ contract PilfflonkVerifier {
                 return(0, 0x20)
             }
 
+            // A precompile failed (out of gas, missing, or refusing its input): a revert, not false,
+            // so that running out of gas there is no verdict and eth_estimateGas finds the limit.
+            function precompileFailed() {
+                revert(0, 0)
+            }
+
             // elements.js, frFromObject: every scalar below r. bad is whether one is not, accumulated
             // over them without a branch each.
             function checkFields(bad) {
@@ -410,7 +416,7 @@ contract PilfflonkVerifier {
             function sumP(pP, m) {
                 let success := staticcall(sub(gas(), 2000), 0x0c, pP, sub(m, pP), pP, 128)
                 if iszero(and(success, eq(returndatasize(), 128))) {
-                    fail()
+                    precompileFailed()
                 }
             }
 {%- else %}
@@ -419,7 +425,7 @@ contract PilfflonkVerifier {
             // succeeds and returns nothing.
             function checkPointResult(success) {
                 if iszero(and(success, eq(returndatasize(), 64))) {
-                    fail()
+                    precompileFailed()
                 }
             }
 
@@ -509,8 +515,11 @@ contract PilfflonkVerifier {
                 mstore(add(m, 288), NX2_3)
                 let success := staticcall(sub(gas(), 2000), 8, pP, 384, pP, 0x20)
 {%- endif %}
+                if iszero(and(success, eq(returndatasize(), 0x20))) {
+                    precompileFailed()
+                }
                 // The precompile's answer, 32 bytes, is 1 (snarkjs takes any non-zero word).
-                isOk := and(and(success, eq(returndatasize(), 0x20)), eq(mload(pP), 1))
+                isOk := eq(mload(pP), 1)
             }
 
             mstore(0x40, lastMem)
