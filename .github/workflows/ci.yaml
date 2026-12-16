@@ -409,7 +409,9 @@ jobs:
             -p pil2-stark-setup --test setup_pilfflonk -- --ignored --test-threads 2
 
       - name: setup-pilfflonk (with the Solidity verifier on Foundry)
-        run: cargo test --release --features "$CARGO_FEATURES" -p pilfflonk-setup -- --ignored --test-threads 2
+        run: |
+          cargo test --release --features "$CARGO_FEATURES,pilfflonk-setup/bn254" -p pilfflonk-setup \
+            -- --ignored --test-threads 2
 
       - name: The fixtures' witness libraries and the wrap's witness
         run: |
@@ -426,6 +428,13 @@ jobs:
         run: |
           cargo test --release --features "$CARGO_FEATURES" -p pil2-stark-recurser -p proofman-starks-lib-c \
             --test plonk2pil_bn128 --test range_check_bn128 -- --test-threads 2
+
+      # The workspace's cargo test runs these over BLS12-381 only: the tests that are not #[ignore]d
+      # of the crates with a BN254 part, those under `cfg(feature = "bn254")` included.
+      - name: The tests that are not ignored, over BN254
+        run: |
+          cargo test --release --features "$CARGO_FEATURES,proofman-cli/bn254" -p proofman-pilfflonk \
+            -p proofman-starks-lib-c -p pilfflonk-setup -p proofman-cli -- --test-threads 2
 
       - name: pilfflonk check and verify
         run: |
