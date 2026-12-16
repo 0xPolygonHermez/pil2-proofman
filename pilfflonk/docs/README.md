@@ -89,8 +89,8 @@ proofman-setup compile-pil -p <program.pil> -o <program.pilout> -I <std dir> --f
 build with the `bn254` feature. Any other name is refused (`curve::FIELD_NAME` is the build's).
 
 The compiler must have `--field` and know `bls12381`. setup/pil2-stark's `package.json` takes it
-from pil2-compiler's branch `develop-0.15.0`, which also encodes field values of 64 bits and more
-correctly (`bls12381` is pending upstream). `PIL2C_EXEC` names another. One without `--field`, such as `develop-0.14.0`'s, ignores
+from pil2-compiler's branch `feature/generic-field` (its PR #116, until it merges), which also encodes
+field values of 64 bits and more correctly. `PIL2C_EXEC` names another. One without `--field`, such as `develop-0.14.0`'s, ignores
 it and compiles over Goldilocks; setup-pilfflonk then refuses the pilout, saying so. With
 `--field bls12381`, the pilout's `baseField` is `r`. The fixed columns are in the pilout, or, with
 `-u <dir> --fixed-to-file`, in `<dir>/<air>.fixed`, each value four 64-bit
@@ -339,7 +339,7 @@ witnesses only: the prover's arithmetic is ffiasm's.
 
 | Component | Where | Language | What it does |
 |---|---|---|---|
-| Compiler | `pil2-compiler`, branch `develop-0.15.0` (`setup/pil2-stark/package.json`) | JS | the pilout over the curve's `Fr` |
+| Compiler | `pil2-compiler`, branch `feature/generic-field` (`setup/pil2-stark/package.json`) | JS | the pilout over the curve's `Fr` |
 | Std constants | `pil2-components/lib/std/pil/{bls12381,bn128}.pil` | PIL | `GEN` and `k_coset` over each curve |
 | Symbolic passes | `pil-info`, `setup/pil-info/` | Rust | the STARK's passes, parameterised by the field (`PilInfoCfg`); the `"chps"` container; temporaries; `globalConstraints.json` |
 | Setup | `pilfflonk-setup`, `setup/pilfflonk/` | Rust | validation, layout, bytecode, keys, `provingKey/`, digest, Solidity |
