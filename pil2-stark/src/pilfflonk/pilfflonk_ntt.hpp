@@ -47,9 +47,9 @@ inline void frSub(FrElement &out, const FrElement &a, const FrElement &b) {
     }
 }
 
-// A cache-blocked radix-2 NTT over Fr with ffiasm's roots (ω_n = g^((r−1)/n), Montgomery
-// form), for sizes up to 2^maxBits: the transforms of ffiasm's FFT, bit for bit. Its functions
-// only read it, and may run concurrently.
+// A cache-blocked radix-2 NTT over Fr with pilfflonk's roots (ω_n = g^((r−1)/n) for
+// g = Curve::ROOT_GENERATOR, Montgomery form), for sizes up to 2^maxBits: on BN254, the transforms
+// of ffiasm's FFT, bit for bit. Its functions only read it, and may run concurrently.
 class Ntt {
 public:
     explicit Ntt(uint64_t maxBits);

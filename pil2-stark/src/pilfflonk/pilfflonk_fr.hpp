@@ -50,12 +50,12 @@ bool batchInverse(FrElement *out, const FrElement *values, uint64_t n);
 bool dividesRMinusOne(uint64_t n);
 
 // g^((r − 1)/n) for g = Curve::ROOT_GENERATOR, a primitive n-th root of unity, for n dividing r − 1:
-// w_k for n = k and ω_{kN} for n = kN (pilfflonk/docs/protocol.md#roots). g is the generator
-// ffiasm's FFT and ffjavascript raise, so ω_N is the generator of H they use. Throws
-// std::invalid_argument unless n divides r − 1.
+// w_k for n = k and ω_{kN} for n = kN (pilfflonk/docs/protocol.md#roots). On BN254 g is the
+// generator ffiasm's FFT and ffjavascript raise, so ω_N is the generator of H they use; on BLS12-381
+// they raise 5, not g. Throws std::invalid_argument unless n divides r − 1.
 FrElement rootOfUnityOfOrder(uint64_t n);
 
-// ω_{2^nBits}: ffiasm's root of unity of order 2^nBits, g^((r − 1)/2^nBits)
+// ω_{2^nBits}: the root of unity of order 2^nBits, g^((r − 1)/2^nBits)
 // (pilfflonk/docs/protocol.md#notation). Throws std::invalid_argument for nBits > MAX_NBITS_EXT.
 FrElement rootOfUnity(uint64_t nBits);
 

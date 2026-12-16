@@ -233,8 +233,9 @@ macro_rules! mont4_field {
             /// `r − 1 = 2^TWO_ADICITY · odd`.
             pub const TWO_ADICITY: usize = $crate::mont4::two_adicity(&Self::MODULUS);
 
-            /// `W[i] = GENERATOR^((r − 1)/2^i)`, a primitive `2^i`-th root of unity: the root of
-            /// ffjavascript's `Fr.w[i]` and of ffiasm's FFT.
+            /// `W[i] = GENERATOR^((r − 1)/2^i)`, a primitive `2^i`-th root of unity. On `Bn128` the
+            /// root of ffjavascript's `Fr.w[i]` and of ffiasm's FFT, which raise the smallest
+            /// quadratic non-residue, 5; `Bls12381`'s `GENERATOR` is 7, as 5 is a cube there.
             pub const W: [Self; Self::TWO_ADICITY + 1] = {
                 let mut w = [Self::ZERO; Self::TWO_ADICITY + 1];
                 let r_minus_1 = $crate::mont4::sub(&Self::MODULUS, &[1, 0, 0, 0]);

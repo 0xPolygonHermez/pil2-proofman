@@ -236,17 +236,19 @@ The code cites these rules by name:
 - **Recomputed, not kept.** What the host rarely needs is not kept for it: the fixed columns'
   evaluations on `H` are computed from their coefficients when a check asks for them.
 - **Copies on demand.** What the host asks for of the device's data is copied when it asks, and
-  once. The MSMs and the NTTs are the GPU entry points pil2-stark has, called as the PLONK GPU prover
-calls them (`rapidsnark/plonk_prover_gpu.c.cuh`):
+  once. The MSMs and the NTTs are the curve's sppark entry points, which `pilfflonk/curves/<curve>_gpu.hpp`
+names `curve_msm_gpu_dev_ptr`, `curve_ntt_gpu_dev_ptr` and `curve_intt_gpu_dev_ptr`:
 
-- `msm_bn128_gpu_dev_ptr` (`bn128/src/msm/msm_bn128.cu`, sppark's Pippenger) with `montgomery = true`,
-  on the device's copy of the SRS's powers;
-- `ntt_bn128_gpu_dev_ptr` and `intt_bn128_gpu_dev_ptr` (`bn128/src/ntt/ntt_bn128.cu`, sppark's NTT), in
-  natural order in and out;
-- the PLONK prover's helpers (`rapidsnark/plonk_prover.cu`): device memory, copies, its tables of
-  powers (`pilfflonk_gpu_power_tables_async`), its running product
-  (`pilfflonk_gpu_prefix_scan_multiply`) and its exact division by `X − β`
-  (`pilfflonk_gpu_div_zerofier`), and sppark's `cuda_available` to know whether there is a GPU.
+- the MSM, sppark's Pippenger, with `montgomery = true`, on the device's copy of the SRS's powers:
+  `msm_bls12_381_gpu_dev_ptr` (`bls12_381/gpu/msm_bls12_381.cu`), or on BN254
+  `msm_bn128_gpu_dev_ptr_window` (`bn128/src/msm/msm_bn128.cu`);
+- the NTT and its inverse, sppark's, in natural order in and out: `ntt_bls12_381_gpu_dev_ptr` and
+  `intt_bls12_381_gpu_dev_ptr` (`bls12_381/gpu/ntt_bls12_381.cu`), or on BN254 `ntt_bn128_gpu_dev_ptr`
+  and `intt_bn128_gpu_dev_ptr` (`bn128/src/ntt/ntt_bn128.cu`);
+- pilfflonk's helpers: device memory and copies (`pilfflonk_device.cu`); its tables of powers
+  (`pilfflonk_gpu_power_tables_async`), its running product (`pilfflonk_gpu_prefix_scan_multiply`)
+  and its exact division by `X − β` (`pilfflonk_gpu_div_zerofier`), in `pilfflonk_field_kernels.cu`;
+  and sppark's `cuda_available` to know whether there is a GPU.
 
 The elementwise work around them is pilfflonk's own kernels (`pilfflonk_kernels.cu`,
 `pilfflonk_lde.cu`, `pilfflonk_expressions.cu`, `pilfflonk_hints.cu`, `pilfflonk_shplonk.cu`), each

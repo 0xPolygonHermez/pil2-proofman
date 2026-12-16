@@ -78,7 +78,7 @@ struct DeviceBytes {
 // - curve_msm_gpu_dev_ptr (sppark's Pippenger), with montgomery = true:
 //   the scalars go as ffiasm keeps them, in Montgomery form, and the result is sppark's Jacobian
 //   point, whose X/Z² and Y/Z³ are ffiasm's x/zz and y/zzz (multiExponentiationGPU_devptr);
-// - curve_ntt_gpu_dev_ptr and curve_intt_gpu_dev_ptr (sppark's NTT), in natural order in and out. sppark's roots are ffiasm's, ω_{2^k} = g^((r-1)/2^k) for
+// - curve_ntt_gpu_dev_ptr and curve_intt_gpu_dev_ptr (sppark's NTT), in natural order in and out. sppark's roots are Ntt's (pilfflonk_ntt.hpp), ω_{2^k} = g^((r-1)/2^k) for
 //   g = Curve::ROOT_GENERATOR, in the same Montgomery form (on BN128 ntt/parameters/alt_bn128.h), and
 //   its inverse scales by 1/2^k, as ffiasm's ifft;
 // - pilfflonk_cuda_malloc and _free, pilfflonk_cuda_memcpy_h2d, pilfflonk_cuda_device_sync and

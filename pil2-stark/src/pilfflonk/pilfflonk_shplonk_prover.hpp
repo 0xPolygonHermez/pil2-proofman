@@ -82,10 +82,10 @@ struct ShplonkProof {
 // ShPlonkProver orchestration (shplonk.cpp) for an arbitrary ordered list of packed f_i, each with
 // its own k and signed offsets, on rapidsnark's Polynomial and pack() and Srs::commit.
 //
-// The roots (derived, not stored; pilfflonk/docs/protocol.md#roots): w_k = 5^((r-1)/k), and for
-// offset s the k roots of f are x_j = xiSeed^(powerW/k) · ω_{kN}^s · w_k^j, j < k: the x with
-// x^k = ξ·ω_N^s, where ω_{kN} = 5^((r-1)/(kN)) (so ω_{kN}^k = ω_N, the generator of H that ffiasm's
-// FFT uses). T_i is the union of the roots of f_i's offsets, offset-major: T_i[m·k + j] is x_j of
+// The roots (derived, not stored; pilfflonk/docs/protocol.md#roots): w_k = g^((r-1)/k) for
+// g = Curve::ROOT_GENERATOR, and for offset s the k roots of f are x_j = xiSeed^(powerW/k) ·
+// ω_{kN}^s · w_k^j, j < k: the x with x^k = ξ·ω_N^s, where ω_{kN} = g^((r-1)/(kN)) (so
+// ω_{kN}^k = ω_N, the generator of H, rootOfUnityOfOrder). T_i is the union of the roots of f_i's offsets, offset-major: T_i[m·k + j] is x_j of
 // offset O_i[m].
 //
 // The opening (pil-fflonk's convention, shplonk.cpp:83-101, 263-270, at the version of

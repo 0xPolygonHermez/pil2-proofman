@@ -9,9 +9,11 @@ What the setup, the prover and the verifiers compute, normatively. The file form
   `r` is the order of its groups and `Fr` its scalar field; `q` is the modulus of the base field
   `Fq`. Every value of a polynomial is in `Fr`. `TWO_ADICITY` is `v₂(r − 1)`: 32 on BLS12-381, 28 on
   BN254.
-- An AIR has `N = 2^nBits` rows and `H = ⟨ω_N⟩`. The roots of unity are ffiasm's and ffjavascript's:
+- An AIR has `N = 2^nBits` rows and `H = ⟨ω_N⟩`. The roots of unity are
   `ω_k = g^((r−1)/k)` for every `k` that divides `r − 1`, with `g` the curve's `ROOT_GENERATOR`: 7 on
   BLS12-381 (sppark's, so that the CPU and the GPU agree bit for bit; 5 is a cube there), 5 on BN254.
+  ffiasm's FFT and ffjavascript's `Fr.w` raise the smallest quadratic non-residue, 5 on both curves,
+  so their roots are these on BN254 only.
   `r − 1 = 2^TWO_ADICITY · odd`, so no domain of roots of unity, and no trace, has more than
   `2^TWO_ADICITY` points.
 - `[x]₁ = x·G1` and `[x]₂ = x·G2`. The SRS is `[τ^i]₁`, `[1]₂` and `[τ]₂`, from a snarkjs ptau.
@@ -169,7 +171,7 @@ by stage, by lexicographic `O` and by input order. Where the JS throws, the setu
 
 ### Roots
 
-- `w_k = 5^((r−1)/k)`.
+- `w_k = ω_k = g^((r−1)/k)`, with `g` the curve's `ROOT_GENERATOR` ([Notation](#notation)).
 - `powerW` is the least common multiple of the `k` of every `f_i`, and `ξ = xiSeed^powerW`.
 - For an offset `s`, the `k` roots of `f_i` are the `x` with `x^k = ξ·ω_N^s`:
   `x_j = xiSeed^(powerW/k) · ω_{kN}^s · w_k^j` for `j < k`. Negative `s` included.
@@ -427,10 +429,10 @@ does when `hintFieldNameAirgroupVal` is empty. A denominator of 0 on some row is
 
 pil-fflonk divides by `Z_H` in coefficient form. The zerofiers of the domains need a pointwise
 division instead, so `Q` is evaluated on an extended coset `g·H'`, `H' = ⟨ω_{N'}⟩`, `N' = 2^nBitsExt`.
-The shift is `g = 5`, the smallest quadratic non-residue, which is ffiasm's FFT `nqr` and the
-generator of the roots: it is in no subgroup of order `2^k`, so `g·H'` does not meet `H`. ffiasm's FFT
-has no coset API, so the LDE multiplies the coefficients by the powers of `g` before the FFT. The shift
-is the prover's own: the verifier never sees it.
+The shift is `g = 5`, the smallest quadratic non-residue on both curves and ffiasm's FFT `nqr` (not
+the `ROOT_GENERATOR` of [Notation](#notation) on BLS12-381): it is in no subgroup of order `2^k`, so
+`g·H'` does not meet `H`. ffiasm's FFT has no coset API, so the LDE multiplies the coefficients by the
+powers of `g` before the FFT. The shift is the prover's own: the verifier never sees it.
 
 ### Q in parts
 
