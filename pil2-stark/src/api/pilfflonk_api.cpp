@@ -156,7 +156,7 @@ bool decodeScalars(const uint8_t *bytes, uint64_t n, std::vector<PilFflonk::FrEl
            PilFflonk::AbsorbError::None;
 }
 
-// Writes the n points to `out`, 64 bytes each (encodeG1).
+// Writes the n points to `out`, G1_BYTES each (encodeG1).
 void encodePoints(const std::vector<PilFflonk::G1Point> &points, uint8_t *out) {
     for (size_t i = 0; i < points.size(); ++i) {
         PilFflonk::encodeG1(points[i], out + i * PilFflonk::G1_BYTES);
@@ -263,7 +263,7 @@ int pilfflonk_transcript_absorb(void *transcript, const uint8_t *data, uint64_t 
     });
 }
 
-int pilfflonk_transcript_squeeze(void *transcript, uint8_t out[32]) {
+int pilfflonk_transcript_squeeze(void *transcript, uint8_t out[PILFFLONK_FR_BYTES]) {
     const char *function = __func__;
     return guard(function, [&] {
         if (transcript == nullptr) {
@@ -331,7 +331,7 @@ int srsG2(const char *function, const PilFflonk::Srs &srs, uint64_t i, uint8_t *
 
 } // namespace
 
-int pilfflonk_srs_g2(const void *srs, uint64_t i, uint8_t out_g2[128]) {
+int pilfflonk_srs_g2(const void *srs, uint64_t i, uint8_t out_g2[PILFFLONK_G2_BYTES]) {
     const char *function = __func__;
     return guard(function, [&] {
         if (srs == nullptr) {
@@ -341,7 +341,7 @@ int pilfflonk_srs_g2(const void *srs, uint64_t i, uint8_t out_g2[128]) {
     });
 }
 
-int pilfflonk_g2_check(const uint8_t g2[128]) {
+int pilfflonk_g2_check(const uint8_t g2[PILFFLONK_G2_BYTES]) {
     const char *function = __func__;
     return guard(function, [&] {
         if (g2 == nullptr) {
@@ -375,7 +375,8 @@ int pilfflonk_g2_check(const uint8_t g2[128]) {
     });
 }
 
-int pilfflonk_commit_fixed(const void *srs, uint64_t n_bits, uint64_t k, const uint8_t *evals, uint8_t out_g1[64]) {
+int pilfflonk_commit_fixed(const void *srs, uint64_t n_bits, uint64_t k, const uint8_t *evals,
+                           uint8_t out_g1[PILFFLONK_G1_BYTES]) {
     const char *function = __func__;
     return guard(function, [&] {
         if (srs == nullptr) {
@@ -616,7 +617,7 @@ int pilfflonk_ctx_n_bits_ext(const void *ctx, uint64_t airgroup_id, uint64_t air
     });
 }
 
-int pilfflonk_ctx_srs_g2(const void *ctx, uint64_t i, uint8_t out_g2[128]) {
+int pilfflonk_ctx_srs_g2(const void *ctx, uint64_t i, uint8_t out_g2[PILFFLONK_G2_BYTES]) {
     const char *function = __func__;
     return guard(function, [&] {
         if (ctx == nullptr) {
@@ -930,7 +931,7 @@ int pilfflonk_opening_evaluations(const void *opening, uint64_t n, uint8_t *out)
     });
 }
 
-int pilfflonk_opening_q(const void *opening, uint64_t instance, uint8_t out[32]) {
+int pilfflonk_opening_q(const void *opening, uint64_t instance, uint8_t out[PILFFLONK_FR_BYTES]) {
     const char *function = __func__;
     return guard(function, [&] {
         if (opening == nullptr) {
@@ -944,8 +945,9 @@ int pilfflonk_opening_q(const void *opening, uint64_t instance, uint8_t out[32])
     });
 }
 
-int pilfflonk_opening_open(const void *opening, void *transcript, uint8_t out_w[64], uint8_t out_wp[64],
-                           uint8_t out_inv[32], uint8_t out_inv_zh[32]) {
+int pilfflonk_opening_open(const void *opening, void *transcript, uint8_t out_w[PILFFLONK_G1_BYTES],
+                           uint8_t out_wp[PILFFLONK_G1_BYTES], uint8_t out_inv[PILFFLONK_FR_BYTES],
+                           uint8_t out_inv_zh[PILFFLONK_FR_BYTES]) {
     const char *function = __func__;
     return guard(function, [&] {
         const struct {
