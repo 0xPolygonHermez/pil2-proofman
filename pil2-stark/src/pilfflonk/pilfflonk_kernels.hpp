@@ -100,8 +100,8 @@ bool cuda_available();
 
 } // extern "C"
 
-// The curve's GPU MSM and NTTs: curve_msm_gpu_dev_ptr, curve_ntt_gpu_dev_ptr and
-// curve_intt_gpu_dev_ptr (pilfflonk_curve_select.hpp).
+// The curve's GPU MSM and NTTs: curve_msm_gpu_dev_ptr, curve_ntt_gpu_dev_ptr,
+// curve_intt_gpu_dev_ptr and their largest lg_n, curve_ntt_gpu_max_lg_n (pilfflonk_curve_select.hpp).
 #include "pilfflonk_curve_select.hpp"
 #include PILFFLONK_CURVE_GPU_HOST
 

@@ -13,6 +13,7 @@ void msm_bls12_381_gpu_dev_ptr(void *out, const void *d_points, const void *d_sc
                                size_t window_points);
 void ntt_bls12_381_gpu_dev_ptr(void *d_data, uint32_t lg_n);
 void intt_bls12_381_gpu_dev_ptr(void *d_data, uint32_t lg_n);
+uint32_t ntt_bls12_381_gpu_max_lg_n();
 }
 
 // With msm_window_points' window, whose temporaries spparkMsmBytes budgets (measured on BN254).
@@ -21,5 +22,6 @@ inline void curve_msm_gpu_dev_ptr(void *out, const void *d_points, const void *d
 }
 inline void curve_ntt_gpu_dev_ptr(void *d_data, uint32_t lg_n) { ntt_bls12_381_gpu_dev_ptr(d_data, lg_n); }
 inline void curve_intt_gpu_dev_ptr(void *d_data, uint32_t lg_n) { intt_bls12_381_gpu_dev_ptr(d_data, lg_n); }
+inline uint32_t curve_ntt_gpu_max_lg_n() { return ntt_bls12_381_gpu_max_lg_n(); }
 
 #endif

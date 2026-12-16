@@ -805,6 +805,13 @@ GpuAirKey::GpuAirKey(GpuKey &_key, const AirKey &_air) : key(_key), air(_air), l
     const PilfflonkInfo &info = air.info();
     const uint64_t N = air.n();
     checkSrsFits(air, key.nPowers());
+    // The extended domain is the largest NTT of a proof (transformOnDevice), and sppark's NTT is
+    // compiled for a domain below the curve's 2-adicity.
+    if (air.degrees().nBitsExt > curve_ntt_gpu_max_lg_n()) {
+        throw std::invalid_argument(air.name() + ": the extended domain has 2^" +
+                                    std::to_string(air.degrees().nBitsExt) + " points, and the GPU's NTT at most 2^" +
+                                    std::to_string(curve_ntt_gpu_max_lg_n()));
+    }
     const GpuBudget budget = gpuBudget(air, key.multiprocessors());
     key.reserve(air.name(), budget);
 

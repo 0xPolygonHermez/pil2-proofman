@@ -442,7 +442,8 @@ public:
     // memory in `key` (GpuKey::reserve) before anything of it goes to the device; copies its bytecode
     // and makes its interpreter on the device. Throws FormatError if an f has more coefficients than
     // the SRS has powers (checkSrsFits) or the key has no shift sum of one of its MSMs (a setup before
-    // ProvingKey::precompute), and as reserve.
+    // ProvingKey::precompute), std::invalid_argument if the extended domain is above the GPU's NTT
+    // (curve_ntt_gpu_max_lg_n), and as reserve.
     GpuAirKey(GpuKey &key, const AirKey &air);
     ~GpuAirKey();
     GpuAirKey(const GpuAirKey &) = delete;

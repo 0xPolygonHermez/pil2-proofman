@@ -148,7 +148,8 @@ G1Point msmOnDevice(const void *points, const void *scalars, uint64_t n);
 
 // The NTT (ffiasm's fft) or the INTT (its ifft) of the 2^bits values at `data`, on the device, in
 // place and in natural order: curve_ntt_gpu_dev_ptr or curve_intt_gpu_dev_ptr after the device is
-// synchronised. Nothing for bits = 0, a value being its own transform. bits <= MAX_NBITS_EXT.
+// synchronised. Nothing for bits = 0, a value being its own transform. bits <= the AIR's nBitsExt,
+// which GpuAirKey checks against curve_ntt_gpu_max_lg_n().
 void transformOnDevice(void *data, uint64_t bits, bool inverse);
 
 // The CUDA device of the GPU path from now on, device 0 until set: before any key loads on the GPU, as

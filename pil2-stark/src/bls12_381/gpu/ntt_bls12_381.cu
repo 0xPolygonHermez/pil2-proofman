@@ -32,4 +32,7 @@ extern "C" void intt_bls12_381_gpu_dev_ptr(void *d_data, uint32_t lg_n) {
     transform(d_data, lg_n, NTT::Direction::inverse);
 }
 
+// The largest lg_n of the two above: sppark's NTT domain as compiled (ntt/parameters.cuh).
+extern "C" uint32_t ntt_bls12_381_gpu_max_lg_n() { return MAX_LG_DOMAIN_SIZE; }
+
 #endif
