@@ -285,13 +285,13 @@ TEST(GateBandsBlake3, ExpandedBlockReproducesTheDigest)
     }
 
     // Every lookup the block makes must have been counted: 16 XOR per lane per row, 4 range checks
-    // per lane per row for x/y, 8 folded va limbs per lane, and 4 feedforward XOR per lane per
+    // per lane per row for x/y (none for va, bound by the boundary), and 4 feedforward XOR per lane per
     // output row. A miscount does not fail per-air verification -- only the global constraint.
     uint64_t tableTotal = 0, rangeTotal = 0;
     for (uint64_t c : mul.table) tableTotal += c;
     for (uint64_t c : mul.range) rangeTotal += c;
     EXPECT_EQ(tableTotal, LANES * (16 * b3::CLOCKS + 4 * 16)) << "XOR table lookups";
-    EXPECT_EQ(rangeTotal, LANES * 6 * b3::CLOCKS) << "range lookups: va, x and y, two limbs each, every row";
+    EXPECT_EQ(rangeTotal, LANES * 4 * b3::CLOCKS) << "range lookups: x and y, two limbs each, every row (va is bound by the boundary)";
 }
 
 /// expand_gate_bands must report the offending band's row AND kind, both read at the triple
@@ -370,7 +370,7 @@ TEST(GateBandsBlake3, ExpandGateBandsFillsInteriorsAndMultiplicities)
     for (uint64_t i = 0; i < b3::TABLE_SIZE; i++) tableTotal += Goldilocks::toU64(trace[i * nCols + L.mul_table]);
     for (uint64_t i = 0; i < b3::RANGE_SIZE; i++) rangeTotal += Goldilocks::toU64(trace[i * nCols + L.mul_range]);
     EXPECT_EQ(tableTotal, BLOCKS * LANES * (16 * b3::CLOCKS + 4 * 16));
-    EXPECT_EQ(rangeTotal, BLOCKS * LANES * 6 * b3::CLOCKS);
+    EXPECT_EQ(rangeTotal, BLOCKS * LANES * 4 * b3::CLOCKS);
 }
 
 /// A BLAKE3 air whose section forgot LANES must be refused, not expanded at lanes = 0 -- which

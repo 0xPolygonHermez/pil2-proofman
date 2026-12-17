@@ -69,13 +69,20 @@ airtemplate Aggregator (const int N, const int nPublics, const int nPublicsStart
     const int BLAKE3_MSG_ID = 500;
     const int BLAKE3_TABLE_ID = 1000;
 
-    // One anchor for nBlocks blocks of every kind. A second anchor at the midpoint would halve the
-    // deepest prime (55 -> 27) but costs a fixed column and shrinks nothing: measured, nEvals does
-    // not move and the rows it frees already sit unused in the block interiors.
+    // Anchors for nBlocks blocks of every kind. The wrap window stays 55 rows (CLK_23 ends 23 rows
+    // later and is read 32 back), so CLOCK_WRAP_ROWS in setups/blake3/mod.rs still holds.
     col fixed CLK_0 = [[1, 0:(air.CLOCKS-1)]:nBlocks, 0...];
+    // Second anchor, CLK_0 delayed by 23: clocks 23..55 read it at shifts 0..32, which the boundary
+    // columns open anyway, so the 17 shifts only CLK_0 used go (opening points 71 -> 54).
+    const int CLK_ANCHOR = 23;
+    col fixed CLK_23 = [0:CLK_ANCHOR, [1, 0:(air.CLOCKS-1)]:nBlocks, 0...];
     const expr air.CLK[air.CLOCKS];
     for (int i = 0; i < air.CLOCKS; i++) {
-        air.CLK[i] = (i)'CLK_0;
+        if (i < CLK_ANCHOR) {
+            air.CLK[i] = (i)'CLK_0;
+        } else {
+            air.CLK[i] = (i - CLK_ANCHOR)'CLK_23;
+        }
     }
 
     col fixed BLOCK_ID;
@@ -164,10 +171,16 @@ airtemplate Aggregator (const int N, const int nPublics, const int nPublicsStart
     col fixed SELECTVAL_ARITY2 = [[0:air.CLOCKS]:selValAt, [0:LANES, 1:INTERIOR,          0:LANES]:nSelValBlocks, 0...];
     col fixed PLONK            = [[0:air.CLOCKS]:plonkAt,  [0:LANES, 1:INTERIOR,          0:LANES]:nPlonkBlocks,  0...];
 
+    // publics[18k + c] on a[c] at row nPublicsStart + k. The (k)'PUBLICS_ROW are disjoint, so one
+    // constraint per column is equivalent to one per public.
     if (nPublics > 0) {
         col fixed PUBLICS_ROW = [0:nPublicsStart, 1, 0...];
-        for (int i = 0; i < nPublics; i++) {
-            (i / 18)'PUBLICS_ROW * (a[i % 18] - publics[i]) === 0;
+        for (int c = 0; c < 18 && c < nPublics; c++) {
+            expr e = 0;
+            for (int k = 0; 18 * k + c < nPublics; k++) {
+                e += (k)'PUBLICS_ROW * (a[c] - publics[18 * k + c]);
+            }
+            e === 0;
         }
     }
 

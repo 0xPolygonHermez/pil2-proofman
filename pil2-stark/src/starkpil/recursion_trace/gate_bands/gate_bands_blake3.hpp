@@ -111,8 +111,11 @@ B3_HD inline Layout layout(uint64_t lanes, uint64_t band) {
 // The two-column out_bytes group, clock and column of each role (see blake3OutByte and cv_bytes
 // in the air): feedforward word i's byte b, cv[c]'s byte b, and the top bit j of vb'' (1..3) of clock c.
 B3_HD inline uint64_t out_clock(int i, int b) {
-    const int g = i / 4, k = i % 4;
-    return (uint64_t)(CLOCKS - 32 + 8 * g + 4 * (b / 2) + (k - g + 4) % 4);
+    // BLAKE3_FF_HOST (circuits/blake3.pil) minus 24, 5 bits each: no runtime-indexed local array
+    static_assert(CLOCKS == 56, "feedforward host table assumes 56 clocks");
+    const int j = 2 * i + b / 2;
+    const uint64_t w = j < 12 ? 0xa42f3fefdaee798ull : (j < 24 ? 0x2848038cc2b4ab1ull : 0x7adca6a588ull);
+    return 24 + ((w >> (5 * (j % 12))) & 31);
 }
 B3_HD inline uint64_t cv_clock(int c, int b) { return (uint64_t)(c + 4 * (b / 2)); }
 B3_HD inline uint64_t top_bit_clock(int c, int j) { return (uint64_t)(c - (j == 3 ? 32 : 36)); }
@@ -229,9 +232,8 @@ B3_HD inline void expand_clock(const Put &put, uint64_t base, uint64_t lane, con
         put(row, lim(L.va, 2, i), (t.va >> (16 * i)) & 0xFFFF);
         put(row, lim(L.x,  2, i), (x    >> (16 * i)) & 0xFFFF);
         put(row, lim(L.y,  2, i), (y    >> (16 * i)) & 0xFFFF);
-        // va, x and y: every limb, every row. vc is not a column -- the air builds it
-        // from vc'' and the IV.
-        mul.range((t.va >> (16 * i)) & 0xFFFF);
+        // x and y: every limb, every row. va needs none (bound by the boundary, see blake3.pil);
+        // vc is not a column -- the air builds it from vc'' and the IV.
         mul.range((x    >> (16 * i)) & 0xFFFF);
         mul.range((y    >> (16 * i)) & 0xFFFF);
     }
