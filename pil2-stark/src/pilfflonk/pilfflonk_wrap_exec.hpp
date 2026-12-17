@@ -1,11 +1,11 @@
 #ifndef PILFFLONK_WRAP_EXEC_HPP
 #define PILFFLONK_WRAP_EXEC_HPP
 
-// The stage-1 witness of the blake3 BN128 wrap's AIR as its parts, for the device to build
+// The stage-1 witness of the blake3 wrap's AIR as its parts, for the device to build
 // (pilfflonk_instance_new_exec, InstanceGpu): the final circuit's circom witness, the exec's
 // additions and map (plonk2pil's `.exec`), and the blocks of its blake3 compressions, whose columns
-// the device expands as the host does (wrap-witness/src/blake3.rs). The additions reuse the PLONK GPU
-// prover's kernel (gpu_plonk_calculate_additions), the blocks the recursion's blake3 permutation
+// the device expands as the host does (wrap-witness/src/blake3.rs). The additions are
+// pilfflonk_gpu_calculate_additions, the blocks the recursion's blake3 permutation
 // (gate_bands_blake3.hpp). Scalars are 32 bytes, canonical, little endian.
 
 #include <cstdint>
@@ -71,18 +71,18 @@ void pilfflonk_gpu_wrap_blake3(void *columns, const uint64_t *positions, uint64_
                                uint64_t nBlocks, uint32_t *tableCounts, uint32_t *rangeCounts,
                                const uint32_t *hostRange);
 
-// The PLONK GPU prover's gather (rapidsnark/plonk_prover.cu): evalOut[i] = w(map[i]) in Montgomery
-// form for i < nConstraints, w as for its additions, normal form.
-void gpu_plonk_gather_witness(void *evalOut, const void *mapBuffer, const void *witness, const void *intWitness,
-                              uint32_t nDirect, uint64_t nConstraints, uint64_t N);
+// The witness's gather (pilfflonk_field_kernels.cu): evalOut[i] = w(map[i]) in Montgomery form for
+// i < nConstraints, w as for its additions, normal form.
+void pilfflonk_gpu_gather_witness(void *evalOut, const void *mapBuffer, const void *witness, const void *intWitness,
+                                  uint32_t nDirect, uint64_t nConstraints, uint64_t N);
 
-// The PLONK GPU prover's additions (rapidsnark/plonk_prover.cu): internal[i] = f1[i]·w(id1[i]) +
-// f2[i]·w(id2[i]) level by level, w(j) = witness[j] below nDirect and internal[j - nDirect] past it;
-// the witness in normal form and the factors in Montgomery form, so the sums are in normal form.
-void gpu_plonk_calculate_additions(void *d_buffInternalWitness, const void *d_buffWitness, const void *d_addSignalId1,
-                                   const void *d_addSignalId2, const void *d_addFactor1, const void *d_addFactor2,
-                                   const void *d_additionLevels, uint8_t maxLevel, uint32_t nAdditions,
-                                   uint32_t nDirect);
+// The witness's additions (pilfflonk_field_kernels.cu): internal[i] = f1[i]·w(id1[i]) + f2[i]·w(id2[i])
+// level by level, w(j) = witness[j] below nDirect and internal[j - nDirect] past it; the witness in
+// normal form and the factors in Montgomery form, so the sums are in normal form.
+void pilfflonk_gpu_calculate_additions(void *d_buffInternalWitness, const void *d_buffWitness,
+                                       const void *d_addSignalId1, const void *d_addSignalId2, const void *d_addFactor1,
+                                       const void *d_addFactor2, const void *d_additionLevels, uint8_t maxLevel,
+                                       uint32_t nAdditions, uint32_t nDirect);
 
 }
 

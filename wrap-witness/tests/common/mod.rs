@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use pil2_stark_setup::output::witness_gen::WitnessTracker;
-use proofman_fields::Bn128 as Fr;
+use proofman_pilfflonk::curve::Fr;
 
 pub fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").canonicalize().expect("the repository root")
@@ -37,7 +37,7 @@ pub fn circom() -> PathBuf {
     repo_root().join("setup/circom").join(if cfg!(target_os = "macos") { "circom_mac" } else { "circom" })
 }
 
-/// The `snarkjs` command (`npm install -g snarkjs@0.7.6`), or `$SNARKJS`.
+/// The `snarkjs` command (`npm install -g snarkjs@0.8.0`), or `$SNARKJS`.
 pub fn snarkjs() -> PathBuf {
     std::env::var_os("SNARKJS").map_or_else(|| PathBuf::from("snarkjs"), PathBuf::from)
 }
@@ -47,7 +47,7 @@ pub fn missing_prerequisite() -> Option<String> {
     // snarkjs without arguments prints its help: found is enough.
     match Command::new(snarkjs()).output() {
         Ok(_) => None,
-        Err(e) => Some(format!("{}: {e} (npm install -g snarkjs@0.7.6)", snarkjs().display())),
+        Err(e) => Some(format!("{}: {e} (npm install -g snarkjs@0.8.0)", snarkjs().display())),
     }
 }
 
@@ -70,7 +70,7 @@ pub fn build_final(dir: &Path, circuit: &Path, libraries: &[PathBuf]) -> Vec<u8>
     fs::create_dir_all(&build).unwrap();
     // --O1 keeps the linear constraints, which plonk2pil's sum gates take.
     let mut compile = Command::new(circom());
-    compile.args(["--O1", "--r1cs", "--c", "--wasm", "--prime", "bn128"]);
+    compile.args(["--O1", "--r1cs", "--c", "--wasm", "--prime", proofman_pilfflonk::curve::FIELD_NAME]);
     for library in libraries {
         compile.arg("-l").arg(library);
     }

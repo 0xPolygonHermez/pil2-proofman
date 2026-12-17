@@ -101,6 +101,9 @@ extern "C" void ntt_bn128_gpu_dev_ptr(void* d_data, uint32_t lg_n) {
     CUDA_OK(cudaStreamSynchronize(stream));
 }
 
+// The largest lg_n of the NTTs above: sppark's NTT domain as compiled (ntt/parameters.cuh).
+extern "C" uint32_t ntt_bn128_gpu_max_lg_n() { return MAX_LG_DOMAIN_SIZE; }
+
 extern "C" void intt_bn128_gpu_dev_ptr(void* d_data, uint32_t lg_n) {
     fr_t* d_fr = reinterpret_cast<fr_t*>(d_data);
     

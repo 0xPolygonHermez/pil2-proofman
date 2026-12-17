@@ -148,7 +148,7 @@ fn load_lines(opnd: &Operand, name: &str, ir: &Ir) -> Vec<String> {
     match opnd {
         Operand::Num(v) => vec![format!("  gl64_t {name}(uint64_t({v}ull));")],
         Operand::Zi => vec![format!("  gl64_t {name} = aux[off_zi + row];")],
-        Operand::Zb { .. } => unreachable!("Zb is the BN128 target's"),
+        Operand::Zb { .. } => unreachable!("Zb is the pilfflonk target's"),
         Operand::Pub { id } => vec![format!("  gl64_t {name} = pub[{id}];")],
         Operand::Ch { base, .. } => {
             let i = *base;

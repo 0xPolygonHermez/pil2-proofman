@@ -5,13 +5,13 @@
 
 // The kernels of SHPLONK's opening on the device (pilfflonk_shplonk.cu), with C linkage, as those of
 // pilfflonk_kernels.hpp, whose conventions they keep: device pointers but those named host ones,
-// 32-byte BN128 scalars in Montgomery form, polynomials in increasing degree, 64-bit indices, the
+// FR_BYTES-byte scalars in Montgomery form, polynomials in increasing degree, 64-bit indices, the
 // legacy default stream, nothing launched for an empty range, and a CUDA failure aborting the
 // process. Their MSMs are GpuKey::commit's.
 extern "C" {
 
 // One evaluation of pilfflonk_gpu_evaluate: Σ_{i<n} coefs[i]·x^i, n >= 1, with x^i =
-// blocks[i >> 8]·powers[i & 255], the tables gpu_plonk_precompute_omega_tables_async computes with
+// blocks[i >> 8]·powers[i & 255], the tables pilfflonk_gpu_power_tables_async computes with
 // base x and block size 256 (blocks[b] = x^(256·b) for b <= (n − 1)/256, powers[t] = x^t).
 struct PilfflonkGpuEvaluation {
     const void *coefs;

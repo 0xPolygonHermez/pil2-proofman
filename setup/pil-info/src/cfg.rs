@@ -3,8 +3,8 @@
 //! how the committed polynomials are opened.
 //!
 //! The STARK runs the passes over Goldilocks with its cubic extension and opens with its low-degree
-//! test, FRI or STIR, on the DEEP polynomial; pilfflonk runs them over the BN128 scalar field, with
-//! no extension, and opens with SHPLONK. This is a run-time value, not a cargo feature, because
+//! test, FRI or STIR, on the DEEP polynomial; pilfflonk runs them over the scalar field of its pairing
+//! curve, with no extension, and opens with SHPLONK. This is a run-time value, not a cargo feature, because
 //! `proofman-setup` hosts both setups in one binary.
 
 use num_bigint::BigUint;
@@ -25,8 +25,8 @@ pub const DEFAULT_MAX_CONSTRAINT_DEGREE: usize = 9;
 
 /// The field the passes compute over.
 ///
-/// The fields are private so that `neg_one` always matches `modulus`; the two constructors are the
-/// only fields the passes support.
+/// The fields are private so that `neg_one` always matches `modulus`: Goldilocks with its cubic
+/// extension, or a prime field large enough to need none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldCfg {
     modulus: BigUint,
@@ -43,7 +43,13 @@ impl FieldCfg {
 
     /// The BN128 scalar field, large enough to need no extension: every value has dimension 1.
     pub fn bn128() -> Self {
-        Self::new(BigUint::from_bytes_be(&BN128_R_BE), 1)
+        Self::prime(BigUint::from_bytes_be(&BN128_R_BE))
+    }
+
+    /// A prime field large enough to need no extension, as a pairing curve's scalar field is:
+    /// every value has dimension 1.
+    pub fn prime(modulus: BigUint) -> Self {
+        Self::new(modulus, 1)
     }
 
     fn new(modulus: BigUint, ext_dim: usize) -> Self {
@@ -137,11 +143,16 @@ impl PilInfoCfg {
         }
     }
 
-    /// pilfflonk's configuration, with the default search bound; `--max-constraint-degree`
-    /// replaces `degree_policy`.
+    /// pilfflonk's configuration over BN128 ([`Self::shplonk`]).
     pub fn bn128() -> Self {
+        Self::shplonk(FieldCfg::bn128())
+    }
+
+    /// pilfflonk's configuration over `field`, the scalar field of its curve, with the default
+    /// search bound; `--max-constraint-degree` replaces `degree_policy`.
+    pub fn shplonk(field: FieldCfg) -> Self {
         Self {
-            field: FieldCfg::bn128(),
+            field,
             degree_policy: DegreePolicy::Search { max: DEFAULT_MAX_CONSTRAINT_DEGREE },
             opening: Opening::Shplonk,
         }

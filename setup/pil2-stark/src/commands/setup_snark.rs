@@ -189,7 +189,7 @@ mod tests {
     use pilfflonk_setup::command::PROVING_KEY_DIR;
     use pilfflonk_setup::layout::max_degree;
     use pilfflonk_setup::solidity::VERIFIER_SOL_FILE;
-    use proofman_fields::Bn128 as Fr;
+    use proofman_pilfflonk::curve::Fr;
     use proofman_pilfflonk::global_info::{GLOBAL_CONSTRAINTS_FILE, GLOBAL_INFO_FILE};
     use proofman_pilfflonk::{AirFile, CalldataLayout, JsonFile, PilfflonkGlobalInfo, Vkey};
 
@@ -342,6 +342,7 @@ mod tests {
         let source = verifier.strip_prefix(&final_dir).unwrap().display().to_string();
         for line in [
             format!("import {{PilfflonkVerifier}} from \"./{source}\";"),
+            format!("if (proofBytes.length != {}) {{", 32 * words),
             format!("bytes32[{words}] memory proofDecoded = abi.decode(proofBytes, (bytes32[{words}]));"),
         ] {
             assert!(project.contains(&line), "{line} missing from {contract}");

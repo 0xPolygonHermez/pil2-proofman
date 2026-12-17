@@ -34,9 +34,9 @@ pub const VKEY_FILE: &str = "pilfflonk.vkey.json";
 /// `formatVersion` of the globalInfo and of the vkey.
 pub const FORMAT_VERSION: u64 = 1;
 
-/// The largest `nBits` there is: `r - 1 = 2^28 · odd`, so no domain of roots of unity, and so no
-/// trace, has more than `2^28` points (pilfflonk/docs/protocol.md#notation).
-pub const MAX_NBITS: u64 = 28;
+/// The largest `nBits` there is: the 2-adicity of `r − 1` ([`crate::curve::TWO_ADICITY`]), above
+/// which no domain of roots of unity, and so no trace, has points (pilfflonk/docs/protocol.md#notation).
+pub const MAX_NBITS: u64 = crate::curve::TWO_ADICITY;
 
 /// `pilout.globalInfo.json`: the part of the STARK's schema that does not depend on the backend,
 /// and the pilfflonk fields (pilfflonk/docs/formats.md#globalinfo). It has no `hash`, `curve`,
@@ -292,7 +292,7 @@ pub(crate) mod tests {
         for absent in ["hash", "curve", "transcriptArity", "aggregationArity", "latticeSize", "hasCompressedFinal"] {
             assert!(!text.contains(&format!("\"{absent}\"")), "{absent} must not be written");
         }
-        assert!(text.contains(&format!("\"modulus\": \"{}\"", crate::field::BN128_R)));
+        assert!(text.contains(&format!("\"modulus\": \"{}\"", crate::field::R_DECIMAL)));
         assert!(text.contains("\"backend\": \"pilfflonk\"") && text.contains("\"transcript\": \"keccak256\""));
     }
 
@@ -310,13 +310,13 @@ pub(crate) mod tests {
         let text = sample().to_json_string().unwrap();
         for (from, to) in [
             ("\"backend\": \"pilfflonk\"", "\"backend\": \"stark\""),
-            ("\"field\": \"bn128\"", "\"field\": \"goldilocks\""),
+            (&format!("\"field\": \"{}\"", crate::curve::FIELD_NAME), "\"field\": \"goldilocks\""),
             ("\"transcript\": \"keccak256\"", "\"transcript\": \"sha256\""),
             ("\"formatVersion\": 1", "\"formatVersion\": 2"),
-            (crate::field::BN128_R, crate::field::BN128_Q),
+            (crate::field::R_DECIMAL, crate::field::Q_DECIMAL),
             ("\"nPublics\": 2", "\"nPublics\": 3"),
             ("\"num_rows\": 16", "\"num_rows\": 12"),
-            ("\"num_rows\": 16", "\"num_rows\": 536870912"),
+            ("\"num_rows\": 16", &format!("\"num_rows\": {}", 1u64 << (crate::curve::TWO_ADICITY + 1))),
             ("\"name\": \"build\"", "\"name\": \"build\", \"hash\": \"blake3\""),
         ] {
             assert!(text.contains(from), "{from}");

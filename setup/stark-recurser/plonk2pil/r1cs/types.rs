@@ -347,7 +347,7 @@ pub fn read_r1cs_header(data: &[u8]) -> Result<R1csHeader> {
 pub fn r1cs_prime(header: &R1csHeader) -> Result<R1csPrime> {
     R1csPrime::from_modulus_le(&header.prime_bytes).ok_or_else(|| {
         anyhow!(
-            "the r1cs is over the prime {} (n8 = {}), which plonk2pil does not read: it reads Goldilocks and BN128",
+            "the r1cs is over the prime {} (n8 = {}), which plonk2pil does not read: it reads Goldilocks, BN128 and BLS12-381",
             BigUint::from_bytes_le(&header.prime_bytes),
             header.n8
         )
