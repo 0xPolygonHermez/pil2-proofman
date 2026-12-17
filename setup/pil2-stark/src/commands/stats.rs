@@ -186,10 +186,11 @@ pub fn run_stats(opts: &StatsOptions) -> Result<()> {
                     phi.total(),
                     stacked.map(|(s, c)| format!("{} s={s}", c.total())).unwrap_or_else(|| "-".into()),
                 ));
-                let (dense, used) = crate::verifier_hashes::ml_claim_counts(&ir);
+                let (dense, sent) = crate::verifier_hashes::ml_claim_counts(&ir);
                 stats_lines.push(format!(
-                    "    claims: {dense} sent ({} offsets), at most {used} read by the constraints and the bus",
-                    ir.opening_offsets.len()
+                    "    claims: {sent} sent ({} offsets; dense would be {dense}), {} column values",
+                    ir.opening_offsets.len(),
+                    ir.total_cols()
                 ));
             }
         }

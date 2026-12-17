@@ -16,7 +16,7 @@ use pil_info::core::ir::{value_dim, Boundary as CsBoundary, ColType, ConstraintS
 use pil_info::core::layout::Layout;
 use proofman_fields::{Goldilocks, PrimeField64};
 use proofman_multilinear::{
-    build_kernels, AirIr, Boundary, BusIr, BusTerm, ConstraintIr, Instr, MlCustomCommit, MlHashFamily, MlParams, Op,
+    claim_pairs, AirIr, Boundary, BusIr, BusTerm, ConstraintIr, Instr, MlCustomCommit, MlHashFamily, MlParams, Op,
     Operand, SrcKind,
 };
 
@@ -388,8 +388,8 @@ pub fn ml_piop_security_bits(ir: &AirIr, skip_bits: usize) -> f64 {
         err += (0..k as usize).map(|j| 3.0 * j as f64 + 2.0).sum::<f64>();
         err += bus.terms.len() as f64 + 1.0;
     }
-    let kernels = build_kernels(ir).len() as f64;
-    err += kernels + 2.0 * n;
+    let claims = claim_pairs(ir).len() as f64;
+    err += claims + 2.0 * n;
     -(err / field).log2()
 }
 

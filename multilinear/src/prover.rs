@@ -6,14 +6,15 @@ use proofman_util::{timer_start_debug, timer_stop_and_log_debug};
 
 use crate::pcs::{combine_columns, PcsCommitment, PcsOpening};
 use crate::pcs::{MlPcs, Pcs};
-use crate::eq::{rotate_table, skip_kernel_table};
+use crate::eq::{eq_evals, skip_kernel_table};
 use crate::error::MlError;
-use crate::hypercube::{dot_base_ext, Ext};
+use crate::hypercube::{dot_base_ext, dot_base_ext_rotated, Ext};
 use crate::ir::AirIr;
 use crate::logup_gkr::{BusProof, BusProver};
-use crate::sumcheck::{ProductOracle, SumcheckOracle};
+use crate::reduction::{SparseReduction, REDUCTION_STREAM_ROUNDS};
+use crate::sumcheck::SumcheckOracle;
 use crate::transcript::MlTranscript;
-use crate::zerocheck::{build_kernels, piop_degree, KernelSpec, ZerocheckOracle};
+use crate::zerocheck::{build_kernels, claim_pairs, piop_degree, KernelSpec, ZerocheckOracle};
 
 /// A multilinear STARK proof for one AIR instance.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -34,14 +35,16 @@ pub struct MlProof {
     pub zerocheck_round_polys: Vec<Vec<Ext>>,
     /// The LogUp-GKR bus phase (present iff the AIR was compiled with a bus).
     pub bus: Option<BusProof>,
-    /// Claimed weighted-sum openings: `claims[global_col][kernel]`.
-    pub claims: Vec<Vec<Ext>>,
-    /// Proof-of-work nonce before the batching challenges `δ, γ` (0 at 0 bits).
+    /// Claimed weighted-sum openings, one per [`claim_pairs`] entry.
+    pub claims: Vec<Ext>,
+    /// Opening-reduction round polynomials.
+    pub reduction_round_polys: Vec<Vec<Ext>>,
+    /// Every committed column's value at the reduction point `u`, in global column order.
+    pub column_evals: Vec<Ext>,
+    /// Proof-of-work nonce before the batching challenge `δ` (0 at 0 bits).
     pub batching_nonce: u64,
     /// Merkle root of the committed batched column `Φ = Σ_j δ^j f_j`.
     pub phi_root: [Goldilocks; 4],
-    /// Opening-reduction round polynomials.
-    pub reduction_round_polys: Vec<Vec<Ext>>,
     pub opening: PcsOpening,
     pub publics: Vec<Goldilocks>,
     /// Air values (per-instance prover messages), in global order.
@@ -121,7 +124,6 @@ pub fn prove_air(
     let n_bits = ir.n_bits;
 
     let m = n_bits as usize;
-    let n_rows = 1usize << m;
     let params = &ir.params;
 
     {
@@ -329,16 +331,10 @@ pub fn prove_air(
     // --- Step 3: Opening Reductions ---
     timer_start_debug!(ML_PROVE_CLAIMS);
 
-    // --- Step 3.1: Compute the opening claims
-
-    // Compute all the kernel tables K_{rot^s}(X, Y) = ∑_c eq_m(c,X)·eq_m(rot^s(c),Y) for all rotations s and corners c.
-    // When s=0, K_{rot^0}(X,Y) = eq_m(X,Y), the identity kernel.
+    // Every rotation kernel is the base skip kernel shifted, K_s[b] = K_0[(b − s) mod 2^m], so only
+    // K_0 is built; corner kernels are unit vectors.
     let kernels = build_kernels(ir);
-    let kernel_tables: Vec<Vec<Ext>> =
-        crate::par::map_slice(&kernels, |k| kernel_table(k, l, skip_gamma, &lambda_x));
-
-    // Compute the RHS of the linear relation:
-    //      w_j^{(s)}(λ) = ∑_c w_j(c)·K_{rot^s}(c, λ)
+    let k0 = skip_kernel_table(l, skip_gamma, &lambda_x);
     let all_cols: Vec<&[Goldilocks]> = witness
         .iter()
         .flat_map(|stage| stage.iter().map(|c| c.as_slice()))
@@ -346,60 +342,30 @@ pub fn prove_air(
         .chain(customs.iter().flat_map(|cols| cols.iter().map(|c| c.as_slice())))
         .collect();
 
-    // Each (column, kernel) dot product streams sequentially; columns run in
-    // parallel.
-    let claims: Vec<Vec<Ext>> = crate::par::map_slice(&all_cols, |col| {
-        kernels
-            .iter()
-            .zip(kernel_tables.iter())
-            .map(|(spec, table)| match spec {
-                // Corner claims are plain trace reads; no need for the dot product.
-                KernelSpec::Point(row) => Ext::from_base(col[*row as usize]),
-                KernelSpec::Rot(_) => dot_base_ext(col, table),
-            })
-            .collect()
+    // Only the (column, kernel) pairs the constraints and the bus read are claimed.
+    let pairs = claim_pairs(ir);
+    let claims: Vec<Ext> = crate::par::map_slice(&pairs, |&(col, k)| match kernels[k] {
+        KernelSpec::Point(row) => Ext::from_base(all_cols[col][row as usize]),
+        KernelSpec::Rot(s) => dot_base_ext_rotated(all_cols[col], &k0, s as i64),
     });
+    transcript.absorb_exts(&claims);
 
-    // Send w_j^{(s)}(λ) claims
-    for row in &claims {
-        transcript.absorb_exts(row);
-    }
+    // One sumcheck reduces every claim to the columns' values at a shared point `u`.
+    let gamma = transcript.challenge();
+    let reduction = SparseReduction::new(&all_cols, &k0, &kernels, &pairs, &powers(gamma, pairs.len()));
+    let (reduction_round_polys, u) = reduction.prove(&mut transcript, REDUCTION_STREAM_ROUNDS);
+    let eq_u = eq_evals(&u);
+    let column_evals: Vec<Ext> = crate::par::map_slice(&all_cols, |col| dot_base_ext(col, &eq_u));
+    drop(eq_u);
+    transcript.absorb_exts(&column_evals);
 
-    // --- Step 3.2: Reduce all claims to a single point evaluation
+    // Φ = Σ_j δ^j w_j, committed after its value at `u` is fixed; block 1 of the opening folds it.
     let batching_nonce = transcript.grind(params.grinding.batching);
     let delta = transcript.challenge();
-    let gamma = transcript.challenge();
-    let col_coeffs = powers(delta, all_cols.len());
-    let kernel_weights = powers(gamma, kernels.len());
-
-    // Batch the input columns
-    let phi_table = combine_columns(&all_cols, &col_coeffs);
-    let mut w_table = vec![Ext::ZERO; n_rows];
-    for (wt, table) in kernel_weights.iter().zip(kernel_tables.iter()) {
-        crate::par::zip_for_each_mut(&mut w_table, table, |o, v| *o += *wt * *v);
-    }
-
-    // Commit Φ before `u` is drawn; block 1 of the opening folds this oracle.
+    let phi_table = combine_columns(&all_cols, &powers(delta, all_cols.len()));
     let phi_commit = Pcs::commit_batched(&phi_table, params);
     let phi_root = Pcs::batched_root(&phi_commit);
     transcript.absorb_root(&phi_root);
-
-    // Opening reduction: one plain sumcheck of `Σ_b Φ(b)·W(b) = σ` collapses
-    // every (column, kernel) claim to evaluations at its challenge point `u`;
-    // the sharing of challenges is what makes all claims land on one point.
-    let mut reduction = ProductOracle::new(phi_table.clone(), w_table);
-    let mut reduction_round_polys = Vec::with_capacity(m);
-    let mut u = Vec::with_capacity(m);
-    for _ in 0..m {
-        // Tweak 1: omit g(0); the verifier recovers it from g(0)+g(1) = claim.
-        let evals = reduction.round_evals();
-        let sent = evals[1..].to_vec();
-        transcript.absorb_exts(&sent);
-        reduction_round_polys.push(sent);
-        let ch = transcript.challenge();
-        reduction.bind(ch);
-        u.push(ch);
-    }
     timer_stop_and_log_debug!(ML_PROVE_CLAIMS);
 
     // --- The Opening Proof of `Φ̃(u)`.
@@ -421,9 +387,10 @@ pub fn prove_air(
         zerocheck_round_polys,
         bus: bus_proof,
         claims,
+        reduction_round_polys,
+        column_evals,
         batching_nonce,
         phi_root,
-        reduction_round_polys,
         opening,
         publics: publics.to_vec(),
         air_values: air_values.to_vec(),
@@ -491,25 +458,6 @@ fn absorb_by_stage(t: &mut MlTranscript, stages: &[u8], values: &[Ext], keep: im
 /// The stage-2 challenges an instance derives from `global_challenge` (proofman's `set_global_challenge`).
 pub fn stage2_challenges(ir: &AirIr, global_challenge: Ext) -> Vec<Ext> {
     start_transcript(ir, MlSeed::Global(global_challenge), None, &[], None, &[], &[], &[]).1
-}
-
-/// The kernel's table over the hypercube `{0,1}^m` (prover side).
-pub(crate) fn kernel_table(spec: &KernelSpec, l: usize, gamma: Ext, lambda_x: &[Ext]) -> Vec<Ext> {
-    match spec {
-        KernelSpec::Rot(s) => {
-            let base = skip_kernel_table(l, gamma, lambda_x);
-            if *s == 0 {
-                base
-            } else {
-                rotate_table(&base, *s as i64)
-            }
-        }
-        KernelSpec::Point(row) => {
-            let mut t = vec![Ext::ZERO; 1 << (l + lambda_x.len())];
-            t[*row as usize] = Ext::ONE;
-            t
-        }
-    }
 }
 
 /// Indices of the challenges the multilinear protocol actually derives:

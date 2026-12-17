@@ -37,17 +37,25 @@ pub(crate) fn map_slice<T, R>(items: &[T], f: impl Fn(&T) -> R) -> Vec<R> {
 /// Partition `0..n` into chunks and collect `f(start, end)` per chunk — the
 /// building block for parallel reductions: each chunk returns a partial
 /// accumulator the caller combines. Sequentially this is one `f(0, n)` call.
-#[cfg(feature = "parallel")]
 pub(crate) fn map_chunks<R: Send>(n: usize, f: impl Fn(usize, usize) -> R + Sync + Send) -> Vec<R> {
     if n < SEQ_THRESHOLD {
         return vec![f(0, n)];
     }
-    let n_chunks = (rayon::current_num_threads() * 4).min(n.div_ceil(1024)).max(1);
+    map_chunks_grain(n, 1024, f)
+}
+
+/// [`map_chunks`] for heavy elements: chunks of at least `grain` elements, parallel from two chunks.
+#[cfg(feature = "parallel")]
+pub(crate) fn map_chunks_grain<R: Send>(n: usize, grain: usize, f: impl Fn(usize, usize) -> R + Sync + Send) -> Vec<R> {
+    let n_chunks = (rayon::current_num_threads() * 4).min(n.div_ceil(grain)).max(1);
+    if n_chunks == 1 {
+        return vec![f(0, n)];
+    }
     let chunk = n.div_ceil(n_chunks);
     (0..n_chunks).into_par_iter().map(|c| f(c * chunk, ((c + 1) * chunk).min(n))).collect()
 }
 #[cfg(not(feature = "parallel"))]
-pub(crate) fn map_chunks<R>(n: usize, f: impl Fn(usize, usize) -> R) -> Vec<R> {
+pub(crate) fn map_chunks_grain<R>(n: usize, _grain: usize, f: impl Fn(usize, usize) -> R) -> Vec<R> {
     vec![f(0, n)]
 }
 

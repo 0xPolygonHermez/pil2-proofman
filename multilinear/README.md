@@ -22,7 +22,7 @@ verifier. This README is a guided tour of the code.
   binding `X₁ = r` in the MLE of the values. This is why the sumcheck and the
   codeword fold share their challenges.
 - **Global column order.** Stage 1, stage 2, …, constants, then custom commits.
-  Commitments, the claims matrix and the δ batching all use it
+  Commitments, the claims and the δ batching all use it
   (`zerocheck::global_col`).
 
 ## Modules
@@ -35,7 +35,8 @@ verifier. This README is a guided tour of the code.
 | `merkle.rs` | Merkle tree with every level kept (paths, `last_level`); built by the C++ hashers of each family |
 | `transcript.rs` | Fiat–Shamir for the family, and grinding with the univariate convention |
 | `ir.rs`, `evaluator.rs` | `AirIr`, the compiled constraints of an AIR (`<AIR>.mlinfo.bin`), and an interpreter over several leaf sources |
-| `zerocheck.rs` | `ZerocheckOracle`, with univariate skip, and the canonical kernels (`build_kernels`) |
+| `zerocheck.rs` | `ZerocheckOracle`, with univariate skip, the canonical kernels (`build_kernels`) and claims (`claim_pairs`) |
+| `reduction.rs` | the sparse opening reduction's prover (streamed rounds, then per-kernel tables) |
 | `logup_gkr.rs` | fraction tree, GKR walk and input-layer reduction of the bus |
 | `pcs/` | `MlPcs` (the interface), `Whir` (the scheme), `MlParams`, `MlHashFamily`, `MlGrinding` |
 | `prover.rs`, `verifier.rs` | `prove_air` / `verify_air`: the full protocol of one instance |
@@ -59,10 +60,13 @@ verifier. This README is a guided tour of the code.
 4. **Opening reduction.**
    - Every claim is a column times a kernel: `Rot(s)` at λ, `Point(row)` for
      boundary constraints.
-   - The prover sends the whole `claims[col][kernel]` matrix and grinds.
-   - The verifier draws δ (columns) and γ (kernels).
-   - The prover commits Φ = Σ δ^c w_c.
-   - A product sumcheck `Σ_b Φ(b)·W(b) = σ` reduces everything to `Φ̃(u)`.
+   - The prover sends only the claims something reads (`claim_pairs`).
+   - A sumcheck `Σ_b Σ_k γ^k·K_k(b)·w_k(b) = σ` reduces them to every column's
+     value at one point `u`, which the prover sends. Its first rounds stream
+     from the trace; then one `(Φ_g, K_g)` table pair per kernel is materialized
+     at 2^-4 of full size (`reduction.rs`).
+   - The prover grinds, the verifier draws δ, and the prover commits
+     Φ = Σ δ^c w_c, whose value at `u` the column values fix.
 5. **WHIR** on Φ. In each block:
    - `k` sumcheck rounds;
    - re-encode the bound polynomial over a domain halved once, so the rate

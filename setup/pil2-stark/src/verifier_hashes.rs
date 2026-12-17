@@ -510,7 +510,7 @@ pub enum MlOpening {
 }
 
 pub fn ml_verifier_hashes_with(ir: &proofman_multilinear::AirIr, opening: &MlOpening) -> HashCounts {
-    use proofman_multilinear::{build_kernels, MlHashFamily};
+    use proofman_multilinear::{claim_pairs, MlHashFamily};
     let (s, p) = match opening {
         MlOpening::Stacked { s, params } => (*s as u64, params),
         _ => (0, &ir.params),
@@ -581,17 +581,18 @@ pub fn ml_verifier_hashes_with(ir: &proofman_multilinear::AirIr, opening: &MlOpe
         t.put(ext * d);
         t.get_field();
     }
-    t.put(ext * ir.total_cols() as u64 * build_kernels(ir).len() as u64);
-    grind(&mut t, &mut counts.grinding, p.grinding.batching);
-    t.get_field();
-    t.get_field(); // delta, gamma
-    let committed_phi = matches!(opening, MlOpening::CommittedPhi);
-    if committed_phi {
-        t.put(DIGEST_SIZE); // Φ root
-    }
+    t.put(ext * claim_pairs(ir).len() as u64);
+    t.get_field(); // gamma
     for _ in 0..n {
         t.put(2 * ext);
         t.get_field();
+    }
+    t.put(ext * ir.total_cols() as u64); // column values at u
+    grind(&mut t, &mut counts.grinding, p.grinding.batching);
+    t.get_field(); // delta
+    let committed_phi = matches!(opening, MlOpening::CommittedPhi);
+    if committed_phi {
+        t.put(DIGEST_SIZE); // Φ root
     }
 
     // ── WHIR ──
@@ -675,25 +676,11 @@ pub fn ml_verifier_hashes_with(ir: &proofman_multilinear::AirIr, opening: &MlOpe
     counts
 }
 
-/// Claims a multilinear proof sends: dense (`total_cols × kernels`) vs the (column, offset) pairs the
-/// constraints and bus read, counted once per kernel family (zerocheck, bus) that needs them.
+/// Claims a multilinear proof sends ([`claim_pairs`](proofman_multilinear::claim_pairs)) against
+/// the dense `total_cols × kernels` matrix.
 pub fn ml_claim_counts(ir: &proofman_multilinear::AirIr) -> (u64, u64) {
-    use proofman_multilinear::{build_kernels, SrcKind};
-    use std::collections::BTreeSet;
-    let mut used = BTreeSet::new();
-    for ins in &ir.instrs {
-        for o in [ins.a, ins.b] {
-            if matches!(o.kind, SrcKind::Witness { .. } | SrcKind::Const | SrcKind::Custom { .. }) {
-                for d in 0..o.dim as u32 {
-                    used.insert((format!("{:?}", o.kind), o.idx + d, o.row_offset));
-                }
-            }
-        }
-    }
-    let families = 1 + ir.bus.is_some() as u64;
-    let corners = build_kernels(ir).len() as u64 - ir.opening_offsets.len() as u64 * families;
-    let dense = ir.total_cols() as u64 * build_kernels(ir).len() as u64;
-    (dense, used.len() as u64 * families + corners * ir.total_cols() as u64)
+    let dense = ir.total_cols() as u64 * proofman_multilinear::build_kernels(ir).len() as u64;
+    (dense, proofman_multilinear::claim_pairs(ir).len() as u64)
 }
 
 /// Blocks the recursive1 verifying this air needs, against what the pinned recursion holds: one

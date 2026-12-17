@@ -124,6 +124,15 @@ pub fn dot_base_ext(base: &[Goldilocks], table: &[Ext]) -> Ext {
     acc
 }
 
+/// `Σ_i base[i] · table[(i − s) mod n]`: the dot product with `table` rotated by `s`, without
+/// building the rotated table.
+pub fn dot_base_ext_rotated(base: &[Goldilocks], table: &[Ext], s: i64) -> Ext {
+    let n = table.len();
+    debug_assert_eq!(base.len(), n);
+    let sh = s.rem_euclid(n as i64) as usize;
+    dot_base_ext(&base[sh..], &table[..n - sh]) + dot_base_ext(&base[..sh], &table[n - sh..])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

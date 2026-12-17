@@ -9,12 +9,12 @@
 //!
 //! where `α` and `r` are random challenges.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use crate::eq::{d_subgroup, eq_evals, lagrange_d, rotate_table};
 use crate::evaluator::{cone_instrs, eval_instr_list, eval_instrs, operand_eval, LeafSource, Val};
 use crate::hypercube::{fold_mle, Ext};
-use crate::ir::{AirIr, Boundary, Operand, SrcKind};
+use crate::ir::{AirIr, Boundary, Op, Operand, SrcKind};
 use crate::sumcheck::{lagrange_eval, SumcheckOracle};
 use proofman_fields::{Field, Goldilocks, PrimeField64};
 
@@ -92,6 +92,74 @@ pub fn build_kernels(ir: &AirIr) -> Vec<KernelSpec> {
         kernels.push(KernelSpec::Point(n_rows - 1));
     }
     kernels
+}
+
+/// Global column of a column operand; `None` for every other operand kind.
+fn leaf_col(ir: &AirIr, kind: SrcKind, idx: u32) -> Option<usize> {
+    match kind {
+        SrcKind::Witness { stage } => Some(global_col(ir, stage, idx)),
+        SrcKind::Const => Some(global_const_col(ir, idx)),
+        SrcKind::Custom { commit } => Some(global_custom_col(ir, commit, idx)),
+        _ => None,
+    }
+}
+
+/// Column slots of every column leaf in `root`'s dependency cone.
+fn cone_cols(ir: &AirIr, root: &Operand, out: &mut BTreeSet<usize>) {
+    let mut add = |op: &Operand| {
+        if let Some(c) = leaf_col(ir, op.kind, op.idx) {
+            out.extend(c..c + op.dim as usize);
+        }
+    };
+    add(root);
+    for i in cone_instrs(ir, [root]) {
+        let instr = &ir.instrs[i];
+        add(&instr.a);
+        if instr.op != Op::Neg {
+            add(&instr.b);
+        }
+    }
+}
+
+/// The `(column, kernel)` claims a proof sends, kernel-major then by column: every leaf the
+/// zerocheck and bus read at its offset, and each boundary constraint's cone at its corner.
+pub fn claim_pairs(ir: &AirIr) -> Vec<(usize, usize)> {
+    let kernels = build_kernels(ir);
+    let mut set = BTreeSet::new();
+    for (kind, idx, off) in referenced_leaves(ir) {
+        let col = leaf_col(ir, kind, idx).expect("referenced leaves are columns");
+        set.insert((kernel_index_of_offset(ir, off), col));
+    }
+    for c in ir.constraints.iter().filter(|c| c.boundary != Boundary::EveryRow) {
+        let k = kernel_index_of_boundary(ir, &kernels, c.boundary);
+        let mut cols = BTreeSet::new();
+        cone_cols(ir, &c.root, &mut cols);
+        set.extend(cols.into_iter().map(|col| (k, col)));
+    }
+    set.into_iter().map(|(k, col)| (col, k)).collect()
+}
+
+/// Position of each `(column, kernel)` claim in [`claim_pairs`] order.
+pub struct ClaimIndex {
+    n_kernels: usize,
+    slot: Vec<u32>,
+}
+
+impl ClaimIndex {
+    pub fn new(n_cols: usize, n_kernels: usize, pairs: &[(usize, usize)]) -> Self {
+        let mut slot = vec![u32::MAX; n_cols * n_kernels];
+        for (i, &(col, k)) in pairs.iter().enumerate() {
+            slot[col * n_kernels + k] = i as u32;
+        }
+        Self { n_kernels, slot }
+    }
+
+    /// The claim's position; the pair must be one [`claim_pairs`] lists.
+    pub fn get(&self, col: usize, kernel: usize) -> usize {
+        let s = self.slot[col * self.n_kernels + kernel];
+        assert!(s != u32::MAX, "claim (column {col}, kernel {kernel}) is not sent");
+        s as usize
+    }
 }
 
 /// Round degree of the fused zerocheck + bus-input sumcheck.
@@ -680,7 +748,8 @@ impl SumcheckOracle for ZerocheckOracle<'_> {
 /// rotation kernel. Used for the final `G(λ)` consistency check.
 pub struct ClaimsAtPoint<'a> {
     pub ir: &'a AirIr,
-    pub claims: &'a [Vec<Ext>],
+    pub claims: &'a [Ext],
+    pub index: &'a ClaimIndex,
     pub publics: &'a [Ext],
     pub challenges: &'a [Ext],
     pub air_values: &'a [Ext],
@@ -690,10 +759,12 @@ pub struct ClaimsAtPoint<'a> {
 
 impl LeafSource for ClaimsAtPoint<'_> {
     fn witness(&self, stage: u8, col: u32, row_offset: i32) -> Val {
-        Val::E(self.claims[global_col(self.ir, stage, col)][kernel_index_of_offset(self.ir, row_offset)])
+        Val::E(
+            self.claims[self.index.get(global_col(self.ir, stage, col), kernel_index_of_offset(self.ir, row_offset))],
+        )
     }
     fn constant(&self, col: u32, row_offset: i32) -> Val {
-        Val::E(self.claims[global_const_col(self.ir, col)][kernel_index_of_offset(self.ir, row_offset)])
+        Val::E(self.claims[self.index.get(global_const_col(self.ir, col), kernel_index_of_offset(self.ir, row_offset))])
     }
     fn public(&self, idx: u32) -> Val {
         Val::E(self.publics[idx as usize])
@@ -711,7 +782,10 @@ impl LeafSource for ClaimsAtPoint<'_> {
         Val::E(self.proof_values[idx as usize])
     }
     fn custom(&self, commit: u8, col: u32, row_offset: i32) -> Val {
-        Val::E(self.claims[global_custom_col(self.ir, commit, col)][kernel_index_of_offset(self.ir, row_offset)])
+        Val::E(
+            self.claims
+                [self.index.get(global_custom_col(self.ir, commit, col), kernel_index_of_offset(self.ir, row_offset))],
+        )
     }
 }
 
@@ -720,7 +794,8 @@ impl LeafSource for ClaimsAtPoint<'_> {
 /// reference shifted columns (enforced at IR-compilation time).
 pub struct ClaimsAtCorner<'a> {
     pub ir: &'a AirIr,
-    pub claims: &'a [Vec<Ext>],
+    pub claims: &'a [Ext],
+    pub index: &'a ClaimIndex,
     pub publics: &'a [Ext],
     pub challenges: &'a [Ext],
     pub air_values: &'a [Ext],
@@ -732,11 +807,11 @@ pub struct ClaimsAtCorner<'a> {
 impl LeafSource for ClaimsAtCorner<'_> {
     fn witness(&self, stage: u8, col: u32, row_offset: i32) -> Val {
         assert_eq!(row_offset, 0, "boundary constraints must not reference shifted columns");
-        Val::E(self.claims[global_col(self.ir, stage, col)][self.kernel])
+        Val::E(self.claims[self.index.get(global_col(self.ir, stage, col), self.kernel)])
     }
     fn constant(&self, col: u32, row_offset: i32) -> Val {
         assert_eq!(row_offset, 0, "boundary constraints must not reference shifted columns");
-        Val::E(self.claims[global_const_col(self.ir, col)][self.kernel])
+        Val::E(self.claims[self.index.get(global_const_col(self.ir, col), self.kernel)])
     }
     fn public(&self, idx: u32) -> Val {
         Val::E(self.publics[idx as usize])
@@ -755,7 +830,7 @@ impl LeafSource for ClaimsAtCorner<'_> {
     }
     fn custom(&self, commit: u8, col: u32, row_offset: i32) -> Val {
         assert_eq!(row_offset, 0, "boundary constraints must not reference shifted columns");
-        Val::E(self.claims[global_custom_col(self.ir, commit, col)][self.kernel])
+        Val::E(self.claims[self.index.get(global_custom_col(self.ir, commit, col), self.kernel)])
     }
 }
 

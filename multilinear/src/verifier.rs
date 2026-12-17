@@ -10,7 +10,8 @@ use crate::logup_gkr::{eval_scalar_fraction, verify_bus_phase};
 use crate::prover::{absorb_late_values, powers, start_transcript, MlProof, MlSeed};
 use crate::sumcheck::{interpolate_at, verifier_sumcheck_round};
 use crate::zerocheck::{
-    build_kernels, constraint_weights, kernel_index_of_boundary, piop_degree, ClaimsAtCorner, ClaimsAtPoint, KernelSpec,
+    build_kernels, claim_pairs, constraint_weights, kernel_index_of_boundary, piop_degree, ClaimIndex, ClaimsAtCorner,
+    ClaimsAtPoint, KernelSpec,
 };
 use proofman_fields::Goldilocks;
 
@@ -85,9 +86,14 @@ pub fn verify_air(
     let params = &ir.params;
     let kernels = build_kernels(ir);
     let total_cols = ir.total_cols();
+    let pairs = claim_pairs(ir);
+    let index = ClaimIndex::new(total_cols, kernels.len(), &pairs);
 
-    if proof.claims.len() != total_cols || proof.claims.iter().any(|row| row.len() != kernels.len()) {
-        return Err(MlError::Malformed("claims matrix has wrong shape".into()));
+    if proof.claims.len() != pairs.len() {
+        return Err(MlError::Malformed(format!("expected {} claims", pairs.len())));
+    }
+    if proof.column_evals.len() != total_cols {
+        return Err(MlError::Malformed(format!("expected {total_cols} column evaluations")));
     }
     // One skip round (if any) + `n − l` Gruen rounds.
     let expected_polys = if l > 0 { n - l + 1 } else { n };
@@ -167,14 +173,8 @@ pub fn verify_air(
         lambda_x.push(ch);
     }
 
-    // --- Claims and batching challenges.
-    for row in &proof.claims {
-        transcript.absorb_exts(row);
-    }
-    if !transcript.verify_grind(proof.batching_nonce, params.grinding.batching) {
-        return Err(MlError::FinalCheck("batching proof-of-work check failed".into()));
-    }
-    let delta = transcript.challenge();
+    // --- Claims and their batching challenge.
+    transcript.absorb_exts(&proof.claims);
     let gamma = transcript.challenge();
 
     // --- Fused final check: claim == Σ_t α^t C_t + β·Σ_t c_t·(Num_t + μ·Den_t) on the claimed openings.
@@ -182,6 +182,7 @@ pub fn verify_air(
     let src = ClaimsAtPoint {
         ir,
         claims: &proof.claims,
+        index: &index,
         publics: &publics_ext,
         challenges: &challenges,
         air_values: &proof.air_values,
@@ -218,6 +219,7 @@ pub fn verify_air(
         let src = ClaimsAtCorner {
             ir,
             claims: &proof.claims,
+            index: &index,
             publics: &publics_ext,
             challenges: &challenges,
             air_values: &proof.air_values,
@@ -254,20 +256,12 @@ pub fn verify_air(
         }
     }
 
-    // --- Opening reduction ---
-    let col_coeffs = powers(delta, total_cols);
-    let kernel_weights = powers(gamma, kernels.len());
-    let mut sigma = Ext::ZERO;
-    for (j, row) in proof.claims.iter().enumerate() {
-        for (i, v) in row.iter().enumerate() {
-            sigma += col_coeffs[j] * kernel_weights[i] * *v;
-        }
-    }
-
+    // --- Opening reduction: Σ_b Σ_k γ^k·K_k(b)·w_k(b) = Σ_k γ^k·claim_k.
+    let claim_weights = powers(gamma, pairs.len());
+    let sigma: Ext = claim_weights.iter().zip(&proof.claims).map(|(w, v)| *w * *v).sum();
     if proof.reduction_round_polys.len() != n {
         return Err(MlError::Malformed(format!("expected {n} opening-reduction round polynomials")));
     }
-    transcript.absorb_root(&proof.phi_root);
     let mut red_claim = sigma;
     let mut u = Vec::with_capacity(n);
     for (t, evals) in proof.reduction_round_polys.iter().enumerate() {
@@ -282,17 +276,24 @@ pub fn verify_air(
         u.push(ch);
     }
 
-    // The remaining claim is Φ̃(u)·W̃(u); the batched kernel MLE at `u` is
-    // verifier-evaluable in O(kernels·n), leaving `Φ̃(u)` for the PCS.
-    let w_at_u: Ext = kernels
-        .iter()
-        .zip(kernel_weights.iter())
-        .map(|(spec, w)| *w * kernel_mle_eval(spec, l, skip_gamma, &lambda_x, &u))
-        .sum();
-    if w_at_u.is_zero() {
-        return Err(MlError::FinalCheck("batched kernel vanishes at the reduction point".into()));
+    // The remaining claim is Σ_k γ^k·K̃_k(u)·w̃_k(u), on the prover's column values at `u`.
+    let kernel_at_u: Vec<Ext> =
+        kernels.iter().map(|spec| kernel_mle_eval(spec, l, skip_gamma, &lambda_x, &u)).collect();
+    let expected: Ext =
+        pairs.iter().zip(&claim_weights).map(|(&(col, k), w)| *w * kernel_at_u[k] * proof.column_evals[col]).sum();
+    if red_claim != expected {
+        return Err(MlError::FinalCheck("opening reduction inconsistent with the column values".into()));
     }
-    let phi_at_u = red_claim * w_at_u.inverse();
+
+    // --- Φ = Σ_j δ^j w_j, committed after the column values; its value at `u` follows from them.
+    transcript.absorb_exts(&proof.column_evals);
+    if !transcript.verify_grind(proof.batching_nonce, params.grinding.batching) {
+        return Err(MlError::FinalCheck("batching proof-of-work check failed".into()));
+    }
+    let delta = transcript.challenge();
+    transcript.absorb_root(&proof.phi_root);
+    let col_coeffs = powers(delta, total_cols);
+    let phi_at_u: Ext = col_coeffs.iter().zip(&proof.column_evals).map(|(c, v)| *c * *v).sum();
 
     // --- Batched Basefold opening of `Φ̃(u)`.
     // Column-less stages and const-less AIRs have no commitment: the roots
@@ -468,7 +469,7 @@ mod tests {
         let mut proof =
             prove_air(&ir, &witness, &consts, None, &[], None, &publics, MlSeed::SelfContained, &[], &[], &[])
                 .expect("prove");
-        proof.claims[0][0] += Ext::ONE;
+        proof.claims[0] += Ext::ONE;
         assert!(verify_air(&ir, &proof, &publics, None, MlSeed::SelfContained, None).is_err());
 
         // Tamper with a zerocheck round polynomial.

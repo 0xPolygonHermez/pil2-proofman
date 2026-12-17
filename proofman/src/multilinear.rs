@@ -576,7 +576,7 @@ pub mod negtest {
     pub fn tamper_input(proof: &mut proofman_multilinear::MlProof, root: &mut [u64; 4]) {
         match fire(&["root", "proof", "airgroup"]).as_deref() {
             Some("root") => root[0] ^= 1,
-            Some("proof") => proof.claims[0][0] += proofman_multilinear::Ext::ONE,
+            Some("proof") => proof.claims[0] += proofman_multilinear::Ext::ONE,
             Some("airgroup") => proof.airgroup_values[0] += proofman_multilinear::Ext::ONE,
             _ => {}
         }

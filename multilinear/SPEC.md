@@ -38,7 +38,7 @@ The setup refuses an AIR unless both of these reach 128 bits:
 - the PIOP soundness (`ml_piop_security_bits`, Schwartz–Zippel over `E`). This
   covers the zerocheck (α batching, the `eq(r,·)` zero test, the skip round and
   the Gruen rounds, fused with the LogUp-GKR input layer), the GKR walk, and the opening
-  reduction (γ batching and its rounds). It comes to about 180 bits.
+  reduction (γ batching over the sent claims and its rounds). It comes to about 180 bits.
 
 ## 2. Hash family
 
@@ -138,11 +138,12 @@ zerocheck, fused with the bus input layer (degree d = max(constraint, bus term))
     (leaf index row + t·2^n: term bits high, padding = a virtual tail)
     if l = skip bits > 0:  absorb v (d·(2^l−1)+1 evals at Z=0..);  squeeze γ_skip
     n−l Gruen rounds:      absorb [g(1)..g(d)]; squeeze λ_t
-absorb  claims: for each column (global order), its value under each kernel
-grind   batching bits
-squeeze δ, γ
-absorb  Φ root
+absorb  claims, in claim_pairs order;  squeeze γ
 n reduction rounds: absorb [g(1), g(2)]; squeeze u_t                    → point u
+absorb  every column's value at u (global order)
+grind   batching bits
+squeeze δ
+absorb  Φ root
 WHIR, block i = 1..R (k = kᵢ):
     k rounds: absorb [g(1), g(2)]; grind folding[i][r]; squeeze α
     i < R:  absorb fᵢ root; grind ood[i]; squeeze z ∈ E^(n−Σk); absorb y₀
@@ -155,6 +156,15 @@ tail: n−Σk rounds: absorb [g(1), g(2)]; squeeze
 `Rot(s)` per opening offset, `Point(0)` if there is a first-row constraint,
 `Point(N−1)` if there is a last-row one (`zerocheck::build_kernels`). The bus
 terms read the same `Rot(s)` claims as the constraints.
+
+**Claims.** Only the `(column, kernel)` pairs something reads are sent
+(`zerocheck::claim_pairs`, kernel-major then by column): each leaf the
+constraints and bus terms reference at its offset's `Rot` kernel, and each
+boundary constraint's cone columns at its corner. With `γ_k = γ^k` over that
+order, the reduction proves `Σ_b Σ_k γ_k·K_k(b)·w_k(b) = Σ_k γ_k·claim_k` and
+ends on `Σ_k γ_k·K̃_k(u)·w̃_k(u)`, which the verifier evaluates on the sent column
+values. Those values then bind Φ: `δ` is drawn after them and `Φ̃(u) = Σ_j δ^j·w̃_j(u)`
+is what WHIR opens, so a wrong value survives only if `δ` hits a root.
 
 Squeezing the stage-2 challenges right after the global challenge is what
 proofman's `set_global_challenge` does, so a multilinear and a univariate
@@ -183,9 +193,10 @@ ties fibre stage trees with a per-AIR `k₁` on the total, but cuts the widest A
 | `stage_roots`, `const_root`, `custom_roots` | commitments (§4) |
 | `zerocheck_round_polys` | the skip round (if `l > 0`), then `n−l` Gruen rounds |
 | `bus` | `BusProof` (the GKR layers), if there is a bus |
-| `claims[col][kernel]` | `w̃_col` under each kernel; corner kernels are plain trace reads |
-| `batching_nonce`, `phi_root` | §5 |
+| `claims` | one per `claim_pairs` entry: `w̃_col` under its kernel; corner claims are plain trace reads |
 | `reduction_round_polys` | `n × [g(1), g(2)]` |
+| `column_evals` | `w̃_j(u)` for every committed column, global order |
+| `batching_nonce`, `phi_root` | §5 |
 | `opening` | `WhirOpeningProof`: `stage_last_levels`, `phi_last_level`, `blocks[R]`, `tail_round_polys`, `final_poly` |
 | `publics, air_values, airgroup_values, proof_values` | statement / aggregation |
 
@@ -203,11 +214,12 @@ ties fibre stage trees with a per-AIR `k₁` on the total, but cuts the widest A
 2. Transcript replay (§5).
 3. Bus: the GKR layer checks, which give the fused zerocheck its point and target.
 4. Zerocheck: the round checks, then the final claim against the constraints and
-   the β-weighted bus terms evaluated on the claims matrix.
+   the β-weighted bus terms evaluated on the claims.
 5. Boundary constraints on the corner claims; the bus result
    `result·q_out·s_den == p_out·s_den + s_num·q_out`.
-6. Opening reduction: `σ = Σ δ^c γ^k claims[c][k]`, then `n` round checks, then
-   `Φ̃(u) = claim / W̃(u)` with `W̃(u) = Σ γ^k·K̃_k(u)`, each kernel MLE in closed form.
+6. Opening reduction: `σ = Σ_k γ^k·claims[k]`, then `n` round checks, then
+   `claim == Σ_k γ^k·K̃_k(u)·column_evals[col_k]`, each kernel MLE in closed form;
+   `Φ̃(u) = Σ_j δ^j·column_evals[j]`.
 7. WHIR:
    - check the last levels;
    - per block: rounds and grinding, the commit and OOD (or the final
@@ -218,6 +230,4 @@ ties fibre stage trees with a per-AIR `k₁` on the total, but cuts the widest A
 
 ## 8. Not yet part of the format
 
-- **Format changes deferred on purpose.** It would land behind a version bump:
-  - targeted claims instead of the full `cols × kernels` matrix.
 - **Zero knowledge.** There is no masking, as in the univariate prover.
