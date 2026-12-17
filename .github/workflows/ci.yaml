@@ -77,11 +77,11 @@ jobs:
         run: make -C pil2-stark -j"$(nproc)" deep_test constraint_dag_test stark_info_test stir_test polynomial_test
       - name: Run
         run: |
-          pil2-stark/build/deepTests
-          pil2-stark/build/constraintDagTests
-          pil2-stark/build/starkInfoTests
-          pil2-stark/build/stirTests
-          pil2-stark/build/polynomialTests
+          pil2-stark/build-bls12_381/deepTests
+          pil2-stark/build-bls12_381/constraintDagTests
+          pil2-stark/build-bls12_381/starkInfoTests
+          pil2-stark/build-bls12_381/stirTests
+          pil2-stark/build-bls12_381/polynomialTests
   cargo-fmt:
     name: cargo fmt
     runs-on: ubuntu-latest
