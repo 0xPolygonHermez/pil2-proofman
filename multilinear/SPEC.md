@@ -93,7 +93,8 @@ is exactly binding the multilinear MLE of the values to `X₁ = r`. Variable
 - **Stage matrices**, in this order: stage 1, stage 2, …, constants (built at
   setup, `<AIR>.mlconst.bin`), then the custom commits. Each is a **row tree**:
   leaf `j` is row `j` of the 2^D × cols codeword matrix, all columns in order.
-  It has the same shape as the univariate stage trees, minus the iNTT.
+  It has the same shape as the univariate stage trees, minus the iNTT. Only the
+  tree is kept: the openings re-encode the queried rows from the columns.
 - **Φ**, the batched column `Φ = Σ_j δ^j·w_j` over the global column order:
   stage columns, then constants, then customs. It is committed in `E` with
   fold-fibre packing `k₁`. Leaf `j`, for `j < 2^(D−k₁)`, is

@@ -44,7 +44,7 @@ pub trait MlPcs {
 
     /// Prove `Σ_b Φ(b)·eq(b, u) = σ`. `phi_table` is the hypercube MLE table of
     /// `Φ` and `point` the evaluation point `u`; `matrices` are the
-    /// commitments anchoring the query phase.
+    /// commitments anchoring the query phase, `columns` theirs (the queried rows are re-encoded).
     fn open(
         params: &MlParams,
         transcript: &mut MlTranscript,
@@ -52,6 +52,7 @@ pub trait MlPcs {
         point: &[Ext],
         phi: &Self::BatchedCommitment,
         matrices: &[&Self::Commitment],
+        columns: &[&[&[Goldilocks]]],
     ) -> Self::OpeningProof;
 
     /// Verify the opening of `Φ̃(point) = σ` and return the scheme's sumcheck

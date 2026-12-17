@@ -7,7 +7,7 @@
 //! `ProofOptions::proof_system == ProofSystem::Multilinear`.
 //!
 //! When present, the prover also loads a `.mlconst.bin` artifact — the prebuilt
-//! Basefold commitment of the fixed columns, produced by `proofman-setup`
+//! Merkle tree of the fixed columns' codeword, produced by `proofman-setup`
 //! alongside `.mlinfo.bin`. Reusing it skips re-encoding and re-hashing the
 //! const tree on every proof (and every instance of the same AIR). See
 //! [`MlSetupCache`]. Absent, the commitment is built once per AIR from the

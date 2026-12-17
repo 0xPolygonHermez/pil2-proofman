@@ -36,7 +36,7 @@
 
 use proofman_fields::Goldilocks;
 
-use crate::encoding::{domain_point, encode_column_ext, encode_columns_rows};
+use crate::encoding::{domain_point, encode_column_ext, encode_columns_rows, encoded_rows_at};
 use crate::eq::{eq_eval, eq_evals, pow_eval};
 use crate::error::MlError;
 use crate::hypercube::{mle_eval, Ext};
@@ -98,47 +98,19 @@ pub fn fold_schedule(params: &MlParams, n: usize) -> Result<Vec<usize>, MlError>
     Ok(schedule)
 }
 
-/// A WHIR commitment to a stage matrix: a Merkle tree whose leaf `j` is row `j`
-/// of the RS-encoded matrix (all columns at domain point `j`), kept as one flat
-/// row-major canonical-`u64` buffer straight from the C++ NTT. Same layout as
-/// the univariate stage trees.
+/// Leading word of a `.mlconst.bin` ("MLCONST2").
+const MLCONST_MAGIC: u64 = u64::from_le_bytes(*b"MLCONST2");
+
+/// A WHIR commitment to a matrix: the Merkle tree whose leaf `j` is row `j` of the RS-encoded
+/// matrix (all columns at domain point `j`), as the univariate stage trees. The codeword is not
+/// kept: the openings re-encode the queried rows from the columns.
 pub struct WhirCommitment {
-    pub rows: Vec<u64>,
-    pub n_cols: usize,
     pub tree: MerkleTree,
-    pub n0_bits: usize,
 }
 
 impl WhirCommitment {
     pub fn root(&self) -> [Goldilocks; 4] {
         self.tree.root()
-    }
-
-    pub fn n_cols(&self) -> usize {
-        self.n_cols
-    }
-
-    /// Row `j` as field elements (one query opening).
-    pub fn row(&self, j: u64) -> Vec<Goldilocks> {
-        let s = j as usize * self.n_cols;
-        self.rows[s..s + self.n_cols].iter().map(|&v| Goldilocks::new(v)).collect()
-    }
-
-    /// Serialize as a `.mlconst.bin` proving-key artifact.
-    pub fn save(&self, path: &std::path::Path) -> Result<(), MlError> {
-        let payload = (self.n0_bits, self.n_cols, &self.rows, &self.tree);
-        let bytes = bincode::serde::encode_to_vec(payload, bincode::config::standard())
-            .map_err(|e| MlError::Io(format!("serializing WHIR commitment: {e}")))?;
-        std::fs::write(path, bytes).map_err(|e| MlError::Io(format!("writing {}: {e}", path.display())))
-    }
-
-    /// Load a commitment written by [`save`](Self::save).
-    pub fn load(path: &std::path::Path) -> Result<Self, MlError> {
-        let bytes = std::fs::read(path).map_err(|e| MlError::Io(format!("reading {}: {e}", path.display())))?;
-        let ((n0_bits, n_cols, rows, tree), _): ((usize, usize, Vec<u64>, MerkleTree), _) =
-            bincode::serde::decode_from_slice(&bytes, bincode::config::standard())
-                .map_err(|e| MlError::Io(format!("decoding WHIR commitment: {e}")))?;
-        Ok(WhirCommitment { rows, n_cols, tree, n0_bits })
     }
 }
 
@@ -320,24 +292,33 @@ impl MlPcs for Whir {
         assert!(!columns.is_empty());
         let n = columns[0].len();
         assert!(columns.iter().all(|c| c.len() == n));
-        let n_cols = columns.len();
         // Row-major extended matrix straight from the batched C++ NTT: leaf j = row j.
         let rows = encode_columns_rows(columns, params.log_blowup);
-        let n0 = rows.len() / n_cols;
-        let tree = MerkleTree::from_flat_u64(&rows, n_cols, params.hash.arity(), params.hash);
-        WhirCommitment { rows, n_cols, tree, n0_bits: n0.trailing_zeros() as usize }
+        WhirCommitment { tree: MerkleTree::from_flat_u64(&rows, columns.len(), params.hash.arity(), params.hash) }
     }
 
     fn commitment_root(commitment: &WhirCommitment) -> [Goldilocks; 4] {
         commitment.root()
     }
 
+    /// Raw LE `u64`s: `MLCONST_MAGIC`, then the tree.
     fn save_commitment(commitment: &WhirCommitment, path: &std::path::Path) -> Result<(), MlError> {
-        commitment.save(path)
+        use crate::merkle::write_u64s;
+        let io = |e: std::io::Error| MlError::Io(format!("writing {}: {e}", path.display()));
+        let mut w = std::io::BufWriter::new(std::fs::File::create(path).map_err(io)?);
+        write_u64s(&mut w, &[MLCONST_MAGIC]).map_err(io)?;
+        write_u64s(&mut w, &commitment.tree.raw_header()).map_err(io)?;
+        commitment.tree.raw_levels().try_for_each(|l| write_u64s(&mut w, &l)).map_err(io)?;
+        std::io::Write::flush(&mut w).map_err(io)
     }
 
     fn load_commitment(path: &std::path::Path) -> Result<WhirCommitment, MlError> {
-        WhirCommitment::load(path)
+        let io = |e: std::io::Error| MlError::Io(format!("reading {}: {e}", path.display()));
+        let mut r = std::fs::File::open(path).map_err(io)?;
+        if crate::merkle::read_u64s(&mut r, 1).map_err(io)? != [MLCONST_MAGIC] {
+            return Err(MlError::Io(format!("{}: unknown commitment format (regenerate the setup)", path.display())));
+        }
+        Ok(WhirCommitment { tree: MerkleTree::read_raw(&mut r).map_err(io)? })
     }
 
     fn commit_batched(phi_table: &[Ext], params: &MlParams) -> WhirPhiCommitment {
@@ -361,7 +342,9 @@ impl MlPcs for Whir {
         point: &[Ext],
         phi: &WhirPhiCommitment,
         matrices: &[&WhirCommitment],
+        columns: &[&[&[Goldilocks]]],
     ) -> WhirOpeningProof {
+        assert_eq!(columns.len(), matrices.len());
         let n = phi_table.len().trailing_zeros() as usize;
         assert_eq!(point.len(), n);
         let n0_bits = params.n0_bits(n);
@@ -454,6 +437,12 @@ impl MlPcs for Whir {
             let positions: Vec<u64> = indices.iter().map(|&x| x & fiber_mask).collect();
 
             // (4) Openings on f_{i-1}; accumulate the γ-power kernels into `oracle.b`.
+            // The matrices' rows are re-encoded here, only at the queried points.
+            let mut first_rows: Vec<std::vec::IntoIter<Vec<Goldilocks>>> = if i == 1 {
+                columns.iter().map(|cols| encoded_rows_at(cols, params.log_blowup, &indices).into_iter()).collect()
+            } else {
+                Vec::new()
+            };
             let query_openings: Vec<WhirOracleOpening> = indices
                 .iter()
                 .zip(positions.iter())
@@ -461,7 +450,7 @@ impl MlPcs for Whir {
                     None => {
                         let s = p as usize * phi.leaf_width;
                         WhirOracleOpening::First {
-                            rows: matrices.iter().map(|m| m.row(x)).collect(),
+                            rows: first_rows.iter_mut().map(|r| r.next().expect("one row per query")).collect(),
                             row_paths: matrices.iter().map(|m| m.tree.path_llv(x, llv)).collect(),
                             phi_leaf: unpack_ext_flat(&phi.leaves[s..s + phi.leaf_width], k),
                             phi_path: phi.tree.path_llv(p, llv),
@@ -808,6 +797,7 @@ mod tests {
 
     /// Everything needed to open and (re-)verify a `Φ̃(u)=σ` statement.
     struct Setup {
+        cols: Vec<Vec<Vec<Goldilocks>>>,
         mats: Vec<WhirCommitment>,
         roots: Vec<[Goldilocks; 4]>,
         n_cols: Vec<usize>,
@@ -856,7 +846,19 @@ mod tests {
         }
         let phi = Whir::commit_batched(&phi_table, p);
         let phi_root = Whir::batched_root(&phi);
-        Setup { mats, roots, n_cols, coeffs, claims, lambda, sigma, phi_table, phi, phi_root }
+        Setup {
+            cols: stage_cols.to_vec(),
+            mats,
+            roots,
+            n_cols,
+            coeffs,
+            claims,
+            lambda,
+            sigma,
+            phi_table,
+            phi,
+            phi_root,
+        }
     }
 
     /// Run `open` with a transcript aligned to `setup`.
@@ -872,7 +874,9 @@ mod tests {
         }
         let _ = tp.challenge();
         tp.absorb_root(&s.phi_root);
-        Whir::open(p, &mut tp, s.phi_table.clone(), &s.lambda, &s.phi, &refs)
+        let cols: Vec<Vec<&[Goldilocks]>> = s.cols.iter().map(|m| m.iter().map(Vec::as_slice).collect()).collect();
+        let cols: Vec<&[&[Goldilocks]]> = cols.iter().map(Vec::as_slice).collect();
+        Whir::open(p, &mut tp, s.phi_table.clone(), &s.lambda, &s.phi, &refs, &cols)
     }
 
     /// Verify with a transcript aligned to `setup`, using `sigma` (overridable for tamper tests).
@@ -1027,14 +1031,10 @@ mod tests {
         let col = random_col(1 << n);
         let stage_cols = vec![vec![col.clone()]];
         let mut s = setup(n, &stage_cols, &p);
-        // Corrupt half of the committed codeword and rebuild the tree + root so paths
-        // still verify but the rows disagree with the honest claim and Φ.
-        let n0 = 1usize << s.mats[0].n0_bits;
-        for r in 0..n0 / 2 {
-            let v = Goldilocks::new(s.mats[0].rows[r]) + Goldilocks::ONE;
-            s.mats[0].rows[r] = v.as_canonical_u64();
-        }
-        s.mats[0].tree = MerkleTree::from_flat_u64(&s.mats[0].rows, s.mats[0].n_cols, p.hash.arity(), p.hash);
+        // Commit (and open) a corrupted column instead: paths verify but the rows disagree with
+        // the honest claim and Φ.
+        s.cols[0][0].iter_mut().step_by(3).for_each(|v| *v += Goldilocks::ONE);
+        s.mats[0] = Whir::commit(&[s.cols[0][0].as_slice()], &p);
         s.roots[0] = s.mats[0].root();
         // Note: `s.phi_table`/claims are the *honest* ones (from the clean columns),
         // so the corrupted commitment must be rejected by the query fold check.

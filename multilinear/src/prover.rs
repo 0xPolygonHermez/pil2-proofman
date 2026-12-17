@@ -172,6 +172,12 @@ pub fn prove_air(
     // --- Step 1: Trace Commitments ---
     timer_start_debug!(ML_PROVE_COMMIT);
 
+    fn refs(cols: &[Vec<Goldilocks>]) -> Vec<&[Goldilocks]> {
+        cols.iter().map(Vec::as_slice).collect()
+    }
+    let const_cols = refs(consts);
+    let custom_cols: Vec<Vec<&[Goldilocks]>> = customs.iter().map(|c| refs(c)).collect();
+
     // Fixed columns are known at setup time; reuse the prebuilt commitment
     // (loaded from the proving key) when supplied, otherwise build it here.
     let owned_const_matrix;
@@ -181,8 +187,7 @@ pub fn prove_air(
         Some(match const_matrix {
             Some(m) => m,
             None => {
-                let const_refs: Vec<&[Goldilocks]> = consts.iter().map(|c| c.as_slice()).collect();
-                owned_const_matrix = Pcs::commit(&const_refs, params);
+                owned_const_matrix = Pcs::commit(&const_cols, params);
                 &owned_const_matrix
             }
         })
@@ -201,23 +206,18 @@ pub fn prove_air(
             ms
         }
         None => {
-            owned_custom_matrices = customs
-                .iter()
-                .map(|cols| {
-                    let refs: Vec<&[Goldilocks]> = cols.iter().map(|c| c.as_slice()).collect();
-                    Pcs::commit(&refs, params)
-                })
-                .collect();
+            owned_custom_matrices = custom_cols.iter().map(|cols| Pcs::commit(cols, params)).collect();
             &owned_custom_matrices
         }
     };
 
     // Stage 1 (the only stage).
-    let stage_matrices: Vec<PcsCommitment> = witness
-        .iter()
-        .filter(|cols| !cols.is_empty())
-        .map(|cols| Pcs::commit(&cols.iter().map(|c| c.as_slice()).collect::<Vec<_>>(), params))
-        .collect();
+    let stage_cols: Vec<Vec<&[Goldilocks]>> = witness.iter().filter(|cols| !cols.is_empty()).map(|c| refs(c)).collect();
+    let stage_matrices: Vec<PcsCommitment> = stage_cols.iter().map(|cols| Pcs::commit(cols, params)).collect();
+    // Each committed matrix's columns, in global column order; the openings re-encode from them.
+    let mut columns: Vec<&[&[Goldilocks]]> = stage_cols.iter().map(Vec::as_slice).collect();
+    columns.extend(const_matrix.map(|_| const_cols.as_slice()));
+    columns.extend(custom_cols.iter().map(Vec::as_slice));
     timer_stop_and_log_debug!(ML_PROVE_COMMIT);
 
     let custom_roots: Vec<[Goldilocks; 4]> = custom_matrices.iter().map(Pcs::commitment_root).collect();
@@ -336,12 +336,7 @@ pub fn prove_air(
     // K_0 is built; corner kernels are unit vectors.
     let kernels = build_kernels(ir);
     let k0 = skip_kernel_table(l, skip_gamma, &lambda_x);
-    let all_cols: Vec<&[Goldilocks]> = witness
-        .iter()
-        .flat_map(|stage| stage.iter().map(|c| c.as_slice()))
-        .chain(consts.iter().map(|c| c.as_slice()))
-        .chain(customs.iter().flat_map(|cols| cols.iter().map(|c| c.as_slice())))
-        .collect();
+    let all_cols: Vec<&[Goldilocks]> = columns.concat();
 
     // Only the (column, kernel) pairs the constraints and the bus read are claimed.
     let pairs = claim_pairs(ir);
@@ -374,8 +369,7 @@ pub fn prove_air(
     let mut matrices: Vec<&PcsCommitment> = stage_matrices.iter().collect();
     matrices.extend(const_matrix);
     matrices.extend(custom_matrices.iter());
-
-    let opening = Pcs::open(params, &mut transcript, phi_table, &u, &phi_commit, &matrices);
+    let opening = Pcs::open(params, &mut transcript, phi_table, &u, &phi_commit, &matrices, &columns);
     timer_stop_and_log_debug!(ML_PROVE_OPENING);
 
     Ok(MlProof {

@@ -43,11 +43,68 @@ pub fn encode_columns_rows(columns: &[&[Goldilocks]], log_blowup: usize) -> Vec<
     out
 }
 
+/// Rows `idx` of the RS-encoded matrix without encoding it: entry `(x, c)` is column `c` read as
+/// coefficients at `domain_point(x)`. Horner over blocks of `ROWS_AT_BLOCK` coefficients, each
+/// block a dot product against the points' powers with one reduction.
+pub fn encoded_rows_at(columns: &[&[Goldilocks]], log_blowup: usize, idx: &[u64]) -> Vec<Vec<Goldilocks>> {
+    use proofman_fields::PrimeField64;
+    let n = columns[0].len();
+    let n0_bits = n.trailing_zeros() as usize + log_blowup;
+    let z: Vec<Goldilocks> = idx.iter().map(|&x| domain_point(n0_bits, 0, x)).collect();
+    let b = n.min(ROWS_AT_BLOCK);
+    // Row q of `pw`: z_q^k for k < b, canonical; `zb[q]` = z_q^b.
+    let mut pw = Vec::with_capacity(z.len() * b);
+    let zb: Vec<Goldilocks> = z
+        .iter()
+        .map(|&zq| {
+            let mut p = Goldilocks::ONE;
+            for _ in 0..b {
+                pw.push(p.as_canonical_u64());
+                p *= zq;
+            }
+            p
+        })
+        .collect();
+    let by_col: Vec<Vec<Goldilocks>> = crate::par::map_slice(columns, |col| {
+        let mut acc = vec![Goldilocks::ZERO; z.len()];
+        let mut blk = vec![0u64; b];
+        for chunk in col.chunks_exact(b).rev() {
+            blk.iter_mut().zip(chunk).for_each(|(d, v)| *d = v.as_canonical_u64());
+            for ((a, &zbq), pq) in acc.iter_mut().zip(&zb).zip(pw.chunks_exact(b)) {
+                *a = *a * zbq + dot_delayed(pq, &blk);
+            }
+        }
+        acc
+    });
+    (0..idx.len()).map(|q| by_col.iter().map(|c| c[q]).collect()).collect()
+}
+
+const ROWS_AT_BLOCK: usize = 512;
+
+/// `Σ a_i·b_i` reduced once: products summed in two independent `u128` chains, wraps counted.
+fn dot_delayed(a: &[u64], b: &[u64]) -> Goldilocks {
+    let (mut a0, mut a1, mut wraps) = (0u128, 0u128, 0u64);
+    let ((ap, ar), (bp, br)) = (a.as_chunks::<2>(), b.as_chunks::<2>());
+    if let (Some(&x), Some(&y)) = (ar.first(), br.first()) {
+        a0 = x as u128 * y as u128;
+    }
+    for (x, y) in ap.iter().zip(bp) {
+        let (s, o) = a0.overflowing_add(x[0] as u128 * y[0] as u128);
+        a0 = s;
+        wraps += o as u64;
+        let (s, o) = a1.overflowing_add(x[1] as u128 * y[1] as u128);
+        a1 = s;
+        wraps += o as u64;
+    }
+    // 2^64 ≡ 2^32 - 1 and 2^128 ≡ -2^32 (mod p).
+    let red = |v: u128| Goldilocks::new(v as u64) + Goldilocks::new((v >> 64) as u64) * Goldilocks::new(0xFFFF_FFFF);
+    red(a0) + red(a1) - Goldilocks::new(wraps) * Goldilocks::new(1 << 32)
+}
+
 /// RS-encode a whole matrix of equal-length base-field columns, returning one
 /// codeword per column (column-major). Wrapper over [`encode_columns_rows`]
-/// for callers that need per-column codewords (the extension re-encode and
-/// the `.mlconst.bin` load path); the commit hot path uses the row-major form
-/// directly.
+/// for callers that need per-column codewords (the extension re-encode); the
+/// commit hot path uses the row-major form directly.
 pub fn encode_columns(columns: &[&[Goldilocks]], log_blowup: usize) -> Vec<Vec<Goldilocks>> {
     let n_ext = columns[0].len() << log_blowup;
     let ncols = columns.len();
@@ -119,6 +176,22 @@ mod tests {
                 for (c, col) in cols.iter().enumerate() {
                     assert_eq!(ffi[c], encode_column(col, log_blowup), "n_bits={n_bits} blowup={log_blowup} col={c}");
                 }
+            }
+        }
+    }
+
+    /// Rows read off the coefficients equal the rows of the encoded matrix.
+    #[test]
+    fn encoded_rows_at_matches_encoding() {
+        // 2^11 spans several `ROWS_AT_BLOCK` blocks.
+        for (n_bits, log_blowup) in [(6usize, 1usize), (6, 2), (11, 1), (11, 2)] {
+            let cols: Vec<Vec<Goldilocks>> = (0..7).map(|_| random_col(1 << n_bits)).collect();
+            let refs: Vec<&[Goldilocks]> = cols.iter().map(|c| c.as_slice()).collect();
+            let rows = encode_columns_rows(&refs, log_blowup);
+            let idx: Vec<u64> = (0..(1u64 << (n_bits + log_blowup))).step_by(37).collect();
+            for (row, &x) in encoded_rows_at(&refs, log_blowup, &idx).iter().zip(&idx) {
+                let want: Vec<Goldilocks> = rows[x as usize * 7..][..7].iter().map(|&v| Goldilocks::new(v)).collect();
+                assert_eq!(*row, want, "blowup {log_blowup} row {x}");
             }
         }
     }

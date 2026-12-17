@@ -111,6 +111,30 @@ impl MerkleTree {
         Self { arity, levels }
     }
 
+    /// Header for [`read_raw`](Self::read_raw): `[arity, n_levels, len_0, …]`.
+    pub(crate) fn raw_header(&self) -> Vec<u64> {
+        let mut h = vec![self.arity, self.levels.len() as u64];
+        h.extend(self.levels.iter().map(|l| l.len() as u64));
+        h
+    }
+
+    /// Each level's canonical words, in order (after [`raw_header`](Self::raw_header)).
+    pub(crate) fn raw_levels(&self) -> impl Iterator<Item = Vec<u64>> + '_ {
+        use proofman_fields::PrimeField64;
+        self.levels.iter().map(|l| crate::par::map_slice(l, |v| v.as_canonical_u64()))
+    }
+
+    /// Inverse of `raw_header` + `raw_levels`.
+    pub(crate) fn read_raw(r: &mut impl std::io::Read) -> std::io::Result<Self> {
+        let [arity, n_levels] = <[u64; 2]>::try_from(read_u64s(r, 2)?).unwrap();
+        let lens = read_u64s(r, n_levels as usize)?;
+        let levels = lens
+            .iter()
+            .map(|&n| Ok(crate::par::map_slice(&read_u64s(r, n as usize)?, |&v| Goldilocks::new(v))))
+            .collect::<std::io::Result<_>>()?;
+        Ok(Self { arity, levels })
+    }
+
     pub fn root(&self) -> [Goldilocks; 4] {
         let top = self.levels.last().unwrap();
         [top[0], top[1], top[2], top[3]]
@@ -178,6 +202,25 @@ fn tree_num_nodes(num_leaves: u64, arity: u64) -> u64 {
         level = next;
     }
     num_nodes
+}
+
+/// Read `n` little-endian `u64`s straight into their buffer.
+pub(crate) fn read_u64s(r: &mut impl std::io::Read, n: usize) -> std::io::Result<Vec<u64>> {
+    let mut v = vec![0u64; n];
+    // SAFETY: u64 has no invalid bit patterns and the byte view covers exactly `v`.
+    r.read_exact(unsafe { std::slice::from_raw_parts_mut(v.as_mut_ptr() as *mut u8, n * 8) })?;
+    v.iter_mut().for_each(|w| *w = u64::from_le(*w));
+    Ok(v)
+}
+
+/// Write `u64`s little-endian.
+pub(crate) fn write_u64s(w: &mut impl std::io::Write, v: &[u64]) -> std::io::Result<()> {
+    if cfg!(target_endian = "little") {
+        // SAFETY: plain byte view of `v`.
+        w.write_all(unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 8) })
+    } else {
+        v.iter().try_for_each(|x| w.write_all(&x.to_le_bytes()))
+    }
 }
 
 #[cfg(test)]
