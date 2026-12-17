@@ -20,9 +20,8 @@ extern "C" {
         dim: u64,
     );
 
-    pub fn ntt_coset_lde_gl(
-        output: *mut ::std::os::raw::c_void,
-        input: *mut ::std::os::raw::c_void,
+    pub fn ntt_coset_lde_inplace_gl(
+        buffer: *mut ::std::os::raw::c_void,
         num_cols: u64,
         num_rows: u64,
         num_rows_ext: u64,

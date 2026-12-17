@@ -285,7 +285,7 @@ extern "C" {
     void blake3_merkletree_gl(void *tree, void *input, uint64_t num_cols, uint64_t num_rows, uint64_t arity, uint64_t dim);
 
     // Coset low-degree extension for the multilinear prover.
-    void ntt_coset_lde_gl(void *output, void *input, uint64_t num_cols, uint64_t num_rows, uint64_t num_rows_ext);
+    void ntt_coset_lde_inplace_gl(void *buffer, uint64_t num_cols, uint64_t num_rows, uint64_t num_rows_ext);
 
 #ifdef __cplusplus
 }

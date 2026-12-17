@@ -28,9 +28,9 @@ pub fn encode_columns_rows(columns: &[&[Goldilocks]], log_blowup: usize) -> Vec<
     let ncols = columns.len();
     let n_ext = n << log_blowup;
 
-    // Parallel interleave into the NTT's row-major canonical layout.
-    let mut input = vec![0u64; n * ncols];
-    crate::par::for_each_chunk_aligned_mut(&mut input, ncols, |start, chunk| {
+    // Interleave straight into the first `n` rows of the (zeroed) output; the LDE runs in place.
+    let mut out = vec![0u64; n_ext * ncols];
+    crate::par::for_each_chunk_aligned_mut(&mut out[..n * ncols], ncols, |start, chunk| {
         let first_row = start / ncols;
         for (local, row) in chunk.chunks_exact_mut(ncols).enumerate() {
             let j = first_row + local;
@@ -39,8 +39,7 @@ pub fn encode_columns_rows(columns: &[&[Goldilocks]], log_blowup: usize) -> Vec<
             }
         }
     });
-    let mut out = vec![0u64; n_ext * ncols];
-    proofman_starks_lib_c::ntt_coset_lde_c(out.as_mut_ptr(), input.as_ptr(), ncols as u64, n as u64, n_ext as u64);
+    proofman_starks_lib_c::ntt_coset_lde_inplace_c(out.as_mut_ptr(), ncols as u64, n as u64, n_ext as u64);
     out
 }
 

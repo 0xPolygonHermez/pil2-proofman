@@ -416,6 +416,20 @@ void NTT_Goldilocks::LDE(Goldilocks::Element *output, Goldilocks::Element *input
 // LDE of LDE_BLOCK_COLS columns at a time, so the scratch does not grow with ncols. `input` may be
 // `output` itself (its first N rows): a block's columns are read before any of them is written, and no
 // other block's columns are touched.
+void NTT_Goldilocks::NTTBlockedInPlace(Goldilocks::Element *buf, uint64_t size, uint64_t ncols, uint64_t blockCols, Goldilocks::Element *scratch)
+{
+    static_assert(NUM_PHASES % 2 == 1, "the bit reversal must land in aux, not on the strided source");
+    assert(size >= (1ull << NUM_PHASES));
+    Goldilocks::Element *P = scratch;
+    Goldilocks::Element *Q = scratch + size * blockCols;
+    for (uint64_t c0 = 0; c0 < ncols; c0 += blockCols)
+    {
+        const uint64_t cw = std::min<uint64_t>(blockCols, ncols - c0);
+        // Reads the block's columns of `buf`, writes them back in the last phase; other columns are untouched.
+        NTT_iters(P, buf, size, 0, cw, cw, NUM_PHASES, Q, false, false, ncols, c0, buf, ncols, c0);
+    }
+}
+
 void NTT_Goldilocks::LDEBlocked(Goldilocks::Element *output, Goldilocks::Element *input, uint64_t N_Extended, uint64_t N, uint64_t ncols, Goldilocks::Element *scratch)
 {
     if (ncols <= LDE_BLOCK_COLS)

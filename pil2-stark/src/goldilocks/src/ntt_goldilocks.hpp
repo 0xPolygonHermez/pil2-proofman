@@ -184,6 +184,9 @@ public:
     inline void INTT(Goldilocks::Element *dst, Goldilocks::Element *src, uint64_t size, uint64_t ncols = 1, Goldilocks::Element *buffer = NULL, uint64_t nphase = NUM_PHASES, uint64_t nblock = NUM_BLOCKS, bool extend = false);    
     void LDE(Goldilocks::Element *output, Goldilocks::Element *input, uint64_t N_Extended, uint64_t N, uint64_t ncols, Goldilocks::Element *buffer = NULL, uint64_t nphase = NUM_PHASES, uint64_t nblock = NUM_BLOCKS);
     void LDEBlocked(Goldilocks::Element *output, Goldilocks::Element *input, uint64_t N_Extended, uint64_t N, uint64_t ncols, Goldilocks::Element *scratch);
+    // In-place forward NTT of a row-major `size x ncols` matrix, `blockCols` columns at a time; with
+    // `extension > 1` only the first size/extension rows are read (the rest are taken as zero).
+    void NTTBlockedInPlace(Goldilocks::Element *buf, uint64_t size, uint64_t ncols, uint64_t blockCols, Goldilocks::Element *scratch);
     static uint64_t LDEBlockedScratchSize(uint64_t N_Extended, uint64_t ncols)
     {
         return ncols <= LDE_BLOCK_COLS ? N_Extended * ncols : 2 * N_Extended * LDE_BLOCK_COLS;

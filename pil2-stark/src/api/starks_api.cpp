@@ -1117,28 +1117,34 @@ void blake3_merkletree_gl(void *tree, void *input, uint64_t num_cols, uint64_t n
         num_cols, num_rows, arity, 0, dim);
 }
 
-void ntt_coset_lde_gl(void *output, void *input, uint64_t num_cols, uint64_t num_rows, uint64_t num_rows_ext)
+void ntt_coset_lde_inplace_gl(void *buffer, uint64_t num_cols, uint64_t num_rows, uint64_t num_rows_ext)
 {
     if (num_rows == 0 || num_cols == 0) return;
-    Goldilocks::Element *out = (Goldilocks::Element *)output; // num_rows_ext * num_cols
-    Goldilocks::Element *in  = (Goldilocks::Element *)input;  // num_rows     * num_cols
+    // num_rows_ext * num_cols, row-major: the coefficients in the first num_rows rows, zeros after.
+    Goldilocks::Element *buf = (Goldilocks::Element *)buffer;
 
-    // Coset-scale row j by SHIFT^j and zero-pad up to num_rows_ext, matching
-    // `fields::coset_lde` (which scales the coefficients then runs a plain NTT
-    // over the extended domain — no INTT, since the input is already coeffs).
-    std::vector<Goldilocks::Element> buf(num_rows_ext * num_cols, Goldilocks::zero());
-    Goldilocks::Element sp = Goldilocks::one();
-    for (uint64_t j = 0; j < num_rows; j++)
+    // Coset-scale row j by SHIFT^j, matching `fields::coset_lde` (no INTT: the input is coeffs).
+#pragma omp parallel
     {
-        for (uint64_t c = 0; c < num_cols; c++)
+        uint64_t nth = omp_get_num_threads(), th = omp_get_thread_num();
+        uint64_t lo = num_rows * th / nth, hi = num_rows * (th + 1) / nth;
+        Goldilocks::Element sp = Goldilocks::exp(Goldilocks::shift(), lo);
+        for (uint64_t j = lo; j < hi; j++)
         {
-            Goldilocks::mul(buf[j * num_cols + c], in[j * num_cols + c], sp);
+            for (uint64_t c = 0; c < num_cols; c++)
+            {
+                Goldilocks::mul(buf[j * num_cols + c], buf[j * num_cols + c], sp);
+            }
+            Goldilocks::mul(sp, sp, Goldilocks::shift());
         }
-        Goldilocks::mul(sp, sp, Goldilocks::shift());
     }
 
-    NTT_Goldilocks ntt(num_rows_ext);
-    ntt.NTT(out, buf.data(), num_rows_ext, num_cols);
+    // In place by column blocks, as `LDEBlocked`; the scratch (two blocks) stays near 2^25 elements.
+    uint64_t block_cols = std::min<uint64_t>({LDE_BLOCK_COLS, num_cols, std::max<uint64_t>(1, (1ULL << 24) / num_rows_ext)});
+    // Uninitialized: the NTT writes every scratch entry before reading it.
+    std::unique_ptr<Goldilocks::Element[]> scratch(new Goldilocks::Element[2 * num_rows_ext * block_cols]);
+    NTT_Goldilocks ntt(num_rows_ext, 0, num_rows_ext / num_rows);
+    ntt.NTTBlockedInPlace(buf, num_rows_ext, num_cols, block_cols, scratch.get());
 }
 
 

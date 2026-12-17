@@ -286,9 +286,11 @@ pub fn blake3_merkletree_c(tree: *mut u64, input: *const u64, num_cols: u64, num
     }
 }
 
-pub fn ntt_coset_lde_c(output: *mut u64, input: *const u64, num_cols: u64, num_rows: u64, num_rows_ext: u64) {
+/// Coset LDE in place: `buffer` holds `num_rows_ext × num_cols` row-major, the coefficients in its
+/// first `num_rows` rows and zeros after.
+pub fn ntt_coset_lde_inplace_c(buffer: *mut u64, num_cols: u64, num_rows: u64, num_rows_ext: u64) {
     unsafe {
-        ntt_coset_lde_gl(output as *mut c_void, input as *mut c_void, num_cols, num_rows, num_rows_ext);
+        ntt_coset_lde_inplace_gl(buffer as *mut c_void, num_cols, num_rows, num_rows_ext);
     }
 }
 
