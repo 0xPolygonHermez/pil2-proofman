@@ -5,7 +5,7 @@
 // blake2b_device.cuh -- self-contained GPU BLAKE2b-256, for benchmarking ONLY.
 //
 // Direct port of RFC 7693 BLAKE2b to a scalar __device__ implementation: one
-// CUDA thread hashes one input, mirroring the Poseidon/BLAKE3 leaf kernels.
+// CUDA thread hashes one input, mirroring the BLAKE3 leaf kernels.
 //
 // BLAKE2b is sequential (no chunk tree): it streams the input through 128-byte
 // blocks (16 u64 words), 12 rounds of 64-bit mixing per block, with a byte
@@ -24,7 +24,7 @@
 namespace blake2bgpu {
 
 static constexpr uint32_t BLOCK_U64 = 16;   // 128 bytes per compression block
-static constexpr uint32_t CAPACITY  = 4;    // digest words (matches Poseidon)
+static constexpr uint32_t CAPACITY  = 4;    // digest words
 
 // BLAKE2b IV (= SHA-512 IV). constexpr so device code folds constant indices.
 __device__ constexpr uint64_t IV[8] = {
@@ -139,7 +139,7 @@ __device__ __forceinline__ void hash_le64(const uint64_t *in, uint32_t n_u64,
     for (int i = 0; i < 4; ++i) out[i] = h[i];   // BLAKE2b output is little-endian
 }
 
-// One thread per row, RowMajor input (matches the Poseidon/BLAKE3 leaf kernels).
+// One thread per row, RowMajor input (matches the BLAKE3 leaf kernels).
 __global__ void linearHashKernel(uint64_t *__restrict__ out,
                                  const uint64_t *__restrict__ in,
                                  uint32_t num_cols, uint32_t num_rows)

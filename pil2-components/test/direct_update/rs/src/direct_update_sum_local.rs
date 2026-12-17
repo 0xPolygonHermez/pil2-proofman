@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use proofman_witness::{WitnessComponent, execute, define_wc};
+use proofman_witness::{WitnessComponent, define_wc};
 use proofman_common::{BufferPool, FromTrace, AirInstance, ProofCtx, SetupCtx, ProofmanResult};
 
 use proofman_fields::PrimeField64;
@@ -11,7 +11,27 @@ use crate::{DirectUpdateSumLocalTrace, DirectUpdatePublicValues, DirectUpdatePro
 define_wc!(DirectUpdateSumLocal, "DUPL    ");
 
 impl<F: PrimeField64> WitnessComponent<F> for DirectUpdateSumLocal {
-    execute!(DirectUpdateSumLocalTrace, 1);
+    // Publics and proof values go in on every rank, from the shared seed.
+    fn execute(
+        &self,
+        pctx: Arc<ProofCtx<F>>,
+        _sctx: Arc<SetupCtx<F>>,
+        global_ids: &std::sync::RwLock<Vec<usize>>,
+    ) -> ProofmanResult<()> {
+        let global_id =
+            pctx.add_instance(DirectUpdateSumLocalTrace::<F>::AIRGROUP_ID, DirectUpdateSumLocalTrace::<F>::AIR_ID)?;
+        global_ids.write().unwrap().push(global_id);
+        *self.instance_ids.write().unwrap() = vec![global_id];
+
+        let shared = shared_values::<F>(self.seed.load(Ordering::Relaxed));
+        let mut public_values = DirectUpdatePublicValues::from_vec_guard(pctx.get_publics());
+        public_values.a_public_s[0] = shared.0[0];
+        public_values.a_public_s[1] = shared.0[1];
+        let mut proof_values = DirectUpdateProofValues::from_vec_guard(pctx.get_proof_values());
+        proof_values.b_proofval_0_s = shared.0[2];
+        proof_values.b_proofval_1_s = shared.0[3];
+        Ok(())
+    }
 
     fn calculate_witness(
         &self,
@@ -41,24 +61,13 @@ impl<F: PrimeField64> WitnessComponent<F> for DirectUpdateSumLocal {
 
                 trace[i].perform_operation = F::from_bool(i == chosen_index);
                 if i == chosen_index {
-                    values[0] = trace[i].a[0];
-                    values[1] = trace[i].a[1];
-                    values[2] = trace[i].b[0];
-                    values[3] = trace[i].b[1];
+                    let (shared, _) = shared_values::<F>(self.seed.load(Ordering::Relaxed));
+                    trace[i].a = [shared[0], shared[1]];
+                    trace[i].b = [shared[2], shared[3]];
                     values[4] = trace[i].c[0];
                     values[5] = trace[i].c[1];
                 }
             }
-
-            // Set public values
-            let mut public_values = DirectUpdatePublicValues::from_vec_guard(pctx.get_publics());
-            public_values.a_public_s[0] = values[0];
-            public_values.a_public_s[1] = values[1];
-
-            // Set proof values
-            let mut proof_values = DirectUpdateProofValues::from_vec_guard(pctx.get_proof_values());
-            proof_values.b_proofval_0_s = values[2];
-            proof_values.b_proofval_1_s = values[3];
 
             // Choose one direct update
             let mut air_values = DirectUpdateSumLocalAirValues::<F>::new();
@@ -75,4 +84,11 @@ impl<F: PrimeField64> WitnessComponent<F> for DirectUpdateSumLocal {
         }
         Ok(())
     }
+}
+
+/// The values this air shares with the publics and proof values, the same on every rank.
+fn shared_values<F: PrimeField64>(seed: u64) -> ([F; 4], bool) {
+    let mut rng = StdRng::seed_from_u64(seed ^ 0x22);
+    let values = std::array::from_fn(|_| F::from_u64(rng.random_range(0..=(1 << 63) - 1)));
+    (values, rng.random::<bool>())
 }

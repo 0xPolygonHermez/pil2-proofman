@@ -11,7 +11,7 @@
 //   * Inputs are whole Goldilocks u64 words, little-endian.
 //   * A BLAKE3 block is 64 bytes = 8 u64 words; a chunk is 1024 bytes = 128 u64.
 //   * Leaf/node digest = first 32 bytes (4 u64). Transcript "permute" = 64-byte
-//     XOF output (8 u64), the drop-in for PoseidonGoldilocks<8>::permute.
+//     XOF output (8 u64).
 // ---------------------------------------------------------------------------
 
 #include <cstdint>
@@ -167,8 +167,8 @@ B3_HD void compress_chunk(const uint64_t *in, uint32_t n_u64, uint64_t counter,
         {
             // Field-element inputs must be canonicalized: the proof serializes
             // every value mod p (verifier reads via fromString, which reduces),
-            // so the prover must hash the same canonical bytes or BLAKE3 (which,
-            // unlike Poseidon, is not invariant under +p) diverges from verify.
+            // so the prover must hash the same canonical bytes or BLAKE3 (which
+            // is not invariant under +p) diverges from verify.
             uint64_t v = ((uint32_t)k < in_block) ? to_canonical(in[idx + k]) : 0ull;
             block[2 * k]     = (uint32_t)v;
             block[2 * k + 1] = (uint32_t)(v >> 32);
@@ -251,8 +251,7 @@ B3_HD void hash_le64(const uint64_t *in, uint32_t n_u64, uint64_t out[4])
 }
 
 // Transcript "permute": n_u64 in -> n_u64 canonical u64 out, a BLAKE3 XOF over
-// the n_u64-word (single-chunk) input, squeezing n_u64 words back. Drop-in for
-// the Poseidon sponge permutation of width n_u64 (8/12/16 for arity 2/3/4).
+// the n_u64-word (single-chunk) input, squeezing n_u64 words back.
 B3_HD void permute_xof(const uint64_t *in, uint32_t n_u64, uint64_t *out)
 {
     uint32_t cv[8];

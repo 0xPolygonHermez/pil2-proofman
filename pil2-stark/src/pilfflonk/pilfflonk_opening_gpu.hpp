@@ -57,7 +57,7 @@ uint64_t shplonkWorkspaceBytes(const ShplonkBounds &bounds);
 // the quotient. A buffer of one coefficient divides only if it is zero, as divideExactly.
 //
 // The evaluations: each p_j at each point, Σ_i coefs[i]·x^i with x^i from tables of powers of each
-// distinct point (gpu_plonk_precompute_omega_tables_async), all in one launch.
+// distinct point (pilfflonk_gpu_power_tables_async), all in one launch.
 //
 // It reads the degree of each p_j from the prover's components (ShplonkComponent: a copy on the host,
 // or elsewhere, as Instance::component gives Q's pieces), and copies to the device the r_i and to the

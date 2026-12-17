@@ -143,8 +143,7 @@ template custom extern_c Blake3Node() {
     own, at the IV, with the root flags set. This is simultaneously
     permuteTrunc, the Merkle node hash and the PoW permutation.
 
-    `key` orders the two halves inside the gate, as CustPoseidon2_16 does (see
-    poseidonInputOrder in poseidon2.pil): a masked combination in the block
+    `key` orders the two halves inside the gate: a masked combination in the block
     binding, one degree bump instead of the ~8 plonk rows per Merkle level that
     circom muxes would spend. Pass 0 where there is no path bit.
 */

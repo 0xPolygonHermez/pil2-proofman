@@ -3,14 +3,14 @@
 
 #include <cstdint>
 
-#include "alt_bn128.hpp"
+#include "pilfflonk_curve.hpp"
 #include "pilfflonk_lde.hpp"
 #include "pilfflonk_srs.hpp"
 #include "polynomial.hpp"
 
 namespace PilFflonk {
 
-using Poly = Polynomial<AltBn128::Engine>;
+using Poly = Polynomial<Curve::Engine>;
 
 // The length of the buffer pack() needs for k polynomials of at most n coefficients each: k·n
 // rounded up to a power of two, the buffer rapidsnark's CPolynomial::getPolynomial clears, which

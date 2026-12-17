@@ -18,6 +18,9 @@ static_assert(BlindingRng::SEED_BYTES >= crypto_generichash_KEYBYTES_MIN &&
                   BlindingRng::SEED_BYTES <= crypto_generichash_KEYBYTES_MAX,
               "the seed keys BLAKE2b");
 static_assert(BlindingRng::BLOCK_BYTES % FR_BYTES == 0, "a candidate never straddles two blocks");
+// Keeps the top byte's bits below r's bit length: 0x3f on BN254, 0x7f on BLS12-381.
+static constexpr uint8_t TOP_BYTE_MASK = (1u << (Curve::FR_BITS - 8 * (FR_BYTES - 1))) - 1;
+static_assert(Curve::FR_BITS > 8 * (FR_BYTES - 1) && Curve::FR_BITS <= 8 * FR_BYTES, "r's top bit is in the last byte");
 
 void initSodium() {
     // Thread-safe, and a no-op after the first call.
@@ -69,7 +72,7 @@ void BlindingRng::fill(FrElement *out, uint64_t n) {
     for (uint64_t i = 0; i < n; ++i) {
         do {
             bytes(candidate, sizeof(candidate));
-            candidate[FR_BYTES - 1] &= 0x3f;
+            candidate[FR_BYTES - 1] &= TOP_BYTE_MASK;
         } while (decodeFr(candidate, out[i]) != AbsorbError::None);
     }
     sodium_memzero(candidate, sizeof(candidate));

@@ -14,6 +14,10 @@
 //! PIL2C_EXEC=<pil2-compiler>/src/pil.js cargo test -p pilfflonk-setup \
 //!     --features proofman-starks-lib-c/cpu-only --test bytecode -- --ignored
 //! ```
+//!
+//! BN128 only: the fixtures hold BN128 values, shared with the C++ interpreter's tests; the format
+//! itself is the same over every curve (a scalar is `FR_BYTES`).
+#![cfg(feature = "bn254")]
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeSet, HashMap};
@@ -785,7 +789,7 @@ fn wide_constants_pilout() -> pb::PilOut {
 }
 
 fn run_bn128(pilout: &pb::PilOut) -> PilInfoResult {
-    pil_info::run(pilout, 0, 0, &PilInfoCfg::bn128(), &Default::default()).unwrap()
+    pil_info::run(pilout, 0, 0, &pilfflonk_setup::passes::default_cfg(), &Default::default()).unwrap()
 }
 
 /// The file `write_air_bin` writes for `result`, checked against `result`'s code, and its bytes,
@@ -878,7 +882,7 @@ fn im_pol_constraint_pilout() -> pb::PilOut {
 /// failed on ("Cannot encode constraint 0: it has no ops").
 #[test]
 fn a_constraint_that_is_an_im_pol_is_a_copy_of_its_column() {
-    let cfg = PilInfoCfg { degree_policy: DegreePolicy::Search { max: 2 }, ..PilInfoCfg::bn128() };
+    let cfg = PilInfoCfg { degree_policy: DegreePolicy::Search { max: 2 }, ..pilfflonk_setup::passes::default_cfg() };
     let result = pil_info::run(&im_pol_constraint_pilout(), 0, 0, &cfg, &Default::default()).unwrap();
     let setup = &result.setup;
     let im = setup.cm_pols_map.iter().position(|p| p.im_pol).expect("the search chooses an im pol");

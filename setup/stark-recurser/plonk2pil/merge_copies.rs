@@ -305,7 +305,7 @@ mod tests {
         // The soundness-critical site: a custom-gate cell holding the merged-away id
         // must become the representative after the sweep.
         let r = merge_copy_signals(&[copy(5, 6)], &[], 10, 2);
-        // s_map with id 6 (e.g. a Poseidon input cell) in some column/row:
+        // s_map with id 6 (e.g. a custom-gate input cell) in some column/row:
         let mut s_map = vec![vec![0u32; 1]; 20];
         s_map[3][0] = 6; // pretend this is a custom-gate I/O cell
         apply_remap_to_s_map(&mut s_map, &r.remap);

@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <cassert>
 #include <atomic>
+#include <condition_variable>
+#include <mutex>
 #ifdef USE_CUDA_GRAPH
 #include <memory>
 #include "cuda_graph_cache.cuh"
@@ -20,25 +22,14 @@
 #include <tuple>
 #include <vector>
 #include "cuda_utils.cuh"
+#include "ntt_lde_helper.cuh"
 #include "transcriptGL.cuh"
 #include "expressions_gpu.cuh"
 #include "eval_groups.hpp"
 #include <limits.h>
-#include "fr.hpp"
 #endif
 #include "gl64_t.cuh"
 #include "unified_buffer_layout.hpp"
-
-// Reduce a Goldilocks value from partially reduced form [0, 2*MOD) to canonical form [0, MOD)
-// This is needed when converting Goldilocks values to other field representations (e.g., BN128)
-__device__ __forceinline__ uint64_t gl64_reduce(uint64_t val) {
-    return (val >= GOLDILOCKS_PRIME) ? (val - GOLDILOCKS_PRIME) : val;
-}
-
-// Overload for Goldilocks::Element
-__device__ __forceinline__ uint64_t gl64_reduce(const Goldilocks::Element& gl) {
-    return gl64_reduce(gl.fe);
-}
 
 class gl64_gpu
 {
@@ -86,8 +77,9 @@ struct AirInstanceInfo {
     ExpressionsGPU *expressions_gpu;
     int64_t *opening_points;
 
-    EvalGroup *evalGroups = nullptr;
-    uint64_t nEvalGroups = 0;
+    EvalSlot *evalSlots = nullptr;
+    uint32_t *evalTileStart = nullptr;   // nEvalTiles + 1 bounds into evalSlots
+    uint64_t nEvalTiles = 0;
 
     // FRI terms opening-major (friTermStart has nOpenings + 1 bounds), for deep_expression.cuh.
     FriTerm *friTerms = nullptr;
@@ -136,7 +128,7 @@ struct AirInstanceInfo {
     uint64_t *d_gate_bands = nullptr;   // n_gate_bands * 3 words: {row, kind, payload}
     uint64_t  n_gate_bands = 0;
     // The band section's aux word: setup parameters no kernel can recover from the trace (BLAKE3
-    // packs LANES and the band width here; Poseidon writes 0).
+    // packs LANES and the band width here).
     uint64_t  gate_band_aux = 0;
     // gate_bands::Family, kept untyped so this header does not depend on starkpil.
     uint64_t  gate_band_family = 0;
@@ -217,11 +209,13 @@ struct AirInstanceInfo {
         CHECKCUDAERR(cudaMalloc(&d_num_packed_words, sizeof(uint64_t)));
 
 
-        const std::vector<EvalGroup> groups = buildEvalGroups(setupCtx->starkInfo);
-        nEvalGroups = groups.size();
-        if (nEvalGroups != 0) {
-            CHECKCUDAERR(cudaMalloc(&evalGroups, nEvalGroups * sizeof(EvalGroup)));
-            CHECKCUDAERR(cudaMemcpy(evalGroups, groups.data(), nEvalGroups * sizeof(EvalGroup), cudaMemcpyHostToDevice));
+        const EvalSlots evalTable = buildEvalSlots(setupCtx->starkInfo);
+        nEvalTiles = evalTable.tileStart.size() - 1;
+        if (nEvalTiles != 0) {
+            CHECKCUDAERR(cudaMalloc(&evalSlots, evalTable.slots.size() * sizeof(EvalSlot)));
+            CHECKCUDAERR(cudaMemcpy(evalSlots, evalTable.slots.data(), evalTable.slots.size() * sizeof(EvalSlot), cudaMemcpyHostToDevice));
+            CHECKCUDAERR(cudaMalloc(&evalTileStart, evalTable.tileStart.size() * sizeof(uint32_t)));
+            CHECKCUDAERR(cudaMemcpy(evalTileStart, evalTable.tileStart.data(), evalTable.tileStart.size() * sizeof(uint32_t), cudaMemcpyHostToDevice));
         }
 
         uint64_t nOpeningPoints = setupCtx->starkInfo.openingPoints.size();
@@ -327,7 +321,8 @@ struct AirInstanceInfo {
 
         delete expressions_gpu;
 
-        if (evalGroups != nullptr) CHECKCUDAERR(cudaFree(evalGroups));
+        if (evalSlots != nullptr) CHECKCUDAERR(cudaFree(evalSlots));
+        if (evalTileStart != nullptr) CHECKCUDAERR(cudaFree(evalTileStart));
         CHECKCUDAERR(cudaFree(d_num_packed_words));
 
         for (void *p : {(void *)friTerms, (void *)friTermStart, (void *)friCols, (void *)friColStart, (void *)friOpStart,
@@ -364,9 +359,18 @@ struct AirInstanceInfo {
 #define STREAM_COMMIT_HOST_WORDS (STREAM_COMMIT_HOST_ROOT_WORDS + STREAM_COMMIT_HOST_WIDTH_WORDS + STREAM_COMMIT_HOST_GW_BYTES / 8)
 
 // Slot capacity (one slot per expression launch) of the pinned_buffer_exps_* staging
-// buffers; stageExpsSlot (expressions_gpu.cu) bounds countId against it. Shared by the
-// main streams and the recursiveF buffer so the single bound matches every allocation.
+// buffers; stageExpsSlot (expressions_gpu.cu) bounds countId against it.
 #define PINNED_EXPS_SLOTS 40000
+
+// Stage-1 tree levels >= CM1_UPPER_LEVEL, kept by the phase-1 slot commit so the proof uploads them
+// instead of rebuilding the tree.
+constexpr uint32_t CM1_UPPER_LEVEL = 8;
+constexpr uint64_t CM1_UPPER_LEVEL_MAX_WORDS = 1ull << 20;
+struct Cm1UpperTree {
+    uint64_t airgroupId = 0, airId = 0;
+    uint64_t root[4] = {};
+    std::vector<uint64_t> words;   // levels >= CM1_UPPER_LEVEL, root last
+};
 
 struct StreamData{
 
@@ -393,6 +397,8 @@ struct StreamData{
     Goldilocks::Element *pinned_buffer_proof;
     Goldilocks::Element *pinned_buffer_exps_params;
     Goldilocks::Element *pinned_buffer_exps_args;
+    // Cm1UpperTree upload staging, x2 (pipeSlot parity).
+    uint64_t *pinned_cm1_upper = nullptr;
     // Per-stream pinned staging for the aux_values H2D of the proof and verify-constraints paths,
     // enabling an async copy (no per-copy stream sync); reused only on event-gated stream reselect.
     Goldilocks::Element *pinned_aux_values;
@@ -402,17 +408,26 @@ struct StreamData{
     uint64_t *d_gate_band_scratch = nullptr;
 
     //runtime data
-    // Atomic: status is read (unlocked) by wait_trace_h2d_done / callbacks while
+    // Atomic: status is read (unlocked) by callbacks and selection scans while
     // reserveStream/gen_proof write it, so a plain int would be a data race. The
     // atomic only removes UB on the individual load/store; the check-then-act
     // sequences in selectStream/reserveStream/get_stream_proofs_* are made correct
     // by holding mutex_stream_selection, not by the atomic.
     std::atomic<uint32_t> status{0}; //0: unused, 1: loading, 2: full, 3: reusable (not unused)
     cudaEvent_t end_event;
-    // Marks the point where this stream stops reading the caller's host trace buffer, i.e. the
-    // trace H2D. Distinct from end_event (the whole commit): the buffer can be recycled as soon
-    // as the copy is done, and gating that on the LDE/Merkle work kept the pool starved.
-    cudaEvent_t trace_copy_event;
+    // Host-trace release gates, one per launch (armTraceGate / wait_trace_h2d_done_gpu).
+    struct TraceGate {
+        enum : uint8_t { FREE = 0, ARMED = 1, WAITING = 2 };
+        uint8_t state = FREE;
+        uint64_t instanceId = 0;
+        uint64_t seq = 0;            // arm order, for evicting the oldest
+        cudaEvent_t event = nullptr;
+    };
+    static constexpr uint32_t TRACE_GATES = 8;
+    TraceGate traceGates[TRACE_GATES];
+    std::mutex traceGateMutex;
+    std::condition_variable traceGateCv;
+    uint64_t traceGateSeq = 0;
     // One timer per ring slot: the next proof is enqueued while the current one still runs,
     // so it must record into its own object. launchSeq advances only at ring pushes, so
     // outside the pipeline every path shares timers[0].
@@ -438,7 +453,6 @@ struct StreamData{
     uint64_t airId; 
     int64_t instanceId;
     string proofType;
-    uint64_t arity;
 
     // Which fixed columns this stream's aux trace holds, not which air it last served: airs
     // with identical fixed share a const-pols slot, so the offset is the key. constAggBuffer
@@ -500,7 +514,7 @@ struct StreamData{
 
     std::mutex mutex_stream_selection;
 
-    void initialize(uint64_t max_size_proof, uint32_t gpuId_, uint32_t localStreamId_, bool recursive_, uint64_t merkleTreeArity){
+    void initialize(uint64_t max_size_proof, uint32_t gpuId_, uint32_t localStreamId_, bool recursive_){
         uint64_t maxExps = PINNED_EXPS_SLOTS;
         cudaSetDevice(gpuId_);
         CHECKCUDAERR(cudaStreamCreate(&stream));
@@ -510,6 +524,10 @@ struct StreamData{
         CHECKCUDAERR(cudaEventCreateWithFlags(&customFixedFork, cudaEventDisableTiming));
         CHECKCUDAERR(cudaEventCreateWithFlags(&customFixedDone, cudaEventDisableTiming));
         CHECKCUDAERR(cudaStreamCreateWithPriority(&fixedStream, cudaStreamNonBlocking, prioLo));
+        // The three lanes run LDEs (stage commits, custom commits, fixed trees).
+        nttAttachLdeHelper(stream);
+        nttAttachLdeHelper(customStream);
+        nttAttachLdeHelper(fixedStream);
         CHECKCUDAERR(cudaEventCreateWithFlags(&fixedTreeFork, cudaEventDisableTiming));
         CHECKCUDAERR(cudaEventCreateWithFlags(&fixedPolsDone, cudaEventDisableTiming));
         CHECKCUDAERR(cudaEventCreateWithFlags(&fixedTreeDone, cudaEventDisableTiming));
@@ -520,7 +538,10 @@ struct StreamData{
         localStreamId = localStreamId_;
         recursive = recursive_;
         cudaEventCreate(&end_event);
-        cudaEventCreate(&trace_copy_event);
+        for (TraceGate &g : traceGates) {
+            CHECKCUDAERR(cudaEventCreateWithFlags(&g.event, cudaEventDisableTiming));
+            g.state = TraceGate::FREE;
+        }
         instanceId = -1;
         status = 0;
         // x2: parity slots for the deep pipeline (slot 0 is the only one used
@@ -531,6 +552,8 @@ struct StreamData{
         // staging must not overwrite a slot whose H2D is still queued behind the running proof.
         CHECKCUDAERR(cudaMallocHost((void **)&pinned_buffer_exps_params, 2 * maxExps * 2 * sizeof(DestParamsGPU)));
         CHECKCUDAERR(cudaMallocHost((void **)&pinned_buffer_exps_args, 2 * maxExps * sizeof(ExpsArguments)));
+        // Every class: phase-B basics also run on recursive streams.
+        CHECKCUDAERR(cudaMallocHost((void **)&pinned_cm1_upper, 2 * CM1_UPPER_LEVEL_MAX_WORDS * sizeof(uint64_t)));
         CHECKCUDAERR(cudaMallocHost((void **)&pinned_params, 2 * sizeof(StepsParams)));
         CHECKCUDAERR(cudaMallocHost((void **)&pinned_aux_values, 2 * PINNED_AUX_VALUES_MAX * sizeof(Goldilocks::Element)));
         for (int k = 0; k < 2; k++) {
@@ -542,19 +565,13 @@ struct StreamData{
         proofBuffer = nullptr;
         airgroupId = UINT64_MAX;
         airId = UINT64_MAX;
-        arity = merkleTreeArity;
 
     #ifdef USE_CUDA_GRAPH
         graph_cache = std::make_unique<CudaGraphCache>();
     #endif
 
-        transcript = new TranscriptGL_GPU(merkleTreeArity,
-                                    true,
-                                    stream);
-
-        transcript_helper = new TranscriptGL_GPU(merkleTreeArity,
-                                           true,
-                                           stream);
+        transcript = new TranscriptGL_GPU(stream);
+        transcript_helper = new TranscriptGL_GPU(stream);
 
         CHECKCUDAERR(cudaMalloc(&params, sizeof(StepsParams)));
         CHECKCUDAERR(cudaMalloc(&d_destParams, 2 * sizeof(DestParamsGPU)));
@@ -571,7 +588,7 @@ struct StreamData{
 
     void reset(bool reset_status){
         cudaSetDevice(gpuId);
-        // end_event / trace_copy_event are created once in initialize() and destroyed in free();
+        // end_event / the trace gates are created once in initialize() and destroyed in free();
         // cudaEventRecord overwrites them on each use, so there is no need to
         // destroy/recreate them on every per-instance reset.
         status = reset_status ? 0 : 3;
@@ -613,6 +630,9 @@ struct StreamData{
 #ifdef USE_CUDA_GRAPH
         graph_cache.reset();
 #endif
+        nttDetachLdeHelper(stream);
+        nttDetachLdeHelper(customStream);
+        nttDetachLdeHelper(fixedStream);
         cudaStreamDestroy(stream);
         cudaStreamDestroy(customStream);
         cudaEventDestroy(customFixedFork);
@@ -622,10 +642,14 @@ struct StreamData{
         cudaEventDestroy(fixedPolsDone);
         cudaEventDestroy(fixedTreeDone);
         cudaEventDestroy(end_event);
-        cudaEventDestroy(trace_copy_event);
+        for (TraceGate &g : traceGates) cudaEventDestroy(g.event);
         cudaFreeHost(pinned_buffer_proof);
         cudaFreeHost(pinned_buffer_exps_params);
         cudaFreeHost(pinned_buffer_exps_args);
+        if (pinned_cm1_upper != nullptr) {
+            cudaFreeHost(pinned_cm1_upper);
+            pinned_cm1_upper = nullptr;
+        }
         cudaFreeHost(pinned_params);
         cudaFreeHost(pinned_aux_values);
         if (d_gate_band_scratch != nullptr) {
@@ -638,65 +662,6 @@ struct StreamData{
     }
 };
 
-struct DeviceRecursiveFBuffers
-{
-    uint32_t gpuId;
-    cudaStream_t stream;
-    cudaStream_t stream_const_tree;
-    TimerGPU timer;
-    gl64_t *d_aux_trace;
-    gl64_t *d_const_tree;
-    RawFr::Element *d_verkey;  // Verification key on GPU
-    uint8_t* pinnedBuffer;
-    uint8_t* pinnedBufferConstTree;
-    size_t pinnedBufferSize = 256 * 1024 * 1024;
-    size_t aux_trace_size = 0;  // bytes of d_aux_trace when owned (standalone mode)
-    // The stage, Q and FRI trees' nodes, at this byte offset of d_aux_trace, past the prover buffer.
-    uint64_t tree_nodes_offset = 0;
-    uint64_t tree_nodes_bytes = 0;
-    bool owns_aux_trace;
-    bool owns_const_tree;
-    std::atomic<bool> const_tree_loaded{false};  // CPU flag: true when const tree copy is complete
-    // Reusable allocations for proof generation
-    StepsParams *params_pinned;
-    Goldilocks::Element *pinned_exps_params;
-    Goldilocks::Element *pinned_exps_args;
-    StepsParams *d_params;
-    ExpsArguments *d_expsArgs;
-    DestParamsGPU *d_destParams;
-
-
-    DeviceRecursiveFBuffers() : owns_aux_trace(true), owns_const_tree(true), d_verkey(nullptr), const_tree_loaded(false) {
-        uint64_t maxExps = PINNED_EXPS_SLOTS;
-        cudaStreamCreate(&stream);
-        cudaStreamCreate(&stream_const_tree);
-        timer.init(stream);
-        
-        CHECKCUDAERR(cudaMallocHost((void**)&pinnedBuffer, pinnedBufferSize));
-        CHECKCUDAERR(cudaMallocHost((void**)&pinnedBufferConstTree, pinnedBufferSize));
-        // Allocate reusable buffers
-        CHECKCUDAERR(cudaMallocHost((void **)&params_pinned, sizeof(StepsParams)));
-        CHECKCUDAERR(cudaMallocHost((void **)&pinned_exps_params, maxExps * 2 * sizeof(DestParamsGPU)));
-        CHECKCUDAERR(cudaMallocHost((void **)&pinned_exps_args, maxExps * sizeof(ExpsArguments)));
-        CHECKCUDAERR(cudaMalloc((void **)&d_params, sizeof(StepsParams)));
-        CHECKCUDAERR(cudaMalloc((void **)&d_expsArgs, maxExps * sizeof(ExpsArguments)));
-        CHECKCUDAERR(cudaMalloc((void **)&d_destParams, maxExps * 2 * sizeof(DestParamsGPU)));
-    }
-    
-    ~DeviceRecursiveFBuffers() {
-        cudaStreamDestroy(stream);
-        cudaStreamDestroy(stream_const_tree);
-        cudaFreeHost(pinnedBuffer);
-        cudaFreeHost(pinnedBufferConstTree);
-        cudaFreeHost(params_pinned);
-        cudaFreeHost(pinned_exps_params);
-        cudaFreeHost(pinned_exps_args);
-        cudaFree(d_params);
-        cudaFree(d_expsArgs);
-        cudaFree(d_destParams);
-        if (d_verkey) cudaFree(d_verkey);
-    }
-};
 struct DeviceCommitBuffers
 {
     gl64_t **d_constPols;
@@ -727,6 +692,9 @@ struct DeviceCommitBuffers
     std::map<uint64_t, Goldilocks::Element *> hostBasicFixed;
     std::mutex constCacheMutex;
     std::condition_variable constCacheCv;   // a slot's last pending reader enqueued its unpack
+    // Cm1UpperTree by instance id.
+    std::mutex cm1UpperMutex;
+    std::map<uint64_t, Cm1UpperTree> cm1Upper;
     struct HostConstPols { Goldilocks::Element *ptr = nullptr; uint64_t elems = 0; };
     std::map<int64_t, HostConstPols> hostConstPols;   // const set key -> pinned host copy
     gl64_t ***d_aux_trace;
@@ -843,6 +811,8 @@ struct DeviceCommitBuffers
     // Pinned per slot (pageable copies block the driver): root, column widths, GPU-witness
     // input bounce. [n_gpus * streamCommitSlots * STREAM_COMMIT_HOST_WORDS]
     uint64_t *streamCommitHost = nullptr;
+    // Cm1UpperTree D2H landing, pinned so the copy doesn't block the thread. One per commit slot.
+    uint64_t *streamCommitUpperHost = nullptr;
     // Per GPU: shared hold of that GPU's overlapped legacy streams. The first in-flight slot commit
     // sets every overlapped stream's `slotHeld` flag, the last clears them. `cv` is signalled
     // when the quiesce lifts and when the last in-flight commit leaves.

@@ -1,5 +1,5 @@
 //! Self-bootstrapping resolution of the Node.js tooling dependencies
-//! (pil2-compiler, snarkjs, circomlib) declared in this crate's `package.json`
+//! (pil2-compiler, circomlib) declared in this crate's `package.json`
 //! (`setup/pil2-stark/package.json`).
 //!
 //! Search/bootstrap order:
@@ -10,7 +10,7 @@
 //!      makes a prebuilt binary self-sufficient on machines without the source tree.
 //!
 //! Air-gapped machines can't bootstrap (npm needs the network); the per-tool env
-//! overrides (`PIL2C_EXEC`, `SNARKJS_PATH`, `CIRCOMLIB_PATH`) remain the escape hatch.
+//! overrides (`PIL2C_EXEC`, `CIRCOMLIB_PATH`) remain the escape hatch.
 
 use std::path::{Path, PathBuf};
 
@@ -147,11 +147,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let empty = tmp.path().join("empty");
         let populated = tmp.path().join("populated");
-        std::fs::create_dir_all(populated.join("node_modules/snarkjs")).unwrap();
+        std::fs::create_dir_all(populated.join("node_modules/circomlib")).unwrap();
         std::fs::create_dir_all(&empty).unwrap();
 
         let roots = vec![empty, populated.clone()];
-        let found = find_in_roots(&roots, "snarkjs").unwrap();
+        let found = find_in_roots(&roots, "circomlib").unwrap();
         assert_eq!(found, populated.canonicalize().unwrap());
     }
 
@@ -160,7 +160,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("a/node_modules/other")).unwrap();
         let roots = vec![tmp.path().join("a"), tmp.path().join("does-not-exist")];
-        assert!(find_in_roots(&roots, "snarkjs").is_none());
+        assert!(find_in_roots(&roots, "circomlib").is_none());
     }
 
     #[test]
@@ -227,7 +227,6 @@ mod tests {
         let cache = tmp.path().join("node-deps");
         let got = ensure_cache_deps(&cache, EMBEDDED_PACKAGE_JSON, "npm", ".bin/pil2com").unwrap();
         assert!(got.join("node_modules/.bin/pil2com").exists());
-        assert!(got.join("node_modules/snarkjs").is_dir());
         assert!(got.join("node_modules/circomlib/circuits").is_dir());
     }
 

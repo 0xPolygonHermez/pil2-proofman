@@ -5,14 +5,14 @@
 #include <cstdint>
 #include <vector>
 
-#include "alt_bn128.hpp"
+#include "pilfflonk_curve.hpp"
 #include "keccak_256_transcript.hpp"
 #include "pilfflonk_fr.hpp"
 
 namespace PilFflonk {
 
-using FrElement = AltBn128::Engine::FrElement;
-using G1Point = AltBn128::Engine::G1Point;
+using FrElement = Curve::Engine::FrElement;
+using G1Point = Curve::Engine::G1Point;
 
 // A G1 point crosses the C API affine, as x‖y: two coordinates of FQ_BYTES each.
 constexpr size_t G1_BYTES = 2 * FQ_BYTES;
@@ -22,9 +22,15 @@ enum class AbsorbError {
     None,
     NonCanonical,    // a scalar not below r, or a coordinate not below q
     Infinity,        // (0, 0): ffiasm's affine point at infinity, which Keccak256Transcript does not hash
-    NotOnCurve,      // y^2 != x^3 + 3
-    ShortCoordinate, // a coordinate below 2^192, which ffiasm does not write as 32 big-endian bytes
+    NotOnCurve,      // not on the curve (Curve::G1_EQUATION)
+    ShortCoordinate, // a coordinate whose top 64-bit word is 0, which ffiasm does not write as FQ_BYTES
+                     // big-endian bytes
+    NotInG1,         // on the curve, but not in its order-r subgroup (a curve of cofactor > 1)
 };
+
+// Whether `p`, a point on the curve, is in G1, its order-r subgroup: r·p is the point at infinity.
+// Always true where the cofactor is 1 (Curve::G1_COFACTOR_ONE).
+bool inG1Subgroup(const G1Point &p);
 
 // Decodes a canonical little-endian scalar (Montgomery form in `out`); `out` is unspecified on error.
 AbsorbError decodeFr(const uint8_t bytes[FR_BYTES], FrElement &out);
@@ -38,8 +44,8 @@ void encodeFr(const FrElement &element, uint8_t out[FR_BYTES]);
 FrElement fromCanonicalFr(const uint8_t bytes[FR_BYTES]);
 
 // Decodes an affine point x‖y of canonical little-endian coordinates, one the transcript can absorb
-// (pilfflonk/docs/protocol.md#transcript); `out` is unspecified on error. BN128's G1 has cofactor
-// 1, so a point on the curve is in the r-torsion group.
+// (pilfflonk/docs/protocol.md#transcript); `out` is unspecified on error. A point on the curve is
+// checked to be in G1 (inG1Subgroup).
 AbsorbError decodeG1(const uint8_t bytes[G1_BYTES], G1Point &out);
 
 // Writes `point` affine, as x‖y of canonical little-endian coordinates; the point at infinity as
@@ -76,7 +82,7 @@ public:
     FrElement squeeze();
 
 private:
-    Keccak256Transcript<AltBn128::Engine> transcript;
+    Keccak256Transcript<Curve::Engine> transcript;
     // The size of the buffer getChallenge() would declare now, computed as it does.
     uint64_t pendingBytes = 0;
     bool isIntact = true;

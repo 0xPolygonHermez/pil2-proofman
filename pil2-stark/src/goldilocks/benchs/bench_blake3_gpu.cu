@@ -3,10 +3,9 @@
 //
 // Measures BLAKE3 throughput for the leaf/linear-hash workload (one row of
 // num_cols Goldilocks u64 elements -> one 4-word/256-bit digest), under the
-// exact same shapes as the Poseidon v1 / Poseidon2 LINEAR_HASH GPU benches
-// (BENCH_NROWS = 1<<23, NCOLS in {9,18,24,36,56}, one thread per row,
-// per-iteration stream sync, RealTime, kMillisecond) so the Blake3-vs-Poseidon
-// ratio is apples-to-apples in the same benchsgpu binary.
+// fixed shapes (BENCH_NROWS = 1<<23, NCOLS in {9,18,24,36,56}, one thread per
+// row, per-iteration stream sync, RealTime, kMillisecond) shared with the
+// Blake2b bench in the same benchsgpu binary.
 //
 // A one-shot correctness self-check runs before timing and aborts the process
 // if the device hash disagrees with official BLAKE3 vectors -- a fast-but-wrong
@@ -38,7 +37,7 @@
         }                                                                      \
     } while (0)
 
-static constexpr uint64_t BENCH_NROWS = 1ULL << 23;  // 8M rows (matches Poseidon)
+static constexpr uint64_t BENCH_NROWS = 1ULL << 23;  // 8M rows
 
 // ---------------------------------------------------------------------------
 // Correctness self-check.
@@ -172,7 +171,7 @@ static void blake3_self_check()
 }
 
 // ---------------------------------------------------------------------------
-// Trace init (mirrors initTraceKernel_pos1 in bench_poseidon_gpu.cu).
+// Trace init.
 // ---------------------------------------------------------------------------
 static __global__ void initTraceKernel_blake3(uint64_t *d_trace, uint64_t nRows, uint64_t nCols)
 {
@@ -183,8 +182,7 @@ static __global__ void initTraceKernel_blake3(uint64_t *d_trace, uint64_t nRows,
 }
 
 // ---------------------------------------------------------------------------
-// linearHash -- one thread per row, RowMajor input (matches the Poseidon
-// LINEAR_HASH_*_ROWMAJOR benches).
+// linearHash -- one thread per row, RowMajor input.
 // ---------------------------------------------------------------------------
 static void LINEAR_HASH_ROWMAJOR_GPU_BLAKE3_BENCH(benchmark::State &state)
 {
@@ -274,8 +272,7 @@ BENCHMARK(LINEAR_HASH_ROWMAJOR_WIDE_GPU_BLAKE3_BENCH)
     ->UseRealTime();
 
 // ===========================================================================
-// Full merklization: leaf linear hash + arity-4 tree reduction (matches the
-// Poseidon W=16 arity-4 MERKLETREE benches). The tree-reduction part is
+// Full merklization: leaf linear hash + arity-4 tree reduction. The tree-reduction part is
 // column-count-independent (it always compresses 4-element digests).
 // ===========================================================================
 static constexpr uint32_t MT_ARITY = 4;

@@ -12,13 +12,10 @@
 
 namespace PilFflonk {
 
-static_assert(FR_BYTES == RawFr::N64 * sizeof(uint64_t), "a scalar must fill ffiasm's raw Fr limbs exactly");
-static_assert(FQ_BYTES == RawFq::N64 * sizeof(uint64_t), "a coordinate must fill ffiasm's raw Fq limbs exactly");
-static_assert(RawFr::N64 == RawFq::N64, "both BN128 fields are compared with the same limb loop");
 
 namespace {
 
-using Engine = AltBn128::Engine;
+using Engine = Curve::Engine;
 
 // mpz_divisible_ui_p and mpz_divexact_ui take the divisor as an unsigned long.
 static_assert(sizeof(unsigned long) == sizeof(uint64_t), "a 64-bit unsigned long");
@@ -52,10 +49,10 @@ FrElement power(const FrElement &base, const Mpz &e) {
 
 #ifdef __USE_ASSEMBLY__
 
-// Whether the little-endian integer `bytes` is below `modulus`, given in ffiasm's raw form:
-// little-endian 64-bit limbs. Compares from the most significant limb.
-bool isBelow(const uint8_t *bytes, const uint64_t *modulus) {
-    for (int limb = RawFr::N64 - 1; limb >= 0; --limb) {
+// Whether the little-endian integer `bytes` of `limbs` 64-bit limbs is below `modulus`, given in
+// ffiasm's raw form: little-endian 64-bit limbs. Compares from the most significant limb.
+bool isBelow(const uint8_t *bytes, const uint64_t *modulus, int limbs) {
+    for (int limb = limbs - 1; limb >= 0; --limb) {
         uint64_t value = 0;
         for (int byte = 7; byte >= 0; --byte) {
             value = (value << 8) | bytes[limb * 8 + byte];
@@ -72,17 +69,17 @@ bool isBelow(const uint8_t *bytes, const uint64_t *modulus) {
 
 bool isCanonicalFr(const uint8_t bytes[FR_BYTES]) {
 #ifdef __USE_ASSEMBLY__
-    return isBelow(bytes, Fr_rawq);
+    return isBelow(bytes, Curve::frRawModulus(), Curve::RawFr::N64);
 #else
-    throw std::runtime_error("the BN128 scalar field needs ffiasm's assembly backend, not built on this platform");
+    throw std::runtime_error(std::string("the ") + Curve::NAME + " scalar field needs ffiasm's assembly backend, not built on this platform");
 #endif
 }
 
 bool isCanonicalFq(const uint8_t bytes[FQ_BYTES]) {
 #ifdef __USE_ASSEMBLY__
-    return isBelow(bytes, Fq_rawq);
+    return isBelow(bytes, Curve::fqRawModulus(), Curve::RawFq::N64);
 #else
-    throw std::runtime_error("the BN128 base field needs ffiasm's assembly backend, not built on this platform");
+    throw std::runtime_error(std::string("the ") + Curve::NAME + " base field needs ffiasm's assembly backend, not built on this platform");
 #endif
 }
 
@@ -92,7 +89,7 @@ uint64_t firstNonCanonicalFr(const uint8_t *bytes, uint64_t n) {
     // Serial below a few thousand: a caller checking each block's few elements would fork the team per block.
 #pragma omp parallel for reduction(min : first) if (n >= 4096)
     for (uint64_t i = 0; i < n; ++i) {
-        if (!isBelow(bytes + i * FR_BYTES, Fr_rawq)) {
+        if (!isBelow(bytes + i * FR_BYTES, Curve::frRawModulus(), Curve::RawFr::N64)) {
             first = i < first ? i : first;
         }
     }
@@ -100,7 +97,7 @@ uint64_t firstNonCanonicalFr(const uint8_t *bytes, uint64_t n) {
 #else
     (void)bytes;
     (void)n;
-    throw std::runtime_error("the BN128 scalar field needs ffiasm's assembly backend, not built on this platform");
+    throw std::runtime_error(std::string("the ") + Curve::NAME + " scalar field needs ffiasm's assembly backend, not built on this platform");
 #endif
 }
 
@@ -160,15 +157,15 @@ FrElement rootOfUnityOfOrder(uint64_t n) {
     Mpz e;
     rMinusOne(e);
     mpz_divexact_ui(e.v, e.v, n);
-    FrElement five;
-    Engine::engine.fr.fromUI(five, 5);
-    return power(five, e);
+    FrElement generator;
+    Engine::engine.fr.fromString(generator, Curve::ROOT_GENERATOR);
+    return power(generator, e);
 }
 
 FrElement rootOfUnity(uint64_t nBits) {
     if (nBits > MAX_NBITS_EXT) {
         throw std::invalid_argument("rootOfUnity: there is no root of unity of order 2^" + std::to_string(nBits) +
-                                    ": r - 1 = 2^28 · odd");
+                                    ": r - 1 = 2^" + std::to_string(MAX_NBITS_EXT) + " · odd");
     }
     return rootOfUnityOfOrder(uint64_t(1) << nBits);
 }

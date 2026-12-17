@@ -327,18 +327,17 @@ pub fn gen_final_setup(config: &FinalSetupConfig<'_>, witness_tracker: &WitnessT
     let final_settings = crate::types::stark_struct::StarkSettings {
         initial_blowup_factor: Some(proofman_common::hash_family::final_blowup_factor(config.hash)),
         initial_folding_factor: Some(4),
-        // Per family: poseidon's 22 is what its committed verifiers encode, blake3 affords 24.
+        // Per family: blake3 affords 24.
         grinding_bits: Some(proofman_common::hash_family::final_grinding_bits(config.hash)),
         // The terminal the FRI walk stops at, as the final polynomial's log-degree bound: the
-        // family's terminal domain (log2) minus the blowup — poseidon's 5 − 4 = 1 is what its
-        // committed vadcop_final verifier encodes. For a family whose steps are solved rather than
+        // family's terminal domain (log2) minus the blowup. For a family whose steps are solved rather than
         // folded uniformly this is the ceiling the solver works under, not the degree it lands on.
         final_degree: Some(
             proofman_common::hash_family::fri_terminal_degree(config.hash)
                 - proofman_common::hash_family::final_blowup_factor(config.hash),
         ),
         // Paid by the recursivef that verifies this proof, not here, so it takes the family value
-        // every recursion layer takes: 5 for blake3, the size-based default for poseidon.
+        // every recursion layer takes: 5 for blake3.
         last_level_verification: proofman_common::hash_family::recursive_last_level_verification(config.hash),
         ..Default::default()
     };

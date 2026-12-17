@@ -4,7 +4,7 @@ pragma custom_templates;
 include "hash/blake3/blake3.circom";
 include "custom/rangecheck.circom";
 
-// The circuit of tests/device.rs: each block kind of the blake3 BN128 wrap and a range check.
+// The circuit of tests/device.rs: each block kind of the blake3 wrap and a range check.
 // - `over`: a Node input whose digest word 3 is p or more (input.json), so its `over` bit is 1;
 // - `loZero`: one whose digest word 0 has a zero low half, so that word's d_inv is free;
 // - a chunk and a parent Compress, and a Num2Bytes of the Nodes' outputs.

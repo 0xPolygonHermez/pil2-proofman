@@ -65,9 +65,10 @@ async function verifyCase(request) {
 }
 
 async function forgeWp(request) {
-    const curve = await getCurve();
+    const vkObject = JSON.parse(vkeyText);
+    const curve = await getCurve(vkObject.curve);
     const { Fr, G1 } = curve;
-    const vk = fromObjectVk(curve, JSON.parse(vkeyText));
+    const vk = fromObjectVk(curve, vkObject);
     const publics = fromObjectPublics(curve, request.publics, vk);
     const proof = fromObjectProof(curve, request.proof, vk);
     const challenges = computeChallenges(curve, vk, publics, proof);

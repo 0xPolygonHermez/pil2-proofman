@@ -8,15 +8,17 @@
 //! - [`pil2circom`] — per-air stark verifier circom generator (GL + BN128)
 //!
 //! Shared:
-//! - [`transcript`] — GL Poseidon2 transcript helper (used by both groups)
+//! - [`transcript`] — GL Fiat-Shamir transcript helper (used by both groups)
 
-/// GL Poseidon2 transcript builder — shared by `pil2circom` and `gencircom`.
+/// GL Fiat-Shamir transcript builder — shared by `pil2circom` and `gencircom`.
 pub(crate) mod transcript;
 
 /// Compiles and runs the emitted BLAKE3 circom against the reference `blake3`
 /// crate. Skips when circom or a C++ toolchain is unavailable.
 #[cfg(test)]
 mod blake3_equiv_tests;
+#[cfg(test)]
+mod sha256_plonk_tests;
 
 /// Circuit-level template generators (port of `gencircom.js`).
 pub mod circuit_templates;

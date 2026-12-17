@@ -21,8 +21,9 @@ interface Vm {
 ///         selector of `verifyProof` and its two arguments ABI-encoded, the words of `bytes32[W]` and
 ///         of `uint256[P]`, as `proofman-cli pilfflonk calldata --format hex` writes it; and
 ///         `expected` what the call must do: "accept" (return true, what the JS verifier accepts),
-///         "reject" (return false: every refusal, a malformed value included) or "revert" (calldata
-///         shorter than the arguments, which the ABI decoder refuses). A case whose selector is not
+///         "reject" (return false: every refusal, a malformed value included), "revert" (calldata
+///         shorter than the arguments, which the ABI decoder refuses, or a precompile that failed) or
+///         "refuse" (either of the last two). A case whose selector is not
 ///         solc's for `verifyProof` is an unexpected outcome. It writes one line "<i> <outcome> <gas>"
 ///         per case to cases/results.txt, the gas that of the call, and fails if an outcome is not the
 ///         expected one.
@@ -57,7 +58,9 @@ contract PilfflonkVerifierTest {
             }
             vm.writeLine(RESULTS, string.concat(vm.toString(i), " ", outcome, " ", vm.toString(used)));
             string memory expected = vm.parseJsonString(json, string.concat(c, ".expected"));
-            if (keccak256(bytes(outcome)) != keccak256(bytes(expected))) {
+            bool refused = keccak256(bytes(expected)) == keccak256("refuse")
+                && keccak256(bytes(outcome)) != keccak256("accept");
+            if (!refused && keccak256(bytes(outcome)) != keccak256(bytes(expected))) {
                 disagreements = string.concat(disagreements, " ", label);
             }
         }
