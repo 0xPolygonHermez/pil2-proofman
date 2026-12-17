@@ -47,25 +47,8 @@ use crate::transcript::MlTranscript;
 
 use super::common::{check_last_level, fold_pair, verify_mt_leaf, MlParams};
 
-/// WHIR-specific parameters.
-#[derive(Debug, Clone, Copy)]
-pub struct WhirParams {
-    /// Folding factor per block: each block folds `k` variables at once.
-    pub folding_factor: usize,
-}
-
-impl Default for WhirParams {
-    fn default() -> Self {
-        Self { folding_factor: 4 }
-    }
-}
-
-impl WhirParams {
-    /// TODO: source the folding factor from `MlParams` / `mlinfo` under calibration.
-    pub fn for_params(_params: &MlParams) -> Self {
-        Self::default()
-    }
-}
+/// Variables folded per block when `whir_fold_schedule` is empty.
+pub const DEFAULT_FOLDING_FACTOR: usize = 4;
 
 /// Number of fold blocks `R`: fold `k` variables per block until at most
 /// `log_final_poly_len` remain, with `1 ≤ R` and `R·k ≤ n`.
@@ -83,11 +66,11 @@ pub fn num_fold_rounds(n: usize, k: usize, log_final_poly_len: usize) -> usize {
 /// Per-block fold schedule (in bits) for an `n`-variate opening — the
 /// multilinear analogue of the univariate stark_struct steps. The pinned
 /// `whir_fold_schedule` when non-empty (validated against `n`), else uniform
-/// `WhirParams::default().folding_factor` blocks via [`num_fold_rounds`].
+/// [`DEFAULT_FOLDING_FACTOR`] blocks via [`num_fold_rounds`].
 /// Public so setup and soundness tooling mirror the exact prover schedule.
 pub fn fold_schedule(params: &MlParams, n: usize) -> Result<Vec<usize>, MlError> {
     if params.whir_fold_schedule.is_empty() {
-        let k = WhirParams::for_params(params).folding_factor.min(n.max(1));
+        let k = DEFAULT_FOLDING_FACTOR.min(n.max(1));
         return Ok(vec![k; num_fold_rounds(n, k, params.log_final_poly_len)]);
     }
     let schedule = params.whir_fold_schedule.clone();

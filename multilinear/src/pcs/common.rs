@@ -153,7 +153,7 @@ pub struct MlParams {
     pub whir_query_schedule: Vec<usize>,
     /// Per-block WHIR folding factors, in bits — the multilinear analogue of
     /// the univariate stark_struct steps; blocks need not fold uniformly.
-    /// Empty ⇒ uniform `WhirParams::default().folding_factor` per block.
+    /// Empty ⇒ uniform [`DEFAULT_FOLDING_FACTOR`](super::whir::DEFAULT_FOLDING_FACTOR) per block.
     pub whir_fold_schedule: Vec<usize>,
     /// Log2 of the length of the final in-clear polynomial (number of
     /// variables left unfolded); clamped so that at least one fold happens.
