@@ -50,16 +50,6 @@ impl AirIrCache {
     }
 }
 
-/// Per-AIR fixed-column data, loaded once per run and shared by every
-/// instance: the row-major buffer in the FFI element type (consumed by
-/// `init_fixed` / the C++ stage-1 expression evaluator) and the column-major
-/// Goldilocks copy the multilinear prover consumes — both derived from a
-/// single read of the `.const` file.
-pub struct ConstData<F> {
-    pub row_major: Arc<Vec<F>>,
-    pub columns: Arc<Vec<Vec<Goldilocks>>>,
-}
-
 /// Per-AIR custom-commit (e.g. ROM) fixed data: raw columns plus their PCS
 /// commitments, computed once per AIR and reused by every instance.
 pub struct CustomData {
@@ -68,26 +58,27 @@ pub struct CustomData {
 }
 
 /// All per-AIR artifacts reusable across instances and passes of one
-/// multilinear proving run: compiled IRs (`.mlinfo.bin`), fixed columns in
-/// both layouts, the fixed-column commitment (`.mlconst.bin` or built once),
+/// multilinear proving run: compiled IRs (`.mlinfo.bin`), fixed columns, the fixed-column commitment (`.mlconst.bin` or built once),
 /// and custom-commit columns + commitments. All getters are thread-safe;
 /// entries are immutable once inserted.
 type AirCache<T> = Mutex<HashMap<(usize, usize), Arc<T>>>;
 
 pub struct MlSetupCache<F> {
     irs: AirIrCache,
-    const_data: AirCache<ConstData<F>>,
+    const_columns: AirCache<Vec<Vec<Goldilocks>>>,
     const_matrices: AirCache<PcsCommitment>,
     customs: AirCache<CustomData>,
+    _field: std::marker::PhantomData<fn() -> F>,
 }
 
 impl<F> Default for MlSetupCache<F> {
     fn default() -> Self {
         Self {
             irs: AirIrCache::default(),
-            const_data: Mutex::new(HashMap::new()),
+            const_columns: Mutex::new(HashMap::new()),
             const_matrices: Mutex::new(HashMap::new()),
             customs: Mutex::new(HashMap::new()),
+            _field: std::marker::PhantomData,
         }
     }
 }
@@ -99,9 +90,9 @@ impl<F: PrimeField64> MlSetupCache<F> {
     }
 
     /// Fixed columns of an AIR, read from the `.const` file once per run.
-    pub fn const_data(&self, setup: &Setup<F>, ir: &AirIr) -> ProofmanResult<Arc<ConstData<F>>> {
+    pub fn const_columns(&self, setup: &Setup<F>, ir: &AirIr) -> ProofmanResult<Arc<Vec<Vec<Goldilocks>>>> {
         let key = (setup.airgroup_id, setup.air_id);
-        if let Some(d) = self.const_data.lock().unwrap().get(&key) {
+        if let Some(d) = self.const_columns.lock().unwrap().get(&key) {
             return Ok(d.clone());
         }
         let n_rows = 1usize << ir.n_bits;
@@ -117,15 +108,9 @@ impl<F: PrimeField64> MlSetupCache<F> {
                 row_major.len()
             )));
         }
-        let mut columns = vec![vec![Goldilocks::ZERO; n_rows]; n_cols];
-        for row in 0..n_rows {
-            for (c, col) in columns.iter_mut().enumerate() {
-                col[row] = Goldilocks::new(row_major[row * n_cols + c].as_canonical_u64());
-            }
-        }
-        let data = Arc::new(ConstData { row_major: Arc::new(row_major), columns: Arc::new(columns) });
-        self.const_data.lock().unwrap().insert(key, data.clone());
-        Ok(data)
+        let columns = Arc::new(trace_to_columns(&row_major, n_rows, n_cols));
+        self.const_columns.lock().unwrap().insert(key, columns.clone());
+        Ok(columns)
     }
 
     /// The fixed-column commitment of an AIR: the prebuilt `.mlconst.bin`
@@ -142,8 +127,8 @@ impl<F: PrimeField64> MlSetupCache<F> {
                 ProofmanError::InvalidParameters(format!("loading fixed-column commitment {}: {e}", path.display()))
             })?
         } else {
-            let data = self.const_data(setup, ir)?;
-            let refs: Vec<&[Goldilocks]> = data.columns.iter().map(|c| c.as_slice()).collect();
+            let columns = self.const_columns(setup, ir)?;
+            let refs: Vec<&[Goldilocks]> = columns.iter().map(|c| c.as_slice()).collect();
             Pcs::commit(&refs, &ir.params)
         };
         let matrix = Arc::new(matrix);
@@ -185,35 +170,21 @@ pub fn trace_to_columns<F: PrimeField64 + Sync>(trace: &[F], num_rows: usize, n_
         "trace buffer too small: {} < {num_rows} rows x {n_cols} cols",
         trace.len()
     );
-    (0..n_cols)
+    // Groups of columns per task: each read uses more of its cache line than one column would.
+    const GROUP: usize = 4;
+    (0..n_cols.div_ceil(GROUP))
         .into_par_iter()
-        .map(|c| (0..num_rows).map(|row| Goldilocks::new(trace[row * n_cols + c].as_canonical_u64())).collect())
+        .flat_map_iter(|g| {
+            let cs = g * GROUP..((g + 1) * GROUP).min(n_cols);
+            let mut cols: Vec<Vec<Goldilocks>> = cs.clone().map(|_| Vec::with_capacity(num_rows)).collect();
+            for row in trace[..num_rows * n_cols].chunks_exact(n_cols) {
+                for (col, v) in cols.iter_mut().zip(&row[cs.clone()]) {
+                    col.push(Goldilocks::new(v.as_canonical_u64()));
+                }
+            }
+            cols
+        })
         .collect()
-}
-
-/// Load the raw (CPU) `.const` file: headerless little-endian u64s, row-major.
-pub fn load_const_columns(path: &Path, n_cols: usize, n_rows: usize) -> ProofmanResult<Vec<Vec<Goldilocks>>> {
-    if n_cols == 0 {
-        return Ok(Vec::new());
-    }
-    let bytes = std::fs::read(path)
-        .map_err(|e| ProofmanError::InvalidParameters(format!("reading {}: {e}", path.display())))?;
-    if bytes.len() != n_cols * n_rows * 8 {
-        return Err(ProofmanError::InvalidParameters(format!(
-            "{}: expected {} bytes ({n_cols} cols × {n_rows} rows), found {}",
-            path.display(),
-            n_cols * n_rows * 8,
-            bytes.len()
-        )));
-    }
-    let mut cols = vec![vec![Goldilocks::ZERO; n_rows]; n_cols];
-    for row in 0..n_rows {
-        for (c, col) in cols.iter_mut().enumerate() {
-            let off = (row * n_cols + c) * 8;
-            col[row] = Goldilocks::new(u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap()));
-        }
-    }
-    Ok(cols)
 }
 
 /// Load the stage-0 columns of a custom commit from its registered buffer
@@ -276,32 +247,6 @@ pub fn load_custom_columns(path: &Path, n_cols: usize, n_rows: usize) -> Proofma
 /// Convert a slice of generic field elements to Goldilocks.
 pub fn to_goldilocks<F: PrimeField64>(vals: &[F]) -> Vec<Goldilocks> {
     vals.iter().map(|v| Goldilocks::new(v.as_canonical_u64())).collect()
-}
-
-/// Reassemble a flat value buffer into `count` extension elements.
-/// With `stride3`, every value occupies 3 slots (the airgroup-value layout);
-/// otherwise the buffer must be exactly `3 * count` as well.
-pub fn values_to_ext<F: PrimeField64>(
-    vals: &[F],
-    count: usize,
-    _stride3: bool,
-) -> ProofmanResult<Vec<proofman_multilinear::Ext>> {
-    if vals.len() < 3 * count {
-        return Err(ProofmanError::InvalidParameters(format!(
-            "value buffer too small: {} < {}",
-            vals.len(),
-            3 * count
-        )));
-    }
-    Ok((0..count)
-        .map(|k| {
-            proofman_multilinear::Ext::from_array(&[
-                Goldilocks::new(vals[3 * k].as_canonical_u64()),
-                Goldilocks::new(vals[3 * k + 1].as_canonical_u64()),
-                Goldilocks::new(vals[3 * k + 2].as_canonical_u64()),
-            ])
-        })
-        .collect())
 }
 
 /// Expand pctx's flat challenge buffer into the `Ext` vector `prove_air` and
@@ -459,7 +404,7 @@ fn ml_air_inputs<F: PrimeField64>(
             ir.name
         )));
     }
-    let consts = cache.const_data(setup, ir)?.columns.clone();
+    let consts = cache.const_columns(setup, ir)?;
     let const_matrix = if ir.n_const_cols == 0 { None } else { Some(cache.const_matrix(setup, ir)?) };
     let custom_paths: Vec<PathBuf> = ir
         .custom_commits
