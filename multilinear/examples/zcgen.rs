@@ -7,7 +7,7 @@
 //! Both return sum_i w_i * C_i over the EveryRow constraints. Usage:
 //!   cargo run --release -p proofman-multilinear --example zcgen -- <air.mlinfo.bin> <out.cuh> [chunk]
 //! ZC_SMEM=1 makes zc_eval_base read each chunk's leaves from shared memory (`ZS(slot)`, staged
-//! by the harness from `ZC4_LEAF`); multilinear/gpu-bench times it.
+//! by the harness from `ZC4_LEAF`).
 use std::collections::HashMap;
 use std::fmt::Write;
 
@@ -65,7 +65,8 @@ impl Gen<'_> {
         }
     }
 
-    /// One `__noinline__` function per `chunk` live instructions, so nvcc optimizes small pieces.
+    /// One function per `chunk` live instructions, so nvcc optimizes small pieces: `__noinline__`,
+    /// except with `smem` (the staged skip kernel), where the calls spilled ~7 KB/thread to local memory.
     /// Temps used past their chunk live in per-thread slot arrays (slots reused after the last use);
     /// leaves are re-lifted in every chunk that reads them; roots accumulate where they are defined.
     /// With `smem`, also emits each chunk's leaf list and `ZC4_BODY`, which stages a chunk's
@@ -195,7 +196,8 @@ impl Gen<'_> {
                     writeln!(self.out, "    acc = eadd(acc, {term});").unwrap();
                 }
             }
-            writeln!(out, "__device__ __noinline__ void {name}_c{c}({sig}, gl64_t* __restrict__ XB, E* __restrict__ XE, E& acc) {{\n{}}}", self.out).unwrap();
+            let inline = if self.smem { "__forceinline__" } else { "__noinline__" };
+            writeln!(out, "__device__ {inline} void {name}_c{c}({sig}, gl64_t* __restrict__ XB, E* __restrict__ XE, E& acc) {{\n{}}}", self.out).unwrap();
             writeln!(calls, "    {name}_c{c}({args}, XB, XE, acc);").unwrap();
             leaves_per_chunk.push(std::mem::take(&mut self.chunk_leaves));
         }
