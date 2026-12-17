@@ -342,6 +342,7 @@ mod tests {
         let source = verifier.strip_prefix(&final_dir).unwrap().display().to_string();
         for line in [
             format!("import {{PilfflonkVerifier}} from \"./{source}\";"),
+            format!("if (proofBytes.length != {}) {{", 32 * words),
             format!("bytes32[{words}] memory proofDecoded = abi.decode(proofBytes, (bytes32[{words}]));"),
         ] {
             assert!(project.contains(&line), "{line} missing from {contract}");

@@ -164,7 +164,12 @@ impl SnarkVerifier {
         let (word, words) = match self {
             SnarkVerifier::Pilfflonk { words, .. } => ("bytes32", *words),
         };
-        format!("{word}[{words}] memory proofDecoded = abi.decode(proofBytes, ({word}[{words}]));")
+        // abi.decode accepts trailing bytes: the exact length makes `proofBytes` unique to its proof.
+        format!(
+            "if (proofBytes.length != {len}) {{\n            revert InvalidProof();\n        }}\n        \
+             {word}[{words}] memory proofDecoded = abi.decode(proofBytes, ({word}[{words}]));",
+            len = 32 * words
+        )
     }
 }
 
@@ -770,6 +775,7 @@ mod tests {
         for line in [
             "import {PilfflonkVerifier} from \"./provingKey/final/pilfflonk/pilfflonk.verifier.sol\";",
             "contract BuildVerifier is PilfflonkVerifier, IBuildVerifier {",
+            "if (proofBytes.length != 1504) {",
             "bytes32[47] memory proofDecoded = abi.decode(proofBytes, (bytes32[47]));",
             "bool success = this.verifyProof(proofDecoded, [publicValuesDigest]);",
         ] {
