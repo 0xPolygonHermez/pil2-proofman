@@ -20,6 +20,8 @@ contract PilfflonkVerifier {
     // @generated constants
 
     // `proof` has no name: the contract reads its words at the constant offsets above.
+    // False for a proof that fails a check; a revert when a precompile refuses its input (a point
+    // off the curve or outside G1), which also consumes all the gas forwarded to it.
     // @generated signature
         assembly {
             // The proof is rejected: verifyProof returns false.

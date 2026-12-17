@@ -47,7 +47,9 @@
             }
 
             // G1MSM checks every point: canonical, on the curve and in G1. All the gas, as on BN254:
-            // a repricing must not make it refuse honest proofs.
+            // a repricing must not make it refuse honest proofs. An invalid point (W', which the
+            // transcript does not absorb, reaches it) burns that gas: callers that must not lose
+            // theirs bound it.
             function sumP(pP, m) {
                 let success := staticcall(sub(gas(), 2000), 0x0c, pP, sub(m, pP), pP, 128)
                 if iszero(and(success, eq(returndatasize(), 128))) {
