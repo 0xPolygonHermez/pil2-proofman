@@ -9,10 +9,10 @@
 //!
 //! where `α` and `r` are random challenges.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use crate::eq::{d_subgroup, eq_evals, lagrange_d, rotate_table};
-use crate::evaluator::{cone_instrs, eval_instr_list, eval_instrs, operand_eval, LeafSource, Val};
+use crate::eq::{d_subgroup, eq_evals, lagrange_d};
+use crate::evaluator::{cone_instrs, LeafSource, LeafVal, Program, Val};
 use crate::hypercube::{fold_mle, Ext};
 use crate::ir::{AirIr, Boundary, Op, Operand, SrcKind};
 use crate::sumcheck::{lagrange_eval, SumcheckOracle};
@@ -212,20 +212,11 @@ pub struct ZerocheckOracle<'a> {
     /// One table per *referenced* `(column, offset)` leaf (see
     /// [`referenced_leaves`]). Base-field until the first `bind`, then
     /// extension-field — so the dominant first round runs over `Goldilocks`.
-    tables: Tables,
-    /// `[stage-1][col][offset_idx]` → index into `tables` (`None` = leaf never
-    /// dereferenced, no table built).
-    wtn_index: Vec<Vec<Vec<Option<usize>>>>,
-    /// `[col][offset_idx]` → index into `tables`.
-    const_index: Vec<Vec<Option<usize>>>,
-    /// `[commit][col][offset_idx]` → index into `tables`.
-    custom_index: Vec<Vec<Vec<Option<usize>>>>,
+    tables: Tables<'a>,
+    /// `(kind, base col, offset)` → index into `tables`.
+    leaf_index: HashMap<(SrcKind, u32, i32), usize>,
     eq_suffix: Vec<Ext>,
-    publics: Vec<Goldilocks>,
-    challenges: Vec<Ext>,
-    air_values: Vec<Ext>,
-    airgroup_values: Vec<Ext>,
-    proof_values: Vec<Ext>,
+    scalars: Scalars,
     /// Weighted root operands `(E_t, w_t)`; zero weights are dropped.
     roots: Vec<(Operand, Ext)>,
     /// `roots[..vanishing]` vanish on every row; the rest (bus terms) need `D` evaluated.
@@ -239,50 +230,40 @@ pub struct ZerocheckOracle<'a> {
 
 /// The `(column, offset)` leaf tables, base-field before the first `bind` and
 /// extension-field after (folding by an extension challenge promotes them).
-enum Tables {
-    Base(Vec<Vec<Goldilocks>>),
+enum Tables<'a> {
+    Base(Vec<Leaf<'a>>),
     Ext(Vec<Vec<Ext>>),
 }
 
-impl Tables {
-    #[inline]
-    fn n_tables(&self) -> usize {
-        match self {
-            Tables::Base(t) => t.len(),
-            Tables::Ext(t) => t.len(),
-        }
-    }
-    /// Leaf value of table `k` at hypercube index `i`.
-    #[inline]
-    fn val(&self, k: usize, i: usize) -> Val {
-        match self {
-            Tables::Base(t) => Val::B(t[k][i]),
-            Tables::Ext(t) => Val::E(t[k][i]),
-        }
+/// A base leaf read in place: `col[(i + shift) mod n]`, the column at row offset `shift`.
+#[derive(Clone, Copy)]
+struct Leaf<'a> {
+    col: &'a [Goldilocks],
+    shift: usize,
+}
+
+impl Leaf<'_> {
+    #[inline(always)]
+    fn at(&self, i: usize) -> Goldilocks {
+        self.col[(i + self.shift) & (self.col.len() - 1)]
     }
 }
 
-struct TablePoint<'o> {
-    ir: &'o AirIr,
-    wtn_index: &'o [Vec<Vec<Option<usize>>>],
-    const_index: &'o [Vec<Option<usize>>],
-    custom_index: &'o [Vec<Vec<Option<usize>>>],
-    vals: &'o [Val],
-    publics: &'o [Goldilocks],
-    challenges: &'o [Ext],
-    air_values: &'o [Ext],
-    airgroup_values: &'o [Ext],
-    proof_values: &'o [Ext],
+/// The oracle's non-column leaves (column leaves are resolved when a [`Program`] is compiled).
+struct Scalars {
+    publics: Vec<Goldilocks>,
+    challenges: Vec<Ext>,
+    air_values: Vec<Ext>,
+    airgroup_values: Vec<Ext>,
+    proof_values: Vec<Ext>,
 }
 
-impl LeafSource for TablePoint<'_> {
-    fn witness(&self, stage: u8, col: u32, row_offset: i32) -> Val {
-        let o = self.ir.offset_index(row_offset).expect("unknown offset");
-        self.vals[self.wtn_index[stage as usize - 1][col as usize][o].expect("unreferenced witness leaf")]
+impl LeafSource for Scalars {
+    fn witness(&self, _: u8, _: u32, _: i32) -> Val {
+        unreachable!("column leaf outside a compiled program")
     }
-    fn constant(&self, col: u32, row_offset: i32) -> Val {
-        let o = self.ir.offset_index(row_offset).expect("unknown offset");
-        self.vals[self.const_index[col as usize][o].expect("unreferenced const leaf")]
+    fn constant(&self, _: u32, _: i32) -> Val {
+        unreachable!("column leaf outside a compiled program")
     }
     fn public(&self, idx: u32) -> Val {
         Val::B(self.publics[idx as usize])
@@ -298,10 +279,6 @@ impl LeafSource for TablePoint<'_> {
     }
     fn proof_value(&self, idx: u32) -> Val {
         Val::E(self.proof_values[idx as usize])
-    }
-    fn custom(&self, commit: u8, col: u32, row_offset: i32) -> Val {
-        let o = self.ir.offset_index(row_offset).expect("unknown offset");
-        self.vals[self.custom_index[commit as usize][col as usize][o].expect("unreferenced custom leaf")]
     }
 }
 
@@ -326,9 +303,9 @@ impl<'a> ZerocheckOracle<'a> {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         ir: &'a AirIr,
-        witness: &[Vec<Vec<Goldilocks>>],
-        consts: &[Vec<Goldilocks>],
-        customs: &[Vec<Vec<Goldilocks>>],
+        witness: &'a [Vec<Vec<Goldilocks>>],
+        consts: &'a [Vec<Goldilocks>],
+        customs: &'a [Vec<Vec<Goldilocks>>],
         publics: &[Goldilocks],
         challenges: &[Ext],
         air_values: &[Ext],
@@ -361,9 +338,9 @@ impl<'a> ZerocheckOracle<'a> {
     #[allow(clippy::too_many_arguments)]
     pub fn with_roots(
         ir: &'a AirIr,
-        witness: &[Vec<Vec<Goldilocks>>],
-        consts: &[Vec<Goldilocks>],
-        customs: &[Vec<Vec<Goldilocks>>],
+        witness: &'a [Vec<Vec<Goldilocks>>],
+        consts: &'a [Vec<Goldilocks>],
+        customs: &'a [Vec<Vec<Goldilocks>>],
         publics: &[Goldilocks],
         challenges: &[Ext],
         air_values: &[Ext],
@@ -378,45 +355,25 @@ impl<'a> ZerocheckOracle<'a> {
         // pairs the evaluator actually dereferences get a table (and a fold
         // per round).
         let refs = referenced_leaves(ir);
-        let mut tables: Vec<Vec<Goldilocks>> = Vec::new();
-
-        let mut make_tables = |kind: SrcKind, col_idx: u32, col: &[Goldilocks]| -> Vec<Option<usize>> {
-            ir.opening_offsets
-                .iter()
-                .map(|&s| {
-                    if !refs.contains(&(kind, col_idx, s)) {
-                        return None;
+        let mut tables: Vec<Leaf<'a>> = Vec::new();
+        let mut leaf_index = HashMap::new();
+        let mut add = |kind: SrcKind, cols: &'a [Vec<Goldilocks>]| {
+            for (c, col) in cols.iter().enumerate() {
+                for &s in &ir.opening_offsets {
+                    if refs.contains(&(kind, c as u32, s)) {
+                        leaf_index.insert((kind, c as u32, s), tables.len());
+                        tables.push(Leaf { col, shift: (s as i64).rem_euclid(col.len() as i64) as usize });
                     }
-                    let table = if s == 0 { col.to_vec() } else { rotate_shifted(col, s) };
-                    tables.push(table);
-                    Some(tables.len() - 1)
-                })
-                .collect()
+                }
+            }
         };
-
-        let mut wtn_index = Vec::with_capacity(witness.len());
-        for (stage_idx, stage_cols) in witness.iter().enumerate() {
-            let stage = stage_idx as u8 + 1;
-            wtn_index.push(
-                stage_cols
-                    .iter()
-                    .enumerate()
-                    .map(|(c, col)| make_tables(SrcKind::Witness { stage }, c as u32, col))
-                    .collect::<Vec<_>>(),
-            );
+        for (i, cols) in witness.iter().enumerate() {
+            add(SrcKind::Witness { stage: i as u8 + 1 }, cols);
         }
-        let const_index: Vec<Vec<Option<usize>>> =
-            consts.iter().enumerate().map(|(c, col)| make_tables(SrcKind::Const, c as u32, col)).collect();
-        let custom_index: Vec<Vec<Vec<Option<usize>>>> = customs
-            .iter()
-            .enumerate()
-            .map(|(commit, cols)| {
-                cols.iter()
-                    .enumerate()
-                    .map(|(c, col)| make_tables(SrcKind::Custom { commit: commit as u8 }, c as u32, col))
-                    .collect()
-            })
-            .collect();
+        add(SrcKind::Const, consts);
+        for (i, cols) in customs.iter().enumerate() {
+            add(SrcKind::Custom { commit: i as u8 }, cols);
+        }
 
         // Compute eq(x, r_{l+1..m}):
         //      - skip_bits = 0: the first round binds one variable, so drop r₁ → eq over r_{2..m}
@@ -426,15 +383,15 @@ impl<'a> ZerocheckOracle<'a> {
         Self {
             ir,
             tables: Tables::Base(tables),
-            wtn_index,
-            const_index,
-            custom_index,
+            leaf_index,
             eq_suffix,
-            publics: publics.to_vec(),
-            challenges: challenges.to_vec(),
-            air_values: air_values.to_vec(),
-            airgroup_values: airgroup_values.to_vec(),
-            proof_values: proof_values.to_vec(),
+            scalars: Scalars {
+                publics: publics.to_vec(),
+                challenges: challenges.to_vec(),
+                air_values: air_values.to_vec(),
+                airgroup_values: airgroup_values.to_vec(),
+                proof_values: proof_values.to_vec(),
+            },
             vanishing: roots.len(),
             roots,
             degree,
@@ -464,36 +421,34 @@ impl<'a> ZerocheckOracle<'a> {
 
         let d_pts = d_subgroup(l);
         let extra_nodes = skip_nodes(l, n_pts - np);
-        // Lagrange weights over D at the coset nodes: base-field points, so base-field weights.
-        let lags_base: Vec<Vec<Goldilocks>> =
-            extra_nodes.iter().map(|&z| lagrange_d(l, z).iter().map(|e| e.value[0]).collect()).collect();
+        let n_extra = extra_nodes.len();
+        let lift = SkipLift::new(l, &extra_nodes);
 
-        let partials = crate::par::map_chunks(nx, |start, end| {
-            let mut acc = vec![Ext::ZERO; lags_base.len()];
-            let mut vals = vec![Val::zero(); n_tables];
-            let mut temps: Vec<Val> = Vec::new();
-            for x in start..end {
-                for (k, acc_k) in acc.iter_mut().enumerate() {
-                    for (t, table) in base.iter().enumerate() {
-                        let row = &table[x * np..(x + 1) * np];
-                        let mut a = Goldilocks::ZERO;
-                        for (p, &lp) in lags_base[k].iter().enumerate() {
-                            a += lp * row[p];
-                        }
-                        vals[t] = Val::B(a);
+        // Each leaf's lifts sit contiguously (`stride` per leaf), so a pack of nodes is one lane group.
+        let stride = n_extra.next_multiple_of(PACK);
+        let prog = self.program(&self.roots, true);
+        let partials = crate::par::map_chunks_grain(nx, 1, |start, end| {
+            let mut acc = vec![Ext::ZERO; n_extra];
+            let mut lifted = vec![Goldilocks::ZERO; n_tables * stride];
+            let (mut v, mut tmp) = (vec![Goldilocks::ZERO; np], vec![Goldilocks::ZERO; np]);
+            let mut scratch = prog.pack_scratch::<PACK>();
+            for (x, &e) in self.eq_suffix.iter().enumerate().take(end).skip(start) {
+                for (t, leaf) in base.iter().enumerate() {
+                    for (p, vp) in v.iter_mut().enumerate() {
+                        *vp = leaf.at(x * np + p);
                     }
-                    let src = self.table_point(&vals);
-                    eval_instrs(self.ir, &src, &mut temps);
-                    let mut c = Val::zero();
-                    for (root, w) in &self.roots {
-                        c = c + Val::E(*w) * operand_eval(self.ir, &src, &temps, root);
+                    lift.lift(&mut v, &mut lifted[t * stride..t * stride + n_extra], &mut tmp);
+                }
+                for k0 in (0..n_extra).step_by(PACK) {
+                    let c = prog.eval_pack(&lifted, stride, k0, &mut scratch);
+                    for (a, &cl) in acc[k0..].iter_mut().zip(&c) {
+                        *a += e * cl;
                     }
-                    *acc_k += self.eq_suffix[x] * c.to_ext();
                 }
             }
             acc
         });
-        let mut evaluated = vec![Ext::ZERO; lags_base.len()];
+        let mut evaluated = vec![Ext::ZERO; n_extra];
         for partial in partials {
             for (e, p) in evaluated.iter_mut().zip(partial.iter()) {
                 *e += *p;
@@ -520,23 +475,23 @@ impl<'a> ZerocheckOracle<'a> {
             Tables::Base(t) => t,
             Tables::Ext(_) => panic!("skip_round_evals must run before any bind"),
         };
-        let cone = cone_instrs(self.ir, live.iter().map(|(op, _)| op));
-        let partials = crate::par::map_chunks(self.eq_suffix.len(), |start, end| {
+        let prog = self.program(live, true);
+        let stride = np.next_multiple_of(PACK);
+        let partials = crate::par::map_chunks_grain(self.eq_suffix.len(), 1, |start, end| {
             let mut acc = vec![Ext::ZERO; np];
-            let mut vals = vec![Val::zero(); base.len()];
-            let mut temps: Vec<Val> = Vec::new();
-            for x in start..end {
-                for (p, acc_p) in acc.iter_mut().enumerate() {
-                    for (t, table) in base.iter().enumerate() {
-                        vals[t] = Val::B(table[x * np + p]);
+            let mut vals = vec![Goldilocks::ZERO; base.len() * stride];
+            let mut scratch = prog.pack_scratch::<PACK>();
+            for (x, &e) in self.eq_suffix.iter().enumerate().take(end).skip(start) {
+                for (t, leaf) in base.iter().enumerate() {
+                    for p in 0..np {
+                        vals[t * stride + p] = leaf.at(x * np + p);
                     }
-                    let src = self.table_point(&vals);
-                    eval_instr_list(self.ir, &src, &mut temps, &cone);
-                    let mut c = Val::zero();
-                    for (root, w) in live {
-                        c = c + Val::E(*w) * operand_eval(self.ir, &src, &temps, root);
+                }
+                for p0 in (0..np).step_by(PACK) {
+                    let c = prog.eval_pack(&vals, stride, p0, &mut scratch);
+                    for (a, &cl) in acc[p0..].iter_mut().zip(&c) {
+                        *a += e * cl;
                     }
-                    *acc_p += self.eq_suffix[x] * c.to_ext();
                 }
             }
             acc
@@ -562,21 +517,17 @@ impl<'a> ZerocheckOracle<'a> {
             Tables::Base(t) => t,
             Tables::Ext(_) => panic!("skip_bind must run before any other bind"),
         };
-        let ext: Vec<Vec<Ext>> = base
-            .iter()
-            .map(|table| {
-                let nx = table.len() / np;
-                (0..nx)
-                    .map(|x| {
-                        let mut acc = Ext::ZERO;
-                        for (p, &lp) in lag.iter().enumerate() {
-                            acc += lp * table[p + x * np];
-                        }
-                        acc
-                    })
-                    .collect()
-            })
-            .collect();
+        let ext: Vec<Vec<Ext>> = crate::par::map_slice(base, |leaf| {
+            (0..leaf.col.len() / np)
+                .map(|x| {
+                    let mut acc = Ext::ZERO;
+                    for (p, &lp) in lag.iter().enumerate() {
+                        acc += lp * leaf.at(p + x * np);
+                    }
+                    acc
+                })
+                .collect()
+        });
         self.tables = Tables::Ext(ext);
         // eq_suffix = eq(·, r_{l..m}); fold once → eq(·, r_{l+1..m}) for the first
         // suffix Gruen round (valid since (1−r)+r = 1, independent of γ).
@@ -588,26 +539,99 @@ impl<'a> ZerocheckOracle<'a> {
         self.rounds_left = self.ir.n_bits as usize - l;
     }
 
-    fn table_point<'s>(&'s self, vals: &'s [Val]) -> TablePoint<'s> {
-        TablePoint {
-            ir: self.ir,
-            wtn_index: &self.wtn_index,
-            const_index: &self.const_index,
-            custom_index: &self.custom_index,
-            vals,
-            publics: &self.publics,
-            challenges: &self.challenges,
-            air_values: &self.air_values,
-            airgroup_values: &self.airgroup_values,
-            proof_values: &self.proof_values,
+    /// The weighted `roots` compiled over this oracle's leaf tables.
+    fn program(&self, roots: &[(Operand, Ext)], base_leaves: bool) -> Program {
+        Program::compile(self.ir, roots, base_leaves, |k, c, s| self.leaf_index[&(k, c, s)], &self.scalars)
+    }
+}
+
+/// Points per [`Program::eval_pack`] call.
+const PACK: usize = 8;
+
+/// Lifts a leaf's `2^l` values on `D` to the extra skip nodes.
+enum SkipLift {
+    /// Nodes on cosets `g·D`: one iNTT, then per coset a scale by `g^j/|D|` and an NTT. Per coset:
+    /// the scale and, per NTT output `j`, the node it is (`usize::MAX` if unused).
+    Ntt { fwd: Vec<Goldilocks>, inv: Vec<Goldilocks>, cosets: Vec<(Vec<Goldilocks>, Vec<usize>)> },
+    /// Fallback (`SHIFT` coset nodes): Lagrange weights `[node][p]`.
+    Lagrange(Vec<Vec<Goldilocks>>),
+}
+
+impl SkipLift {
+    fn new(l: usize, nodes: &[Ext]) -> Self {
+        let np = 1usize << l;
+        let period = 192 / np;
+        if nodes.len().div_ceil(np) >= period {
+            return Self::Lagrange(
+                nodes.iter().map(|&z| lagrange_d(l, z).iter().map(|e| e.value[0]).collect()).collect(),
+            );
+        }
+        let d = d_subgroup(l);
+        let omega_inv = d[1].inverse();
+        let inv: Vec<Goldilocks> = (0..np).map(|k| pow_u64(omega_inv, k as u64)).collect();
+        let np_inv = Goldilocks::new(np as u64).inverse();
+        let two = Goldilocks::new(2);
+        let cosets = (0..nodes.len().div_ceil(np))
+            .map(|c| {
+                // `skip_nodes`: coset `c` is `2^(c+1)·D`.
+                let g = pow_u64(two, c as u64 + 1);
+                let scale = (0..np).map(|j| pow_u64(g, j as u64) * np_inv).collect();
+                let at =
+                    (0..np).map(|j| nodes.iter().position(|z| z.value[0] == g * d[j]).unwrap_or(usize::MAX)).collect();
+                (scale, at)
+            })
+            .collect();
+        Self::Ntt { fwd: d, inv, cosets }
+    }
+
+    /// `out[k]` = the lift of `v` (values on `D`) at node `k`; `v` and `tmp` are scratch.
+    fn lift(&self, v: &mut [Goldilocks], out: &mut [Goldilocks], tmp: &mut [Goldilocks]) {
+        match self {
+            Self::Lagrange(lag) => {
+                for (o, w) in out.iter_mut().zip(lag) {
+                    *o = w.iter().zip(v.iter()).fold(Goldilocks::ZERO, |a, (&wp, &vp)| a + wp * vp);
+                }
+            }
+            Self::Ntt { fwd, inv, cosets } => {
+                ntt_small(v, inv);
+                for (scale, at) in cosets {
+                    for ((t, &a), &sc) in tmp.iter_mut().zip(v.iter()).zip(scale) {
+                        *t = a * sc;
+                    }
+                    ntt_small(tmp, fwd);
+                    for (&t, &k) in tmp.iter().zip(at) {
+                        if k != usize::MAX {
+                            out[k] = t;
+                        }
+                    }
+                }
+            }
         }
     }
 }
 
-/// The shifted column as a table: `out[i] = col[(i + s) mod n]`.
-fn rotate_shifted(col: &[Goldilocks], s: i32) -> Vec<Goldilocks> {
-    // rotate_table computes out[y] = table[(y − s) mod n], so negate.
-    rotate_table(col, -(s as i64))
+/// In-place radix-2 DFT `a_j ← Σ_m a_m·ρ^(jm)`, `pw[k] = ρ^k` for `ρ` of order `a.len()`.
+fn ntt_small(a: &mut [Goldilocks], pw: &[Goldilocks]) {
+    let n = a.len();
+    let bits = n.trailing_zeros();
+    for i in 0..n {
+        let j = i.reverse_bits() >> (usize::BITS - bits);
+        if i < j {
+            a.swap(i, j);
+        }
+    }
+    let mut len = 2;
+    while len <= n {
+        let (half, step) = (len / 2, n / len);
+        for st in (0..n).step_by(len) {
+            for j in 0..half {
+                let (u, v) = (a[st + j], a[st + j + half] * pw[j * step]);
+                a[st + j] = u + v;
+                a[st + j + half] = u - v;
+            }
+        }
+        len <<= 1;
+    }
 }
 
 /// `n` distinct extra interpolation nodes for the univariate-skip round polynomial over
@@ -647,6 +671,53 @@ fn pow_u64(mut b: Goldilocks, mut e: u64) -> Goldilocks {
     r
 }
 
+/// `g(x) = Σ_j eq[j]·P(t(2j) + x·(t(2j+1) − t(2j)))` for `x = 0..n_evals`: one round over
+/// pairs of hypercube points, each chunk with private scratch.
+fn pair_round_evals<T: LeafVal>(
+    n_tables: usize,
+    at: impl Fn(usize, usize) -> T + Sync + Send,
+    eq: &[Ext],
+    n_evals: usize,
+    prog: &Program,
+) -> Vec<Ext> {
+    let partials = crate::par::map_chunks_grain(eq.len(), PACK, |start, end| {
+        let mut g = vec![Ext::ZERO; n_evals];
+        // Lane `l` of a pack is pair `j0 + l` (a short tail repeats its last pair, then is dropped).
+        let mut vals: Vec<T> = vec![at(0, 0); n_tables * PACK];
+        let mut diffs = vals.clone();
+        let mut scratch = prog.pack_scratch::<PACK>();
+        for j0 in (start..end).step_by(PACK) {
+            let lanes = PACK.min(end - j0);
+            for k in 0..n_tables {
+                for l in 0..PACK {
+                    let j = j0 + l.min(lanes - 1);
+                    vals[k * PACK + l] = at(k, 2 * j);
+                    diffs[k * PACK + l] = at(k, 2 * j + 1) - vals[k * PACK + l];
+                }
+            }
+            for (x, gx) in g.iter_mut().enumerate() {
+                if x > 0 {
+                    for (v, d) in vals.iter_mut().zip(&diffs) {
+                        *v = *v + *d;
+                    }
+                }
+                let c = prog.eval_pack(&vals, PACK, 0, &mut scratch);
+                for (&e, &cl) in eq[j0..j0 + lanes].iter().zip(&c) {
+                    *gx += e * cl;
+                }
+            }
+        }
+        g
+    });
+    let mut g = vec![Ext::ZERO; n_evals];
+    for partial in partials {
+        for (gx, p) in g.iter_mut().zip(&partial) {
+            *gx += *p;
+        }
+    }
+    g
+}
+
 impl SumcheckOracle for ZerocheckOracle<'_> {
     fn num_rounds(&self) -> usize {
         self.rounds_left
@@ -657,62 +728,22 @@ impl SumcheckOracle for ZerocheckOracle<'_> {
     }
 
     fn round_evals(&self) -> Vec<Ext> {
-        let n_evals = self.round_degree() + 1;
-        let half = self.eq_suffix.len();
-        let n_tables = self.tables.n_tables();
-
-        // Parallel reduction over hypercube pairs: each chunk accumulates its
-        // own `g` with private scratch buffers, partials are summed at the end.
-        let partials = crate::par::map_chunks(half, |start, end| {
-            let mut g = vec![Ext::ZERO; n_evals];
-            let mut vals = vec![Val::zero(); n_tables];
-            let mut diffs = vec![Val::zero(); n_tables];
-            let mut temps: Vec<Val> = Vec::new();
-
-            for j in start..end {
-                for k in 0..n_tables {
-                    let v0 = self.tables.val(k, 2 * j);
-                    vals[k] = v0;
-                    diffs[k] = self.tables.val(k, 2 * j + 1) - v0;
-                }
-
-                let w = self.eq_suffix[j];
-                for (x, gx) in g.iter_mut().enumerate() {
-                    if x > 0 {
-                        for (v, d) in vals.iter_mut().zip(diffs.iter()) {
-                            *v = *v + *d;
-                        }
-                    }
-                    let src = TablePoint {
-                        ir: self.ir,
-                        wtn_index: &self.wtn_index,
-                        const_index: &self.const_index,
-                        custom_index: &self.custom_index,
-                        vals: &vals,
-                        publics: &self.publics,
-                        challenges: &self.challenges,
-                        air_values: &self.air_values,
-                        airgroup_values: &self.airgroup_values,
-                        proof_values: &self.proof_values,
-                    };
-                    eval_instrs(self.ir, &src, &mut temps);
-                    let mut c = Val::zero();
-                    for (root, wt) in &self.roots {
-                        c = c + Val::E(*wt) * operand_eval(self.ir, &src, &temps, root);
-                    }
-                    *gx += (Val::E(w) * c).to_ext();
-                }
-            }
-            g
-        });
-
-        let mut g = vec![Ext::ZERO; n_evals];
-        for partial in partials {
-            for (gx, p) in g.iter_mut().zip(partial.iter()) {
-                *gx += *p;
-            }
+        match &self.tables {
+            Tables::Base(t) => pair_round_evals(
+                t.len(),
+                |k, i| t[k].at(i),
+                &self.eq_suffix,
+                self.degree + 1,
+                &self.program(&self.roots, true),
+            ),
+            Tables::Ext(t) => pair_round_evals(
+                t.len(),
+                |k, i| t[k][i],
+                &self.eq_suffix,
+                self.degree + 1,
+                &self.program(&self.roots, false),
+            ),
         }
-        g
     }
 
     fn bind(&mut self, r: Ext) {
@@ -723,8 +754,12 @@ impl SumcheckOracle for ZerocheckOracle<'_> {
             // fold in parallel.
             Tables::Base(base) => {
                 let ext: Vec<Vec<Ext>> = crate::par::map_slice(base, |t| {
-                    let half = t.len() / 2;
-                    (0..half).map(|i| Ext::from_base(t[2 * i]) + r * (t[2 * i + 1] - t[2 * i])).collect()
+                    (0..t.col.len() / 2)
+                        .map(|i| {
+                            let (e0, e1) = (t.at(2 * i), t.at(2 * i + 1));
+                            Ext::from_base(e0) + r * (e1 - e0)
+                        })
+                        .collect()
                 });
                 self.tables = Tables::Ext(ext);
             }
@@ -837,6 +872,27 @@ impl LeafSource for ClaimsAtCorner<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The NTT lift equals Lagrange interpolation at every node, including partial cosets.
+    #[test]
+    fn skip_lift_matches_lagrange() {
+        for l in 1..=6 {
+            let np = 1usize << l;
+            for deg in [2usize, 3, 5, 12] {
+                let nodes = skip_nodes(l, deg * (np - 1) + 1 - np);
+                let lag: Vec<Vec<Goldilocks>> =
+                    nodes.iter().map(|&z| lagrange_d(l, z).iter().map(|e| e.value[0]).collect()).collect();
+                let v: Vec<Goldilocks> = (0..np as u64).map(|i| Goldilocks::new(i * i * 7919 + 13)).collect();
+                let (mut w, mut tmp, mut out) =
+                    (v.clone(), vec![Goldilocks::ZERO; np], vec![Goldilocks::ZERO; nodes.len()]);
+                SkipLift::new(l, &nodes).lift(&mut w, &mut out, &mut tmp);
+                for (k, row) in lag.iter().enumerate() {
+                    let want = row.iter().zip(&v).fold(Goldilocks::ZERO, |a, (&wp, &vp)| a + wp * vp);
+                    assert_eq!(out[k], want, "l={l} deg={deg} node={k}");
+                }
+            }
+        }
+    }
 
     /// Skip nodes are distinct, off D, and (while they exist) whole power-of-two cosets of D.
     #[test]

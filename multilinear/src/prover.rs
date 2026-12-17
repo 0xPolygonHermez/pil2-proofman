@@ -265,7 +265,8 @@ pub fn prove_air(
 
     // --- Step 2: LogUp-GKR walk first; its row point is the zerocheck's `r`.
     timer_start_debug!(ML_PROVE_BUS_WALK);
-    let (bus_proof, bus_input) = match (&ir.bus, &bus_prover) {
+    // The walk consumes the tree, freeing each layer once read.
+    let (bus_proof, bus_input) = match (&ir.bus, bus_prover) {
         (Some(bus), Some(bp)) => {
             let (proof, input) = bp.prove(ir, bus, &mut transcript);
             (Some(proof), Some(input))

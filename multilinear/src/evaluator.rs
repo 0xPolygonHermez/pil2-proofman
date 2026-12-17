@@ -10,6 +10,7 @@ use crate::error::MlError;
 use crate::hypercube::Ext;
 use crate::ir::{AirIr, Op, Operand, SrcKind};
 use core::ops::{Add, Mul, Neg, Sub};
+use std::collections::HashMap;
 use proofman_fields::{Field, Goldilocks};
 
 /// A leaf/temporary value kept **lazily in the base field** until it must be
@@ -560,6 +561,374 @@ pub mod test_air {
         }
         let mul: Vec<Goldilocks> = counts.into_iter().map(Goldilocks::from_u64).collect();
         (vec![vec![a, t, mul]], vec![vec![Goldilocks::ZERO; n]])
+    }
+}
+
+/// Base-field operand of a [`Program`] step.
+#[derive(Clone, Copy)]
+enum BRef {
+    Leaf(u32),
+    Temp(u32),
+    Lit(Goldilocks),
+}
+
+/// Extension-field operand of a [`Program`] step.
+#[derive(Clone, Copy)]
+enum ERef {
+    Leaf(u32),
+    Temp(u32),
+    Lit(Ext),
+}
+
+#[derive(Clone, Copy)]
+enum Ref {
+    B(BRef),
+    E(ERef),
+}
+
+/// One typed instruction: destination slot in the base (`BB`) or extension temps.
+#[derive(Clone, Copy)]
+enum Step {
+    BB(Op, u32, BRef, BRef),
+    EE(Op, u32, ERef, ERef),
+    EB(Op, u32, ERef, BRef),
+    BE(Op, u32, BRef, ERef),
+}
+
+/// Leaf tables hold base values before the first bind and extension values after.
+pub trait LeafVal: Copy + Send + Sync + Add<Output = Self> + Sub<Output = Self> {
+    fn split(v: &[Self]) -> (&[Goldilocks], &[Ext]);
+}
+
+impl LeafVal for Goldilocks {
+    #[inline]
+    fn split(v: &[Self]) -> (&[Goldilocks], &[Ext]) {
+        (v, &[])
+    }
+}
+
+impl LeafVal for Ext {
+    #[inline]
+    fn split(v: &[Self]) -> (&[Goldilocks], &[Ext]) {
+        (&[], v)
+    }
+}
+
+/// The dependency cone of weighted roots `Σ w·root`, compiled once for a fixed leaf field:
+/// column leaves resolved to table indices, scalars folded to literals and every temp
+/// statically typed, so the per-row loop has no lookups and no `Val` dispatch.
+pub struct Program {
+    steps: Vec<Step>,
+    roots: Vec<(Ref, Ext)>,
+    n_b: usize,
+    n_e: usize,
+}
+
+/// Per-thread temps of a [`Program`].
+pub struct Scratch {
+    b: Vec<Goldilocks>,
+    e: Vec<Ext>,
+}
+
+impl Program {
+    /// `leaf(kind, base_col, offset)` is the table index of a column leaf; `scalars` supplies
+    /// publics, challenges and air/airgroup/proof values.
+    pub fn compile<S: LeafSource>(
+        ir: &AirIr,
+        roots: &[(Operand, Ext)],
+        base_leaves: bool,
+        mut leaf: impl FnMut(SrcKind, u32, i32) -> usize,
+        scalars: &S,
+    ) -> Self {
+        let mut p = Program { steps: Vec::new(), roots: Vec::new(), n_b: 0, n_e: 0 };
+        let mut temp: Vec<Option<Ref>> = vec![None; ir.n_temps as usize];
+        let mut assembled: HashMap<(u8, u32, i32), Ref> = HashMap::new();
+        let mut resolve = |p: &mut Program, temp: &[Option<Ref>], op: &Operand| -> Ref {
+            let mut col = |kind, idx| {
+                let i = leaf(kind, idx, op.row_offset) as u32;
+                if base_leaves {
+                    Ref::B(BRef::Leaf(i))
+                } else {
+                    Ref::E(ERef::Leaf(i))
+                }
+            };
+            match op.kind {
+                SrcKind::Witness { stage } if op.dim > 1 => {
+                    *assembled.entry((stage, op.idx, op.row_offset)).or_insert_with(|| {
+                        // c0 + c1·u + c2·u², as the interpreter's `assemble_dim`.
+                        let u = ext_u();
+                        let mut acc = col(op.kind, op.idx);
+                        let mut basis = Ext::ONE;
+                        for k in 1..op.dim as u32 {
+                            basis *= u;
+                            let term = p.emit(Op::Mul, col(op.kind, op.idx + k), Ref::E(ERef::Lit(basis)));
+                            acc = p.emit(Op::Add, acc, term);
+                        }
+                        acc
+                    })
+                }
+                SrcKind::Witness { .. } | SrcKind::Const | SrcKind::Custom { .. } => col(op.kind, op.idx),
+                SrcKind::Temp => temp[op.idx as usize].expect("temp used before definition"),
+                _ => match operand_value(ir, scalars, &[], op) {
+                    Val::B(x) => Ref::B(BRef::Lit(x)),
+                    Val::E(x) => Ref::E(ERef::Lit(x)),
+                },
+            }
+        };
+        for i in cone_instrs(ir, roots.iter().map(|(op, _)| op)) {
+            let instr = &ir.instrs[i];
+            let a = resolve(&mut p, &temp, &instr.a);
+            let b = if instr.op == Op::Neg { a } else { resolve(&mut p, &temp, &instr.b) };
+            temp[instr.dst as usize] = Some(p.emit(instr.op, a, b));
+        }
+        for (op, w) in roots {
+            let r = resolve(&mut p, &temp, op);
+            p.roots.push((r, *w));
+        }
+        p
+    }
+
+    fn emit(&mut self, op: Op, a: Ref, b: Ref) -> Ref {
+        if let (Some(x), Some(y)) = (lit(a), lit(b)) {
+            let v = match op {
+                Op::Add => x + y,
+                Op::Sub => x - y,
+                Op::Mul => x * y,
+                Op::Neg => -x,
+            };
+            return match v {
+                Val::B(x) => Ref::B(BRef::Lit(x)),
+                Val::E(x) => Ref::E(ERef::Lit(x)),
+            };
+        }
+        let step = match (a, b) {
+            (Ref::B(a), Ref::B(b)) => {
+                self.steps.push(Step::BB(op, self.n_b as u32, a, b));
+                self.n_b += 1;
+                return Ref::B(BRef::Temp(self.n_b as u32 - 1));
+            }
+            (Ref::E(a), Ref::E(b)) => Step::EE(op, self.n_e as u32, a, b),
+            (Ref::E(a), Ref::B(b)) => Step::EB(op, self.n_e as u32, a, b),
+            (Ref::B(a), Ref::E(b)) => Step::BE(op, self.n_e as u32, a, b),
+        };
+        self.steps.push(step);
+        self.n_e += 1;
+        Ref::E(ERef::Temp(self.n_e as u32 - 1))
+    }
+
+    pub fn scratch(&self) -> Scratch {
+        Scratch { b: vec![Goldilocks::ZERO; self.n_b], e: vec![Ext::ZERO; self.n_e] }
+    }
+
+    /// `Σ w·root` at one point whose leaf values are `leaves` (indexed by table).
+    #[inline]
+    pub fn eval<T: LeafVal>(&self, leaves: &[T], s: &mut Scratch) -> Ext {
+        self.run(leaves, s);
+        let (bl, el) = T::split(leaves);
+        let mut c = Ext::ZERO;
+        for &(r, w) in &self.roots {
+            c += match r {
+                Ref::B(r) => w * rb(r, bl, &s.b),
+                Ref::E(r) => w * re(r, el, &s.e),
+            };
+        }
+        c
+    }
+
+    /// Each root's value (weights ignored) into `out`.
+    #[inline]
+    pub fn eval_roots<T: LeafVal>(&self, leaves: &[T], s: &mut Scratch, out: &mut [Ext]) {
+        self.run(leaves, s);
+        let (bl, el) = T::split(leaves);
+        for (o, &(r, _)) in out.iter_mut().zip(&self.roots) {
+            *o = match r {
+                Ref::B(r) => Ext::from_base(rb(r, bl, &s.b)),
+                Ref::E(r) => re(r, el, &s.e),
+            };
+        }
+    }
+
+    #[inline]
+    fn run<T: LeafVal>(&self, leaves: &[T], s: &mut Scratch) {
+        let (bl, el) = T::split(leaves);
+        let Scratch { b: bt, e: et } = s;
+        for step in &self.steps {
+            match *step {
+                Step::BB(op, d, a, b) => {
+                    let (a, b) = (rb(a, bl, bt), rb(b, bl, bt));
+                    bt[d as usize] = match op {
+                        Op::Add => a + b,
+                        Op::Sub => a - b,
+                        Op::Mul => a * b,
+                        Op::Neg => -a,
+                    };
+                }
+                Step::EE(op, d, a, b) => {
+                    let (a, b) = (re(a, el, et), re(b, el, et));
+                    et[d as usize] = match op {
+                        Op::Add => a + b,
+                        Op::Sub => a - b,
+                        Op::Mul => a * b,
+                        Op::Neg => -a,
+                    };
+                }
+                Step::EB(op, d, a, b) => {
+                    let (a, b) = (re(a, el, et), rb(b, bl, bt));
+                    et[d as usize] = match op {
+                        Op::Add => a + b,
+                        Op::Sub => a - b,
+                        Op::Mul => a * b,
+                        Op::Neg => unreachable!(),
+                    };
+                }
+                Step::BE(op, d, a, b) => {
+                    let (a, b) = (rb(a, bl, bt), re(b, el, et));
+                    et[d as usize] = match op {
+                        Op::Add => b + a,
+                        Op::Sub => Ext::from_base(a) - b,
+                        Op::Mul => b * a,
+                        Op::Neg => unreachable!(),
+                    };
+                }
+            }
+        }
+    }
+}
+
+#[inline(always)]
+fn rb(r: BRef, bl: &[Goldilocks], bt: &[Goldilocks]) -> Goldilocks {
+    match r {
+        BRef::Leaf(i) => bl[i as usize],
+        BRef::Temp(i) => bt[i as usize],
+        BRef::Lit(x) => x,
+    }
+}
+
+#[inline(always)]
+fn re(r: ERef, el: &[Ext], et: &[Ext]) -> Ext {
+    match r {
+        ERef::Leaf(i) => el[i as usize],
+        ERef::Temp(i) => et[i as usize],
+        ERef::Lit(x) => x,
+    }
+}
+
+/// Per-thread temps of a [`Program`] evaluated `W` points at a time.
+pub struct PackScratch<const W: usize> {
+    b: Vec<[Goldilocks; W]>,
+    e: Vec<[Ext; W]>,
+}
+
+impl Program {
+    pub fn pack_scratch<const W: usize>(&self) -> PackScratch<W> {
+        PackScratch { b: vec![[Goldilocks::ZERO; W]; self.n_b], e: vec![[Ext::ZERO; W]; self.n_e] }
+    }
+
+    /// [`Self::eval`] at `W` points at once: leaf `i` of lane `l` is `leaves[i·stride + off + l]`.
+    /// One dispatch per step for all lanes, as the C++ `ExpressionsPack`.
+    pub fn eval_pack<T: LeafVal, const W: usize>(
+        &self,
+        leaves: &[T],
+        stride: usize,
+        off: usize,
+        s: &mut PackScratch<W>,
+    ) -> [Ext; W] {
+        let (bl, el) = T::split(leaves);
+        let PackScratch { b: bt, e: et } = s;
+        #[inline(always)]
+        fn rb<const W: usize>(
+            r: BRef,
+            bl: &[Goldilocks],
+            st: usize,
+            off: usize,
+            bt: &[[Goldilocks; W]],
+        ) -> [Goldilocks; W] {
+            match r {
+                BRef::Leaf(i) => {
+                    let o = i as usize * st + off;
+                    bl[o..o + W].try_into().unwrap()
+                }
+                BRef::Temp(i) => bt[i as usize],
+                BRef::Lit(x) => [x; W],
+            }
+        }
+        #[inline(always)]
+        fn re<const W: usize>(r: ERef, el: &[Ext], st: usize, off: usize, et: &[[Ext; W]]) -> [Ext; W] {
+            match r {
+                ERef::Leaf(i) => {
+                    let o = i as usize * st + off;
+                    el[o..o + W].try_into().unwrap()
+                }
+                ERef::Temp(i) => et[i as usize],
+                ERef::Lit(x) => [x; W],
+            }
+        }
+        for step in &self.steps {
+            match *step {
+                Step::BB(op, d, a, b) => {
+                    let (a, b) = (rb(a, bl, stride, off, bt), rb(b, bl, stride, off, bt));
+                    bt[d as usize] = match op {
+                        Op::Add => std::array::from_fn(|l| a[l] + b[l]),
+                        Op::Sub => std::array::from_fn(|l| a[l] - b[l]),
+                        Op::Mul => std::array::from_fn(|l| a[l] * b[l]),
+                        Op::Neg => std::array::from_fn(|l| -a[l]),
+                    };
+                }
+                Step::EE(op, d, a, b) => {
+                    let (a, b) = (re(a, el, stride, off, et), re(b, el, stride, off, et));
+                    et[d as usize] = match op {
+                        Op::Add => std::array::from_fn(|l| a[l] + b[l]),
+                        Op::Sub => std::array::from_fn(|l| a[l] - b[l]),
+                        Op::Mul => std::array::from_fn(|l| a[l] * b[l]),
+                        Op::Neg => std::array::from_fn(|l| -a[l]),
+                    };
+                }
+                Step::EB(op, d, a, b) => {
+                    let (a, b) = (re(a, el, stride, off, et), rb(b, bl, stride, off, bt));
+                    et[d as usize] = match op {
+                        Op::Add => std::array::from_fn(|l| a[l] + b[l]),
+                        Op::Sub => std::array::from_fn(|l| a[l] - b[l]),
+                        Op::Mul => std::array::from_fn(|l| a[l] * b[l]),
+                        Op::Neg => unreachable!(),
+                    };
+                }
+                Step::BE(op, d, a, b) => {
+                    let (a, b) = (rb(a, bl, stride, off, bt), re(b, el, stride, off, et));
+                    et[d as usize] = match op {
+                        Op::Add => std::array::from_fn(|l| b[l] + a[l]),
+                        Op::Sub => std::array::from_fn(|l| Ext::from_base(a[l]) - b[l]),
+                        Op::Mul => std::array::from_fn(|l| b[l] * a[l]),
+                        Op::Neg => unreachable!(),
+                    };
+                }
+            }
+        }
+        let mut c = [Ext::ZERO; W];
+        for &(r, w) in &self.roots {
+            match r {
+                Ref::B(r) => {
+                    let v = rb(r, bl, stride, off, bt);
+                    for l in 0..W {
+                        c[l] += w * v[l];
+                    }
+                }
+                Ref::E(r) => {
+                    let v = re(r, el, stride, off, et);
+                    for l in 0..W {
+                        c[l] += w * v[l];
+                    }
+                }
+            }
+        }
+        c
+    }
+}
+
+fn lit(r: Ref) -> Option<Val> {
+    match r {
+        Ref::B(BRef::Lit(x)) => Some(Val::B(x)),
+        Ref::E(ERef::Lit(x)) => Some(Val::E(x)),
+        _ => None,
     }
 }
 
