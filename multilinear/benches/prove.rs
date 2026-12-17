@@ -9,7 +9,7 @@
 use std::time::Instant;
 
 use proofman_multilinear::test_air::{fib_ir, fib_trace};
-use proofman_multilinear::{prove_air, MlParams};
+use proofman_multilinear::{prove_air, MlParams, MlSeed};
 
 fn main() {
     let _ = env_logger::builder().format_timestamp(None).try_init();
@@ -27,7 +27,8 @@ fn main() {
         for _ in 0..reps {
             let t = Instant::now();
             let proof =
-                prove_air(&ir, &witness, &consts, None, &[], None, &publics, &[], &[], &[], &[]).expect("prove_air");
+                prove_air(&ir, &witness, &consts, None, &[], None, &publics, MlSeed::SelfContained, &[], &[], &[])
+                    .expect("prove_air");
             std::hint::black_box(&proof);
             best = best.min(t.elapsed().as_secs_f64() * 1e3);
         }
