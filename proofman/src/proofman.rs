@@ -5493,9 +5493,14 @@ where
         for &instance_id in self.pctx.dctx_get_process_instances().iter() {
             let (airgroup_id, air_id) = self.pctx.dctx_get_instance_info(instance_id)?;
             let missing = || ProofmanError::ProofmanError(format!("no proof for instance {instance_id}"));
-            let proof = if self.sctx.get_setup(airgroup_id, air_id)?.stark_info.multilinear {
-                let proof = self.ml.proofs.lock().unwrap().get(&instance_id).cloned().ok_or_else(missing)?;
-                crate::BasicProof::Multilinear(Box::new(proof))
+            let setup = self.sctx.get_setup(airgroup_id, air_id)?;
+            let proof = if setup.stark_info.multilinear {
+                let ir = self.ml.cache.ir(setup)?;
+                let proofs = self.ml.proofs.lock().unwrap();
+                let flat = proofs.get(&instance_id).ok_or_else(missing)?.to_flat(&ir);
+                crate::BasicProof::Multilinear(
+                    flat.map_err(|e| ProofmanError::ProofmanError(format!("{}: {e}", ir.name)))?,
+                )
             } else {
                 let proof = self.proofs[instance_id].read().unwrap().as_ref().map(|p| p.proof.clone());
                 crate::BasicProof::Univariate(proof.ok_or_else(missing)?)

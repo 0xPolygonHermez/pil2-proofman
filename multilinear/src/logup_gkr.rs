@@ -157,7 +157,7 @@ fn merge_children(n: usize, a: usize, child: impl Fn(usize) -> (Ext, Ext) + Sync
 }
 
 /// Prover messages of the GKR walk over a [`FractionTree`], one entry per [`gkr_steps`] step.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct FractionalSumcheckProof {
     /// The output fraction.
     pub p_out: Ext,
@@ -478,7 +478,7 @@ pub fn verify_fractional_sum(
 
 /// Prover messages of the bus phase, carried in the proof. The input-layer
 /// reduction runs inside the zerocheck sumcheck (`SPEC.md`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct BusProof {
     /// The GKR walk over the fraction tree.
     pub fractional: FractionalSumcheckProof,
@@ -523,7 +523,7 @@ impl BusInput {
 /// Row/term layout of the fraction-tree input: `index = row + t·2^n_bits` over
 /// `M = terms.len().next_power_of_two()` terms — term bits in the high
 /// variables, so the padded terms (`0/1`) are a virtual tail the prover never stores.
-fn bus_layout(bus: &BusIr) -> (usize, usize) {
+pub(crate) fn bus_layout(bus: &BusIr) -> (usize, usize) {
     let cap = bus.terms.len().next_power_of_two();
     (cap, cap.trailing_zeros() as usize)
 }

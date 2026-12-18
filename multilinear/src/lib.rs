@@ -9,6 +9,7 @@
 mod constraints;
 mod encoding;
 mod eq;
+mod flat;
 mod error;
 mod evaluator;
 mod hypercube;
@@ -27,6 +28,7 @@ mod zerocheck;
 pub use constraints::*;
 pub use encoding::*;
 pub use eq::*;
+pub use flat::*;
 pub use error::*;
 pub use evaluator::*;
 pub use hypercube::*;

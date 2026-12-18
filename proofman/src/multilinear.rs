@@ -556,6 +556,17 @@ pub fn ml_verify_proof<F: PrimeField64>(
     Ok(proof.airgroup_values.iter().flat_map(|v| v.value).map(|g| F::from_u64(g.as_canonical_u64())).collect())
 }
 
+/// The flat proof `words` of an instance of `ir`, under the publics and proof values of `pctx`.
+pub fn ml_proof_from_flat<F: PrimeField64>(
+    pctx: &proofman_common::ProofCtx<F>,
+    ir: &AirIr,
+    words: &[u64],
+) -> ProofmanResult<proofman_multilinear::MlProof> {
+    let proof_values = ext_values_by_stage(&pctx.get_proof_values(), &ir.proofvalue_stages)?;
+    proofman_multilinear::MlProof::from_flat(ir, words, &to_goldilocks(&pctx.get_publics()), &proof_values)
+        .map_err(|e| ProofmanError::InvalidProof(format!("{}: malformed multilinear proof: {e}", ir.name)))
+}
+
 /// Test-only tampering of the first multilinear instance verified, picked by `PROOFMAN_ML_NEGTEST`:
 /// `root` (contributed root), `proof` (an opening), `airgroup` (a value in the proof), `drop` (its
 /// airgroup values, after verification, as if the instance were missing).

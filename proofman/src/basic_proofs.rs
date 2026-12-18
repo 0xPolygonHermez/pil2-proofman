@@ -11,20 +11,20 @@ use serde::{Deserialize, Serialize};
 use proofman_common::{DebugInfo, ProofCtx, ProofType, ProofmanError, ProofmanResult, SetupCtx};
 use proofman_fields::{ExtensionField, GoldilocksQuinticExtension, PrimeField64};
 use proofman_hints::aggregate_airgroupvals_of;
-use proofman_multilinear::MlProof;
 
 use crate::challenge_accumulation::{add_contributions, calculate_global_challenge, instance_contribution};
 use crate::{verify_global_constraints_proof, verify_proof, AirIrCache, ContributionsInfo};
 
 /// Format tag prefixed to `basic_proofs.bin`; bump when the layout changes.
-const MAGIC: &[u8; 8] = b"BASICP01";
+const MAGIC: &[u8; 8] = b"BASICP02";
 
 /// One instance's proof, in the system its air is proven with.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum BasicProof {
     /// The flat univariate proof (`proof2pointer`), publics excluded.
     Univariate(Vec<u64>),
-    Multilinear(Box<MlProof>),
+    /// The flat multilinear proof (`MlProofLayout`), publics and proof values excluded.
+    Multilinear(Vec<u64>),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -71,34 +71,25 @@ fn stage1_of<F: PrimeField64>(sctx: &SetupCtx<F>, inst: &BasicInstanceProof) -> 
     let si = &setup.stark_info;
     let airvalues_map = si.airvalues_map.as_deref().unwrap_or(&[]);
     let stage1 = airvalues_map.iter().enumerate().filter(|(_, v)| v.stage == 1).map(|(i, _)| i);
-    match (&inst.proof, si.multilinear) {
-        (BasicProof::Univariate(words), false) => {
-            // airgroup values, air values (3 words each), then the roots.
-            let n_values = 3 * (si.airgroupvalues_map.as_ref().map_or(0, |m| m.len()) + airvalues_map.len());
-            let root = words
-                .get(n_values..n_values + 4)
-                .ok_or_else(|| ProofmanError::InvalidProof(format!("{}: proof too short", setup.air_name)))?;
-            let airvalues = stage1.map(|i| words[3 * (si.airgroupvalues_map.as_ref().map_or(0, |m| m.len()) + i)]);
-            Ok((root.try_into().unwrap(), airvalues.collect()))
-        }
-        (BasicProof::Multilinear(proof), true) => {
-            let root = proof
-                .stage_roots
-                .first()
-                .ok_or_else(|| ProofmanError::InvalidProof(format!("{}: no stage-1 root", setup.air_name)))?;
-            if proof.air_values.len() != airvalues_map.len() {
-                return Err(ProofmanError::InvalidProof(format!("{}: wrong air value count", setup.air_name)));
-            }
-            let airvalues = stage1.map(|i| proof.air_values[i].value[0].as_canonical_u64());
-            Ok((root.map(|v| v.as_canonical_u64()), airvalues.collect()))
-        }
-        (_, ml) => Err(ProofmanError::InvalidProof(format!(
+    // both flat proofs open with the airgroup values, the air values (3 words each), then root1
+    let ((BasicProof::Univariate(words), false) | (BasicProof::Multilinear(words), true)) =
+        (&inst.proof, si.multilinear)
+    else {
+        let ml = si.multilinear;
+        return Err(ProofmanError::InvalidProof(format!(
             "{}: a {} proof for a {} air",
             setup.air_name,
             if ml { "univariate" } else { "multilinear" },
             if ml { "multilinear" } else { "univariate" }
-        ))),
-    }
+        )));
+    };
+    let n_airgroup_values = si.airgroupvalues_map.as_ref().map_or(0, |m| m.len());
+    let n_values = 3 * (n_airgroup_values + airvalues_map.len());
+    let root = words
+        .get(n_values..n_values + 4)
+        .ok_or_else(|| ProofmanError::InvalidProof(format!("{}: proof too short", setup.air_name)))?;
+    let airvalues = stage1.map(|i| words[3 * (n_airgroup_values + i)]);
+    Ok((root.try_into().unwrap(), airvalues.collect()))
 }
 
 /// Verify `proofs` against the proving key loaded in `pctx`/`sctx`: the global challenge from the
@@ -116,7 +107,7 @@ where
 {
     let invalid = |m: String| Err(ProofmanError::InvalidProof(m));
     #[cfg(feature = "ml-negtest")]
-    let (proofs, trust_recomputed) = negtest::tamper(proofs.clone());
+    let (proofs, trust_recomputed) = negtest::tamper(proofs.clone(), sctx)?;
     #[cfg(feature = "ml-negtest")]
     let proofs = &proofs;
     if proofs.hash != pctx.global_info.hash.as_str() {
@@ -200,9 +191,11 @@ where
                 let n = 3 * setup.stark_info.airgroupvalues_map.as_ref().map_or(0, |m| m.len());
                 (ok, words.iter().take(n).map(|&v| F::from_u64(v)).collect())
             }
-            BasicProof::Multilinear(proof) => {
+            BasicProof::Multilinear(words) => {
                 let ir = ir_cache.get(setup)?;
-                match crate::ml_verify_proof(pctx, setup, &ir, &*ir_cache.constraints(setup)?, proof) {
+                let verified = crate::ml_proof_from_flat(pctx, &ir, words)
+                    .and_then(|proof| crate::ml_verify_proof(pctx, setup, &ir, &*ir_cache.constraints(setup)?, &proof));
+                match verified {
                     Ok(values) => (true, values),
                     Err(e) => {
                         tracing::error!("{e}");
@@ -240,17 +233,21 @@ where
 #[cfg(feature = "ml-negtest")]
 mod negtest {
     use super::{BasicProof, BasicProofs};
-    use proofman_fields::Field;
+    use proofman_common::{ProofmanResult, SetupCtx};
+    use proofman_fields::PrimeField64;
 
-    pub fn tamper(mut proofs: BasicProofs) -> (BasicProofs, bool) {
+    pub fn tamper<F: PrimeField64>(mut proofs: BasicProofs, sctx: &SetupCtx<F>) -> ProofmanResult<(BasicProofs, bool)> {
         let mode = std::env::var("PROOFMAN_ML_NEGTEST").unwrap_or_default();
-        let ml = proofs.instances.iter_mut().find_map(|i| match &mut i.proof {
-            BasicProof::Multilinear(p) => Some(p),
-            _ => None,
-        });
         match mode.as_str() {
             "file-root" | "file-regc" => {
-                ml.expect("an ML instance").stage_roots[0][0] += proofman_fields::Goldilocks::ONE;
+                let inst = proofs.instances.iter_mut().find(|i| matches!(i.proof, BasicProof::Multilinear(_)));
+                let inst = inst.expect("an ML instance");
+                let si = &sctx.get_setup(inst.airgroup_id, inst.air_id)?.stark_info;
+                // root1 follows the airgroup values and the air values
+                let len = |m: &Option<Vec<_>>| m.as_ref().map_or(0, Vec::len);
+                let at = 3 * (len(&si.airgroupvalues_map) + len(&si.airvalues_map));
+                let BasicProof::Multilinear(words) = &mut inst.proof else { unreachable!() };
+                words[at] = (words[at] + 1) % proofman_fields::Goldilocks::ORDER_U64;
             }
             "file-uni" => {
                 let words = proofs.instances.iter_mut().find_map(|i| match &mut i.proof {
@@ -262,9 +259,9 @@ mod negtest {
                 words[mid] ^= 1;
             }
             "file-public" => proofs.publics[0] += 1,
-            _ => return (proofs, false),
+            _ => return Ok((proofs, false)),
         }
         tracing::warn!("ml-negtest: tampering ({mode})");
-        (proofs, mode == "file-regc")
+        Ok((proofs, mode == "file-regc"))
     }
 }

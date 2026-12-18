@@ -17,7 +17,7 @@ use crate::transcript::MlTranscript;
 use crate::zerocheck::{build_kernels, claim_pairs, piop_degree, KernelSpec, ZerocheckOracle};
 
 /// A multilinear STARK proof for one AIR instance.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MlProof {
     /// Airgroup identifier.
     pub airgroup_id: u32,

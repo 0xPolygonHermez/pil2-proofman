@@ -211,7 +211,7 @@ pub enum WhirOracleOpening {
 }
 
 /// One fold block of the WHIR opening.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct WhirBlock {
     /// `k` degree-2 sumcheck round polynomials as `[g(1), g(2)]` (Tweak 1).
     pub round_polys: Vec<[Ext; 2]>,
@@ -250,7 +250,7 @@ pub(crate) fn block_query_counts(params: &MlParams, n_rounds: usize) -> Result<V
 }
 
 /// A WHIR opening proof.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct WhirOpeningProof {
     /// Each stage tree's level `llv` below its root (empty when `llv = 0`), in matrix order.
     pub stage_last_levels: Vec<Vec<Goldilocks>>,
