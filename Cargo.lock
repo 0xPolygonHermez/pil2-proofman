@@ -1385,6 +1385,7 @@ dependencies = [
  "borsh",
  "chrono",
  "colored",
+ "constraint-dag",
  "crossbeam-channel",
  "csv",
  "libloading",
@@ -1456,6 +1457,7 @@ version = "1.5.0-alpha"
 dependencies = [
  "borsh",
  "colored",
+ "constraint-dag",
  "crossbeam-channel",
  "csv",
  "env",
@@ -1541,6 +1543,7 @@ name = "proofman-multilinear"
 version = "1.5.0-alpha"
 dependencies = [
  "bincode",
+ "constraint-dag",
  "env_logger",
  "log",
  "proofman-fields",
@@ -1549,6 +1552,7 @@ dependencies = [
  "rand",
  "rayon",
  "serde",
+ "serde_json",
  "thiserror",
  "tracing",
 ]

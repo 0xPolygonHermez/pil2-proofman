@@ -6,6 +6,7 @@
 //! `README.md` is a tour of the code; `SPEC.md` pins the proof format and the
 //! transcript other provers and verifiers must follow.
 
+mod constraints;
 mod encoding;
 mod eq;
 mod error;
@@ -23,6 +24,7 @@ mod transcript;
 mod verifier;
 mod zerocheck;
 
+pub use constraints::*;
 pub use encoding::*;
 pub use eq::*;
 pub use error::*;

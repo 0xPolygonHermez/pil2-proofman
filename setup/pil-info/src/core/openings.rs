@@ -30,10 +30,20 @@ pub enum OpeningsError {
 /// `ev_map`: the columns the roots read (im columns at offset 0, Q pieces at 0 under Deep), in today's order.
 /// A hint adds points only, never evaluations.
 pub fn openings(cs: &ConstraintSystem, im: &ImChoice, lay: &Layout) -> Result<Openings, OpeningsError> {
+    openings_with(cs, im, lay, &[])
+}
+
+/// [`openings`], with `extra` roots read too (the multilinear verifier's bus terms).
+pub fn openings_with(
+    cs: &ConstraintSystem,
+    im: &ImChoice,
+    lay: &Layout,
+    extra: &[&Expr],
+) -> Result<Openings, OpeningsError> {
     // today's evMap walks every root through every Ref, promoted or not
     let ims: Vec<Expr> = im.exprs.iter().map(|&e| Expr::Ref(e)).collect();
     let mut evs: BTreeSet<ColRef> = BTreeSet::new();
-    reach(cs, cs.constraints.iter().map(|c| &c.e).chain(&ims), |k| {
+    reach(cs, cs.constraints.iter().map(|c| &c.e).chain(&ims).chain(extra.iter().copied()), |k| {
         evs.insert(k);
     })?;
     for k in 0..im.exprs.len() {

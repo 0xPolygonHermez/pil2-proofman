@@ -22,9 +22,9 @@ pub(crate) mod lib_gl;
 
 use anyhow::{anyhow, bail, Context, Result};
 use pil_info::core::dag::format::ConstraintDag;
-use pil_info::core::dag::lower_code::{ev_col_ref, LowerCtx, LowerTables};
+use pil_info::core::dag::lower_code::{LowerCtx, LowerTables};
 use proofman_common::hash_family::HashFamily;
-use proofman_common::{EvMapEType, PolMap, StarkInfo};
+use proofman_common::StarkInfo;
 use pil_info::FieldCfg;
 use serde_json::Value;
 
@@ -128,23 +128,5 @@ pub(crate) fn dag_and_ctx(si: &StarkInfo, vi: &Value) -> Result<(ConstraintDag, 
 
 /// The constraint DAG's resolver tables of a Goldilocks starkinfo.
 pub fn lower_tables(si: &StarkInfo) -> Result<LowerTables> {
-    let small = |x: u64| u32::try_from(x).with_context(|| format!("starkinfo value {x} past u32"));
-    let ev_map = (si.ev_map.iter())
-        .map(|e| {
-            let ty = match e.type_ {
-                EvMapEType::Cm => "cm",
-                EvMapEType::Const => "const",
-                EvMapEType::Custom => "custom",
-            };
-            let offset = *si.opening_points.get(e.opening_pos).context("evMap openingPos past openingPoints")?;
-            ev_col_ref(ty, Some(small(e.commit_id)?), small(e.id)?, offset).context("evMap entry")
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let challenges = (si.challenges_map.iter().flatten())
-        .map(|c| Ok((small(c.stage)?, small(c.stage_id)?, c.name.as_str())))
-        .collect::<Result<Vec<_>>>()?;
-    let stages = |m: &Option<Vec<PolMap>>| m.iter().flatten().map(|p| small(p.stage)).collect::<Result<Vec<u32>>>();
-    let value_stages = [stages(&si.airvalues_map)?, stages(&si.proofvalues_map)?, stages(&si.airgroupvalues_map)?];
-    LowerTables::new(ev_map, &challenges, small(si.n_publics)?, value_stages, &FieldCfg::goldilocks())
-        .map_err(|e| anyhow!("{e:?}"))
+    si.dag_lower_tables().map_err(|e| anyhow!(e))
 }

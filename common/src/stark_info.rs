@@ -356,6 +356,32 @@ pub fn check_key_version_file(path: &std::path::Path) -> Result<serde_json::Valu
 }
 
 impl StarkInfo {
+    /// What this air's constraint DAG resolves against (its evMap columns, challenges, publics and value stages).
+    pub fn dag_lower_tables(&self) -> Result<constraint_dag::LowerTables, String> {
+        use constraint_dag::{ev_col_ref, DagField, LowerTables};
+        let small = |x: u64| u32::try_from(x).map_err(|_| format!("starkinfo value {x} past u32"));
+        let ev_map = (self.ev_map.iter())
+            .map(|e| {
+                let ty = match e.type_ {
+                    EvMapEType::Cm => "cm",
+                    EvMapEType::Const => "const",
+                    EvMapEType::Custom => "custom",
+                };
+                let offset = *self.opening_points.get(e.opening_pos).ok_or("evMap openingPos past openingPoints")?;
+                ev_col_ref(ty, Some(small(e.commit_id)?), small(e.id)?, offset).ok_or_else(|| "evMap entry".into())
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let challenges = (self.challenges_map.iter().flatten())
+            .map(|c| Ok((small(c.stage)?, small(c.stage_id)?, c.name.as_str())))
+            .collect::<Result<Vec<_>, String>>()?;
+        let stages =
+            |m: &Option<Vec<PolMap>>| m.iter().flatten().map(|p| small(p.stage)).collect::<Result<Vec<u32>, String>>();
+        let value_stages =
+            [stages(&self.airvalues_map)?, stages(&self.proofvalues_map)?, stages(&self.airgroupvalues_map)?];
+        LowerTables::new(ev_map, &challenges, small(self.n_publics)?, value_stages, DagField::Goldilocks)
+            .map_err(|e| format!("{e:?}"))
+    }
+
     /// A key of another `keyVersion` (checked before the full parse) or malformed JSON is an error.
     pub fn try_from_value(j: &serde_json::Value) -> Result<Self, StarkInfoError> {
         check_key_version(j)?;

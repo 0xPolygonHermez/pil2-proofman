@@ -27,6 +27,7 @@ proofman-curves.workspace = true
 proofman-witness.workspace = true
 proofman-fields.workspace = true
 proofman-multilinear = { workspace = true }
+constraint-dag = { workspace = true }
 libloading.workspace = true
 colored.workspace = true
 serde_json.workspace = true

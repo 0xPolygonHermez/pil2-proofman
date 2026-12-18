@@ -19,15 +19,28 @@ use std::sync::{Arc, Mutex};
 
 use proofman_fields::{Field, Goldilocks, PrimeField64};
 use proofman_common::{load_const_pols, ProofmanError, ProofmanResult, Setup};
-use proofman_multilinear::{AirIr, MlPcs, Pcs, PcsCommitment};
+use proofman_multilinear::{AirIr, MlConstraints, MlPcs, Pcs, PcsCommitment};
 
-/// Cache of loaded `.mlinfo.bin` artifacts, keyed by (airgroup_id, air_id).
+/// Cache of loaded `.mlinfo.bin` artifacts and their verifiers' constraints, keyed by (airgroup_id, air_id).
 #[derive(Default)]
 pub struct AirIrCache {
     cache: Mutex<HashMap<(usize, usize), Arc<AirIr>>>,
+    constraints: Mutex<HashMap<(usize, usize), Arc<MlConstraints>>>,
 }
 
 impl AirIrCache {
+    /// The constraints the verifier evaluates (`.mlverifier.json`, resolved against the starkinfo), loaded once.
+    pub fn constraints<F: PrimeField64>(&self, setup: &Setup<F>) -> ProofmanResult<Arc<MlConstraints>> {
+        let key = (setup.airgroup_id, setup.air_id);
+        if let Some(c) = self.constraints.lock().unwrap().get(&key) {
+            return Ok(c.clone());
+        }
+        let ir = self.get(setup)?;
+        let c = Arc::new(load_ml_constraints(setup, &ir)?);
+        self.constraints.lock().unwrap().insert(key, c.clone());
+        Ok(c)
+    }
+
     pub fn get<F: PrimeField64>(&self, setup: &Setup<F>) -> ProofmanResult<Arc<AirIr>> {
         let key = (setup.airgroup_id, setup.air_id);
         if let Some(ir) = self.cache.lock().unwrap().get(&key) {
@@ -48,6 +61,40 @@ impl AirIrCache {
         self.cache.lock().unwrap().insert(key, ir.clone());
         Ok(ir)
     }
+}
+
+/// `<AIR>.mlverifier.json` resolved against the air's starkinfo, its columns in the proof's global column order.
+fn load_ml_constraints<F: PrimeField64>(setup: &Setup<F>, ir: &AirIr) -> ProofmanResult<MlConstraints> {
+    use proofman_multilinear::{global_col, global_const_col, global_custom_col};
+    use constraint_dag::{ColRef, ColType};
+    let path = setup.setup_path.with_extension("mlverifier.json");
+    let bad = |e: String| ProofmanError::InvalidParameters(format!("{}: {e}", path.display()));
+    let json = std::fs::read_to_string(&path).map_err(|e| bad(format!("{e} (regenerate the setup)")))?;
+    let si = &setup.stark_info;
+    let tables = si.dag_lower_tables().map_err(bad)?;
+    let cm = si.cm_pols_map.as_deref().unwrap_or(&[]);
+    let col = |r: &ColRef| -> Option<(usize, u8)> {
+        match r.col {
+            ColType::Witness => {
+                let p = cm.get(r.id as usize)?;
+                let (stage, dim) = (p.stage as usize, p.dim.max(1));
+                // an extension column's slots stay inside its stage's section
+                let fits = |n: &u32| p.stage_pos + dim <= *n as u64;
+                (stage >= 1 && ir.cols_per_stage.get(stage - 1).is_some_and(fits))
+                    .then(|| (global_col(ir, stage as u8, p.stage_pos as u32), dim as u8))
+            }
+            ColType::Fixed => (r.id < ir.n_const_cols).then(|| (global_const_col(ir, r.id), 1)),
+            ColType::Custom => {
+                let c = r.commit_id? as usize;
+                let p = si.custom_commits_map.get(c)?.as_ref()?.get(r.id as usize)?;
+                (c < ir.custom_commits.len() && p.dim <= 1)
+                    .then(|| (global_custom_col(ir, c as u8, p.stage_pos as u32), 1))
+            }
+        }
+    };
+    let cons = MlConstraints::from_json(&json, tables, col).map_err(|e| bad(e.to_string()))?;
+    cons.check_matches(ir).map_err(|e| bad(e.to_string()))?;
+    Ok(cons)
 }
 
 /// Per-AIR custom-commit (e.g. ROM) fixed data: raw columns plus their PCS
@@ -87,6 +134,11 @@ impl<F: PrimeField64> MlSetupCache<F> {
     /// The compiled [`AirIr`] of an AIR (`.mlinfo.bin`), loaded once per run.
     pub fn ir(&self, setup: &Setup<F>) -> ProofmanResult<Arc<AirIr>> {
         self.irs.get(setup)
+    }
+
+    /// The verifier's constraints of an AIR (`.mlverifier.json`), loaded once per run.
+    pub fn constraints(&self, setup: &Setup<F>) -> ProofmanResult<Arc<MlConstraints>> {
+        self.irs.constraints(setup)
     }
 
     /// Fixed columns of an AIR, read from the `.const` file once per run.
@@ -477,7 +529,7 @@ pub fn ml_verify_instance<F: PrimeField64>(
             ir.name
         )));
     }
-    ml_verify_proof(pctx, setup, &ir, proof)
+    ml_verify_proof(pctx, setup, &ir, &*ml.cache.constraints(setup)?, proof)
 }
 
 /// Verify `proof` under the publics, proof values and global challenge of `pctx`; returns its
@@ -486,12 +538,14 @@ pub fn ml_verify_proof<F: PrimeField64>(
     pctx: &proofman_common::ProofCtx<F>,
     setup: &Setup<F>,
     ir: &AirIr,
+    cons: &MlConstraints,
     proof: &proofman_multilinear::MlProof,
 ) -> ProofmanResult<Vec<F>> {
     let gc = to_goldilocks(&pctx.get_global_challenge());
     let vk = setup.get_vk();
     proofman_multilinear::verify_air(
         ir,
+        cons,
         proof,
         &to_goldilocks(&pctx.get_publics()),
         Some(&std::array::from_fn(|i| Goldilocks::new(vk[i]))),

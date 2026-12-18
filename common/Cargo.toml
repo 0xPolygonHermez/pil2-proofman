@@ -22,6 +22,7 @@ num-bigint.workspace = true
 tracing.workspace = true
 proofman-fields.workspace = true
 proofman-verifier.workspace = true
+constraint-dag.workspace = true
 proofman-macros.workspace = true
 rayon.workspace = true
 sysinfo.workspace = true

@@ -385,7 +385,8 @@ fn emit(code: &mut Vec<Instr>, op: CodeOp, src: Vec<Src>) -> Src {
 pub struct ResolvedDag<L> {
     nodes: Vec<Resolved<L>>,
     roots: Vec<u32>,
-    vc: L,
+    /// `None` when resolved without the STARK fold ([`LowerCtx::resolve_dag_any_boundary`]).
+    vc: Option<L>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -404,10 +405,32 @@ impl LowerCtx {
         dag: &ConstraintDag,
         mut leaf: impl FnMut(u32, Operand) -> Result<L, DagError>,
     ) -> Result<ResolvedDag<L>, DagError> {
+        let mut r = self.resolve_nodes(dag, stark_roots(dag)?, &mut leaf)?;
+        r.vc = Some(leaf(0, self.vc_operand()?)?);
+        Ok(r)
+    }
+
+    /// `dag` with every root kept, whatever its boundary, and no fold: the multilinear verifier reads each root.
+    pub fn resolve_dag_any_boundary<L>(
+        &self,
+        dag: &ConstraintDag,
+        mut leaf: impl FnMut(u32, Operand) -> Result<L, DagError>,
+    ) -> Result<ResolvedDag<L>, DagError> {
+        if dag.roots.is_empty() {
+            return Err(DagError::Empty);
+        }
+        self.resolve_nodes(dag, dag.roots.iter().map(|r| r.node).collect(), &mut leaf)
+    }
+
+    fn resolve_nodes<L>(
+        &self,
+        dag: &ConstraintDag,
+        roots: Vec<u32>,
+        leaf: &mut impl FnMut(u32, Operand) -> Result<L, DagError>,
+    ) -> Result<ResolvedDag<L>, DagError> {
         if dag.ext_dim as usize != self.t.ext_dim {
             return Err(DagError::NonCanonical { node: 0, why: "the DAG's extDim is not the lowering context's" });
         }
-        let roots = stark_roots(dag)?;
         let mut nodes = Vec::with_capacity(dag.nodes.len());
         for (i, n) in dag.nodes.iter().enumerate() {
             let i = i as u32;
@@ -420,19 +443,19 @@ impl LowerCtx {
                 (None, _) => return Err(DagError::NonCanonical { node: i, why: "a leaf did not resolve" }),
             });
         }
-        let vc = leaf(0, self.vc_operand()?)?;
-        Ok(ResolvedDag { nodes, roots, vc })
+        Ok(ResolvedDag { nodes, roots, vc: None })
     }
 }
 
 impl<L> ResolvedDag<L> {
-    /// `fold_roots` of the roots' values with `std_vc`, `value` reading each leaf; `None` when a leaf has none.
+    /// `fold_roots` of the roots' values with `std_vc`, `value` reading each leaf; `None` when a leaf has none
+    /// or the DAG was resolved without the fold.
     pub fn eval<T>(&self, mut value: impl FnMut(&L) -> Option<T>) -> Option<T>
     where
         T: Copy + Add<Output = T> + Sub<Output = T> + Mul<Output = T> + Neg<Output = T>,
     {
         let v = self.node_values(&mut value)?;
-        let vc = value(&self.vc)?;
+        let vc = value(self.vc.as_ref()?)?;
         fold_roots(self.roots.iter().map(|&r| v[r as usize]), |acc| vc * acc, |acc, c| acc + c)
     }
 
@@ -443,6 +466,53 @@ impl<L> ResolvedDag<L> {
     {
         let v = self.node_values(&mut value)?;
         Some(self.roots.iter().map(|&r| v[r as usize]).collect())
+    }
+
+    /// The values of roots `which` (indices into the roots), reading only the leaves in their cones; `None` when
+    /// one of those leaves has none or an index is out of range.
+    pub fn eval_roots_at<T>(&self, which: &[usize], mut value: impl FnMut(&L) -> Option<T>) -> Option<Vec<T>>
+    where
+        T: Copy + Add<Output = T> + Sub<Output = T> + Mul<Output = T> + Neg<Output = T>,
+    {
+        let mut need = vec![false; self.nodes.len()];
+        for &r in which {
+            need[*self.roots.get(r)? as usize] = true;
+        }
+        // children precede their parents, so one backward pass marks every cone
+        for i in (0..self.nodes.len()).rev() {
+            if need[i] {
+                match self.nodes[i] {
+                    Resolved::Add(a, b) | Resolved::Sub(a, b) | Resolved::Mul(a, b) => {
+                        need[a as usize] = true;
+                        need[b as usize] = true;
+                    }
+                    Resolved::Neg(a) => need[a as usize] = true,
+                    Resolved::Leaf(_) => {}
+                }
+            }
+        }
+        let mut v: Vec<Option<T>> = Vec::with_capacity(self.nodes.len());
+        for (i, n) in self.nodes.iter().enumerate() {
+            if !need[i] {
+                v.push(None);
+                continue;
+            }
+            let get = |k: u32| v[k as usize];
+            let x = match *n {
+                Resolved::Add(a, b) => get(a)? + get(b)?,
+                Resolved::Sub(a, b) => get(a)? - get(b)?,
+                Resolved::Mul(a, b) => get(a)? * get(b)?,
+                Resolved::Neg(a) => -get(a)?,
+                Resolved::Leaf(ref l) => value(l)?,
+            };
+            v.push(Some(x));
+        }
+        which.iter().map(|&r| v[self.roots[r] as usize]).collect()
+    }
+
+    /// The number of roots.
+    pub fn n_roots(&self) -> usize {
+        self.roots.len()
     }
 
     /// The DAG was validated (children precede their parents, roots in range), so indexing cannot fail.
@@ -495,5 +565,33 @@ mod tests {
         };
         assert_eq!(r.eval_roots(value), Some(vec![35, -7]));
         assert_eq!(r.eval(value), Some(10 * 35 - 7));
+    }
+
+    /// Any boundary is kept, there is no fold, and a root's value reads only its own cone's leaves.
+    #[test]
+    fn any_boundary_roots_read_their_cones() {
+        let t = LowerTables { challenges: vec![(3, 0)], vc: 0, n_publics: 2, ext_dim: 3, ..Default::default() };
+        let root = |node, boundary| crate::format::DagRoot { node, boundary, label: String::new() };
+        let dag = ConstraintDag {
+            version: ConstraintDag::VERSION,
+            field: "gl".into(),
+            ext_dim: 3,
+            nodes: vec![
+                DagNode::Public { id: 0 },
+                DagNode::Public { id: 1 },
+                DagNode::Mul { a: 0, b: 0 },
+                DagNode::Neg { a: 1 },
+            ],
+            roots: vec![root(2, DagBoundary::EveryRow), root(3, DagBoundary::FirstRow)],
+        };
+        let r = LowerCtx::new(t).unwrap().resolve_dag_any_boundary(&dag, |_, op| Ok(op)).unwrap();
+        let only_p0 = |op: &Operand| match op {
+            Operand::Public(0) => Some(3i64),
+            _ => None,
+        };
+        assert_eq!(r.eval(only_p0), None);
+        assert_eq!(r.eval_roots_at(&[0], only_p0), Some(vec![9]));
+        assert_eq!(r.eval_roots_at(&[1], only_p0), None);
+        assert_eq!(r.eval_roots_at(&[2], only_p0), None);
     }
 }

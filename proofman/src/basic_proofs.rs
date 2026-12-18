@@ -202,7 +202,7 @@ where
             }
             BasicProof::Multilinear(proof) => {
                 let ir = ir_cache.get(setup)?;
-                match crate::ml_verify_proof(pctx, setup, &ir, proof) {
+                match crate::ml_verify_proof(pctx, setup, &ir, &*ir_cache.constraints(setup)?, proof) {
                     Ok(values) => (true, values),
                     Err(e) => {
                         tracing::error!("{e}");

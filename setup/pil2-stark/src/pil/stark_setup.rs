@@ -3,6 +3,7 @@
 use anyhow::{anyhow, Context, Result};
 use pil2_pilout::pilout as pb;
 use pil_info::core::dag::build::build_dag;
+use pil_info::core::openings::openings_with;
 use pil_info::core::project::{stark_info, StarkParams};
 use pil_info::emit::prover::{emit_prover, EmitParams};
 use pil_info::pipeline::{self, CorePass};
@@ -93,8 +94,11 @@ pub fn multilinear_setup(
     key: &KeyIdentity,
 ) -> Result<PilInfoResult> {
     let at = || format!("the multilinear setup of air {air_id} of airgroup {airgroup_id}");
-    let CorePass { cs, im, chk, lay, exprs, ops } =
+    let CorePass { cs, im, chk, lay, exprs, .. } =
         pipeline::run_multilinear(pilout, airgroup_id, air_id, &PilInfoCfg::multilinear()).with_context(at)?;
+    // the verifier's DAG also reads the bus terms: their columns need evMap entries
+    let bus = crate::output::mlinfo::bus_term_exprs(&cs)?;
+    let ops = openings_with(&cs, &im, &lay, &bus).map_err(|e| anyhow!("{e:?}")).with_context(at)?;
     validate_stark_struct(stark_struct, cs.n_rows_bits, airgroup_id, air_id)?;
     let p = StarkParams {
         n_bits: stark_struct.n_bits as u32,

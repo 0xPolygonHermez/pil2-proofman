@@ -1,19 +1,37 @@
 //! The multilinear STARK verifier.
 
 use crate::pcs::{MlPcs, Pcs};
+use crate::constraints::{MlConstraints, MlScalars};
 use crate::eq::{eq_eval, skip_kernel_eval};
 use crate::error::MlError;
-use crate::evaluator::{constraint_value, eval_constraint_cone, eval_instrs, operand_eval};
 use crate::hypercube::{boolean_point, Ext};
 use crate::ir::{AirIr, Boundary};
-use crate::logup_gkr::{eval_scalar_fraction, verify_bus_phase};
+use crate::logup_gkr::verify_bus_phase;
 use crate::prover::{absorb_late_values, powers, start_transcript, MlProof, MlSeed};
 use crate::sumcheck::{interpolate_at, verifier_sumcheck_round};
 use crate::zerocheck::{
-    build_kernels, claim_pairs, constraint_weights, kernel_index_of_boundary, piop_degree, ClaimIndex, ClaimsAtCorner,
-    ClaimsAtPoint, KernelSpec,
+    build_kernels, claim_pairs, constraint_weights, kernel_index_of_boundary, piop_degree, ClaimIndex, KernelSpec,
 };
 use proofman_fields::Goldilocks;
+
+/// The sum of the scalar bus terms as one fraction `(num, den)`; a zero denominator is refused.
+fn scalar_fraction(cons: &MlConstraints, scalars: &MlScalars) -> Result<(Ext, Ext), MlError> {
+    let layout = cons.layout();
+    let which: Vec<usize> =
+        (0..layout.n_scalar_terms).flat_map(|t| <[usize; 2]>::from(layout.scalar_term(t))).collect();
+    let vals = cons
+        .eval(&which, scalars, |_, _| None)
+        .ok_or_else(|| MlError::Malformed("a scalar bus term reads a column".into()))?;
+    let (mut num, mut den) = (Ext::ZERO, Ext::ONE);
+    for nd in vals.as_chunks::<2>().0 {
+        if nd[1].is_zero() {
+            return Err(MlError::Malformed("scalar bus term has zero denominator".into()));
+        }
+        num = num * nd[1] + nd[0] * den;
+        den *= nd[1];
+    }
+    Ok((num, den))
+}
 
 /// The kernel's MLE evaluated at the opening point `z` (verifier side).
 fn kernel_mle_eval(spec: &KernelSpec, l: usize, gamma: Ext, lambda_x: &[Ext], z: &[Ext]) -> Ext {
@@ -23,7 +41,8 @@ fn kernel_mle_eval(spec: &KernelSpec, l: usize, gamma: Ext, lambda_x: &[Ext], z:
     }
 }
 
-/// Verify a multilinear STARK proof against `ir` and the public inputs.
+/// Verify a multilinear STARK proof against `ir` and the public inputs; the constraints and bus terms are
+/// `cons`'s (the setup's constraint DAG), which must describe `ir`.
 ///
 /// `expected_const_root` is the trusted commitment to the fixed columns
 /// (computed at setup time); pass `None` to accept the root carried in the
@@ -34,6 +53,7 @@ fn kernel_mle_eval(spec: &KernelSpec, l: usize, gamma: Ext, lambda_x: &[Ext], z:
 /// proof's rootC, root1, publics and stage-1 values.
 pub fn verify_air(
     ir: &AirIr,
+    cons: &MlConstraints,
     proof: &MlProof,
     publics: &[Goldilocks],
     expected_const_root: Option<&[Goldilocks; 4]>,
@@ -46,6 +66,7 @@ pub fn verify_air(
     if ir.n_stages() != 1 {
         return Err(MlError::Unsupported(format!("{} witness stages; only stage 1 is proven", ir.n_stages())));
     }
+    cons.check_matches(ir)?;
     if publics.len() != ir.n_publics as usize {
         return Err(MlError::Malformed(format!("expected {} public inputs", ir.n_publics)));
     }
@@ -179,30 +200,33 @@ pub fn verify_air(
 
     // --- Fused final check: claim == Σ_t α^t C_t + β·Σ_t c_t·(Num_t + μ·Den_t) on the claimed openings.
     let publics_ext = Ext::from_base_batch(publics);
-    let src = ClaimsAtPoint {
-        ir,
-        claims: &proof.claims,
-        index: &index,
+    let scalars = MlScalars {
         publics: &publics_ext,
         challenges: &challenges,
         air_values: &proof.air_values,
         airgroup_values: &proof.airgroup_values,
         proof_values: &proof.proof_values,
     };
-    let mut temps = Vec::new();
-    eval_instrs(ir, &src, &mut temps);
+    let unclaimed = || MlError::Malformed("a constraint reads an opening the proof does not claim".into());
+    let layout = *cons.layout();
     let weights = constraint_weights(ir, alpha);
-    let mut batched = Ext::ZERO;
-    for (t, w) in weights.iter().enumerate() {
-        if !w.is_zero() {
-            batched += *w * constraint_value(ir, &src, &temps, t).to_ext();
+    let mut which: Vec<usize> = (0..layout.n_constraints).filter(|&t| !weights[t].is_zero()).collect();
+    let n_weighted = which.len();
+    if bus_ver.is_some() {
+        for t in 0..layout.n_bus_terms {
+            let (num, den) = layout.bus_term(t);
+            which.extend([num, den]);
         }
     }
-    if let (Some(bus), Some(bv)) = (&ir.bus, &bus_ver) {
-        for (t, term) in bus.terms.iter().enumerate() {
-            let num_v = operand_eval(ir, &src, &temps, &term.num).to_ext();
-            let den_v = operand_eval(ir, &src, &temps, &term.den).to_ext();
-            batched += beta * bv.term_weights[t] * (num_v + bv.mu * den_v);
+    let at_point = |c: usize, off: i32| ir.offset_index(off).and_then(|k| index.find(c, k)).map(|i| proof.claims[i]);
+    let vals = cons.eval(&which, &scalars, at_point).ok_or_else(unclaimed)?;
+    let mut batched = Ext::ZERO;
+    for (&t, v) in which[..n_weighted].iter().zip(&vals) {
+        batched += weights[t] * *v;
+    }
+    if let Some(bv) = &bus_ver {
+        for (t, nd) in vals[n_weighted..].as_chunks::<2>().0.iter().enumerate() {
+            batched += beta * bv.term_weights[t] * (nd[0] + bv.mu * nd[1]);
         }
     }
 
@@ -210,25 +234,17 @@ pub fn verify_air(
         return Err(MlError::FinalCheck("zerocheck claim inconsistent with claimed openings".into()));
     }
 
-    // --- Boundary constraints: evaluate their dependency cones on the corner claims.
-    for (t, c) in ir.constraints.iter().enumerate() {
-        if c.boundary == Boundary::EveryRow {
+    // --- Boundary constraints: their dependency cones on the corner claims, one pass per corner.
+    for b in [Boundary::FirstRow, Boundary::LastRow] {
+        let which: Vec<usize> = (0..layout.n_constraints).filter(|&t| cons.boundary(t) == b).collect();
+        if which.is_empty() {
             continue;
         }
-        let kernel = kernel_index_of_boundary(ir, &kernels, c.boundary);
-        let src = ClaimsAtCorner {
-            ir,
-            claims: &proof.claims,
-            index: &index,
-            publics: &publics_ext,
-            challenges: &challenges,
-            air_values: &proof.air_values,
-            airgroup_values: &proof.airgroup_values,
-            proof_values: &proof.proof_values,
-            kernel,
-        };
-        let v = eval_constraint_cone(ir, &src, &mut temps, t).to_ext();
-        if !v.is_zero() {
+        let kernel = kernel_index_of_boundary(ir, &kernels, b);
+        let at_corner =
+            |c: usize, off: i32| (off == 0).then(|| index.find(c, kernel)).flatten().map(|i| proof.claims[i]);
+        let vals = cons.eval(&which, &scalars, at_corner).ok_or_else(unclaimed)?;
+        if let Some((&t, v)) = which.iter().zip(&vals).find(|(_, v)| !v.is_zero()) {
             return Err(MlError::Constraint(format!("boundary value {v}"), t));
         }
     }
@@ -238,15 +254,7 @@ pub fn verify_air(
         let fr = &proof.bus.as_ref().expect("bus presence checked").fractional;
         let (p_out, q_out) = (fr.p_out, fr.q_out);
         // result·q_out·s_den == p_out·s_den + s_num·q_out  (no inversions).
-        let (s_num, s_den) = eval_scalar_fraction(
-            ir,
-            bus,
-            publics,
-            &challenges,
-            &proof.air_values,
-            &proof.airgroup_values,
-            &proof.proof_values,
-        )?;
+        let (s_num, s_den) = scalar_fraction(cons, &scalars)?;
         let expected = match bus.result_airgroupvalue {
             Some(idx) => proof.airgroup_values[idx as usize],
             None => Ext::ZERO,
@@ -354,7 +362,8 @@ mod tests {
         let (witness, consts, publics) = fib_trace(n_bits);
         let proof = prove_air(&ir, &witness, &consts, None, &[], None, &publics, MlSeed::SelfContained, &[], &[], &[])
             .expect("prove");
-        verify_air(&ir, &proof, &publics, None, MlSeed::SelfContained, None).expect("verify");
+        verify_air(&ir, &MlConstraints::from_ir(&ir), &proof, &publics, None, MlSeed::SelfContained, None)
+            .expect("verify");
     }
 
     /// Full prove→verify with the univariate skip enabled (`l = 1..3`), which
@@ -370,7 +379,7 @@ mod tests {
             let proof =
                 prove_air(&ir, &witness, &consts, None, &[], None, &publics, MlSeed::SelfContained, &[], &[], &[])
                     .expect("prove");
-            verify_air(&ir, &proof, &publics, None, MlSeed::SelfContained, None)
+            verify_air(&ir, &MlConstraints::from_ir(&ir), &proof, &publics, None, MlSeed::SelfContained, None)
                 .unwrap_or_else(|e| panic!("verify l={l}: {e}"));
         }
     }
@@ -388,7 +397,8 @@ mod tests {
                 prove_air(&ir, &witness, &consts, None, &[], None, &publics, MlSeed::SelfContained, &[], &[], &[])
                     .expect("prove runs");
             assert!(
-                verify_air(&ir, &proof, &publics, None, MlSeed::SelfContained, None).is_err(),
+                verify_air(&ir, &MlConstraints::from_ir(&ir), &proof, &publics, None, MlSeed::SelfContained, None)
+                    .is_err(),
                 "invalid trace must not verify (l={l})"
             );
         }
@@ -403,7 +413,7 @@ mod tests {
         let proof = prove_air(&ir, &witness, &consts, None, &[], None, &publics, MlSeed::SelfContained, &[], &[], &[])
             .expect("prove runs");
         assert!(
-            verify_air(&ir, &proof, &publics, None, MlSeed::SelfContained, None).is_err(),
+            verify_air(&ir, &MlConstraints::from_ir(&ir), &proof, &publics, None, MlSeed::SelfContained, None).is_err(),
             "invalid trace must not verify"
         );
     }
@@ -442,7 +452,8 @@ mod tests {
         assert_eq!(reused.const_root, inline.const_root, "const roots differ");
         let enc = |p: &crate::MlProof| bincode::serde::encode_to_vec(p, bincode::config::standard()).expect("encode");
         assert_eq!(enc(&reused), enc(&inline), "reused proof differs from inline proof");
-        verify_air(&ir, &reused, &publics, None, MlSeed::SelfContained, None).expect("reused proof must verify");
+        verify_air(&ir, &MlConstraints::from_ir(&ir), &reused, &publics, None, MlSeed::SelfContained, None)
+            .expect("reused proof must verify");
     }
 
     #[test]
@@ -456,7 +467,7 @@ mod tests {
         // Different publics break both the transcript binding and the
         // first-row constraints.
         let bad = vec![Goldilocks::TWO, Goldilocks::TWO];
-        assert!(verify_air(&ir, &proof, &bad, None, MlSeed::SelfContained, None).is_err());
+        assert!(verify_air(&ir, &MlConstraints::from_ir(&ir), &proof, &bad, None, MlSeed::SelfContained, None).is_err());
     }
 
     #[test]
@@ -470,28 +481,33 @@ mod tests {
             prove_air(&ir, &witness, &consts, None, &[], None, &publics, MlSeed::SelfContained, &[], &[], &[])
                 .expect("prove");
         proof.claims[0] += Ext::ONE;
-        assert!(verify_air(&ir, &proof, &publics, None, MlSeed::SelfContained, None).is_err());
+        assert!(
+            verify_air(&ir, &MlConstraints::from_ir(&ir), &proof, &publics, None, MlSeed::SelfContained, None).is_err()
+        );
 
         // Tamper with a zerocheck round polynomial.
         let mut proof2 =
             prove_air(&ir, &witness, &consts, None, &[], None, &publics, MlSeed::SelfContained, &[], &[], &[])
                 .expect("prove");
         proof2.zerocheck_round_polys[0][0] += Ext::ONE;
-        assert!(verify_air(&ir, &proof2, &publics, None, MlSeed::SelfContained, None).is_err());
+        assert!(verify_air(&ir, &MlConstraints::from_ir(&ir), &proof2, &publics, None, MlSeed::SelfContained, None)
+            .is_err());
 
         // Tamper with the final polynomial.
         let mut proof3 =
             prove_air(&ir, &witness, &consts, None, &[], None, &publics, MlSeed::SelfContained, &[], &[], &[])
                 .expect("prove");
         proof3.opening.final_poly[0] += Ext::ONE;
-        assert!(verify_air(&ir, &proof3, &publics, None, MlSeed::SelfContained, None).is_err());
+        assert!(verify_air(&ir, &MlConstraints::from_ir(&ir), &proof3, &publics, None, MlSeed::SelfContained, None)
+            .is_err());
 
         // Tamper with an opening-reduction round polynomial.
         let mut proof4 =
             prove_air(&ir, &witness, &consts, None, &[], None, &publics, MlSeed::SelfContained, &[], &[], &[])
                 .expect("prove");
         proof4.reduction_round_polys[1][0] += Ext::ONE;
-        assert!(verify_air(&ir, &proof4, &publics, None, MlSeed::SelfContained, None).is_err());
+        assert!(verify_air(&ir, &MlConstraints::from_ir(&ir), &proof4, &publics, None, MlSeed::SelfContained, None)
+            .is_err());
     }
 
     // --- LogUp-GKR bus tests on the hand-built lookup AIR ---
@@ -519,7 +535,7 @@ mod tests {
 
         let proof =
             prove_air(&ir, &witness, &consts, None, &[], None, &[], seed, &[], &[Ext::ZERO], &[]).expect("prove");
-        verify_air(&ir, &proof, &[], None, seed, None).expect("verify");
+        verify_air(&ir, &MlConstraints::from_ir(&ir), &proof, &[], None, seed, None).expect("verify");
         assert_eq!(proof.airgroup_values[0], Ext::ZERO, "balanced lookup must have zero bus result");
     }
 
@@ -541,14 +557,21 @@ mod tests {
             let seed = MlSeed::Global(random_gamma());
             let proof =
                 prove_air(&ir, &witness, &consts, None, &[], None, &[], seed, &[], &[Ext::ZERO], &[]).expect("prove");
-            verify_air(&ir, &proof, &[], None, seed, None).unwrap_or_else(|e| panic!("verify l={l}: {e}"));
+            verify_air(&ir, &MlConstraints::from_ir(&ir), &proof, &[], None, seed, None)
+                .unwrap_or_else(|e| panic!("verify l={l}: {e}"));
             if l == 2 {
                 let mut bad = proof.clone();
                 bad.batching_nonce += 1;
-                assert!(verify_air(&ir, &bad, &[], None, seed, None).is_err(), "wrong batching nonce must fail");
+                assert!(
+                    verify_air(&ir, &MlConstraints::from_ir(&ir), &bad, &[], None, seed, None).is_err(),
+                    "wrong batching nonce must fail"
+                );
                 let mut bad = proof;
                 bad.phi_root[0] += Goldilocks::ONE;
-                assert!(verify_air(&ir, &bad, &[], None, seed, None).is_err(), "tampered Φ root must fail");
+                assert!(
+                    verify_air(&ir, &MlConstraints::from_ir(&ir), &bad, &[], None, seed, None).is_err(),
+                    "tampered Φ root must fail"
+                );
             }
         }
     }
@@ -573,10 +596,16 @@ mod tests {
         let seed = MlSeed::Global(gc);
         let proof =
             prove_air(&ir, &witness, &consts, None, &[], None, &[], seed, &[], &[Ext::ZERO], &[]).expect("prove");
-        verify_air(&ir, &proof, &[], None, seed, None).expect("verify");
+        verify_air(&ir, &MlConstraints::from_ir(&ir), &proof, &[], None, seed, None).expect("verify");
         let other = MlSeed::Global(gc + Ext::ONE);
-        assert!(verify_air(&ir, &proof, &[], None, other, None).is_err(), "another global challenge");
-        assert!(verify_air(&ir, &proof, &[], None, MlSeed::SelfContained, None).is_err(), "another seed mode");
+        assert!(
+            verify_air(&ir, &MlConstraints::from_ir(&ir), &proof, &[], None, other, None).is_err(),
+            "another global challenge"
+        );
+        assert!(
+            verify_air(&ir, &MlConstraints::from_ir(&ir), &proof, &[], None, MlSeed::SelfContained, None).is_err(),
+            "another seed mode"
+        );
     }
 
     /// Scalar ("direct") bus terms enter the result airgroup value and its
@@ -595,7 +624,7 @@ mod tests {
 
         let proof = prove_air(&ir, &witness, &consts, None, &[], None, &publics, seed, &[], &[Ext::ZERO], &[pv])
             .expect("prove");
-        verify_air(&ir, &proof, &publics, None, seed, Some(&[pv])).expect("verify");
+        verify_air(&ir, &MlConstraints::from_ir(&ir), &proof, &publics, None, seed, Some(&[pv])).expect("verify");
 
         // result = 0 (balanced rows) + pub0/(γ + pub1 + pv).
         let expected = Ext::from_base(publics[0]) * (gamma + publics[1] + pv).inverse();
@@ -603,7 +632,7 @@ mod tests {
 
         // A different proof value must be rejected by the expected check.
         let other = Ext::from_base(Goldilocks::from_u64(8));
-        assert!(verify_air(&ir, &proof, &publics, None, seed, Some(&[other])).is_err());
+        assert!(verify_air(&ir, &MlConstraints::from_ir(&ir), &proof, &publics, None, seed, Some(&[other])).is_err());
     }
 
     /// A corrupted multiplicity still yields a VALID per-instance proof — the
@@ -619,7 +648,8 @@ mod tests {
 
         let proof =
             prove_air(&ir, &witness, &consts, None, &[], None, &[], seed, &[], &[Ext::ZERO], &[]).expect("prove");
-        verify_air(&ir, &proof, &[], None, seed, None).expect("per-instance proof stays valid");
+        verify_air(&ir, &MlConstraints::from_ir(&ir), &proof, &[], None, seed, None)
+            .expect("per-instance proof stays valid");
         assert_ne!(proof.airgroup_values[0], Ext::ZERO, "imbalance must show in the bus result");
     }
 
@@ -636,7 +666,10 @@ mod tests {
         let mut proof =
             prove_air(&ir, &witness, &consts, None, &[], None, &[], seed, &[], &[Ext::ZERO], &[]).expect("prove");
         proof.airgroup_values[0] = Ext::ZERO;
-        assert!(verify_air(&ir, &proof, &[], None, seed, None).is_err(), "faked balance must be rejected");
+        assert!(
+            verify_air(&ir, &MlConstraints::from_ir(&ir), &proof, &[], None, seed, None).is_err(),
+            "faked balance must be rejected"
+        );
     }
 
     /// Tampering with bus messages must be rejected.
@@ -651,20 +684,29 @@ mod tests {
 
         let mut p1 = prove();
         p1.bus.as_mut().unwrap().fractional.p_out += Ext::ONE;
-        assert!(verify_air(&ir, &p1, &[], None, seed, None).is_err(), "tampered p_out");
+        assert!(verify_air(&ir, &MlConstraints::from_ir(&ir), &p1, &[], None, seed, None).is_err(), "tampered p_out");
 
         let mut p2 = prove();
         p2.bus.as_mut().unwrap().fractional.layer_claims[2][0] += Ext::ONE;
-        assert!(verify_air(&ir, &p2, &[], None, seed, None).is_err(), "tampered split value");
+        assert!(
+            verify_air(&ir, &MlConstraints::from_ir(&ir), &p2, &[], None, seed, None).is_err(),
+            "tampered split value"
+        );
 
         let mut p3 = prove();
         p3.zerocheck_round_polys.last_mut().unwrap()[0] += Ext::ONE;
-        assert!(verify_air(&ir, &p3, &[], None, seed, None).is_err(), "tampered fused round");
+        assert!(
+            verify_air(&ir, &MlConstraints::from_ir(&ir), &p3, &[], None, seed, None).is_err(),
+            "tampered fused round"
+        );
 
         let mut p4 = prove();
         let last = p4.bus.as_mut().unwrap().fractional.layer_round_polys.last_mut().unwrap();
         last[0][0] += Ext::ONE;
-        assert!(verify_air(&ir, &p4, &[], None, seed, None).is_err(), "tampered walk round");
+        assert!(
+            verify_air(&ir, &MlConstraints::from_ir(&ir), &p4, &[], None, seed, None).is_err(),
+            "tampered walk round"
+        );
     }
 
     /// Inside a proof the global challenge binds the instance: another one, or the self-contained
@@ -677,15 +719,24 @@ mod tests {
         let seed = MlSeed::Global(random_gamma());
         let proof =
             prove_air(&ir, &witness, &consts, None, &[], None, &[], seed, &[], &[Ext::ZERO], &[]).expect("prove");
-        verify_air(&ir, &proof, &[], None, seed, None).expect("verify");
+        verify_air(&ir, &MlConstraints::from_ir(&ir), &proof, &[], None, seed, None).expect("verify");
 
         let other = MlSeed::Global(random_gamma() + Ext::ONE);
-        assert!(verify_air(&ir, &proof, &[], None, other, None).is_err(), "another global challenge");
-        assert!(verify_air(&ir, &proof, &[], None, MlSeed::SelfContained, None).is_err(), "self-contained seed");
+        assert!(
+            verify_air(&ir, &MlConstraints::from_ir(&ir), &proof, &[], None, other, None).is_err(),
+            "another global challenge"
+        );
+        assert!(
+            verify_air(&ir, &MlConstraints::from_ir(&ir), &proof, &[], None, MlSeed::SelfContained, None).is_err(),
+            "self-contained seed"
+        );
 
         let mut p = proof.clone();
         p.stage_roots[0][0] += Goldilocks::ONE;
-        assert!(verify_air(&ir, &p, &[], None, seed, None).is_err(), "tampered stage-1 root");
+        assert!(
+            verify_air(&ir, &MlConstraints::from_ir(&ir), &p, &[], None, seed, None).is_err(),
+            "tampered stage-1 root"
+        );
     }
 
     /// The verifying key pins the fixed columns: a proof over other ones must not verify.
@@ -697,16 +748,35 @@ mod tests {
         let proof = prove_air(&ir, &witness, &consts, None, &[], None, &publics, MlSeed::SelfContained, &[], &[], &[])
             .expect("prove");
         let vk = proof.const_root;
-        verify_air(&ir, &proof, &publics, Some(&vk), MlSeed::SelfContained, None).expect("verify with its verkey");
+        verify_air(&ir, &MlConstraints::from_ir(&ir), &proof, &publics, Some(&vk), MlSeed::SelfContained, None)
+            .expect("verify with its verkey");
 
         let mut other = vk;
         other[0] += Goldilocks::ONE;
-        assert!(verify_air(&ir, &proof, &publics, Some(&other), MlSeed::SelfContained, None).is_err());
+        assert!(verify_air(
+            &ir,
+            &MlConstraints::from_ir(&ir),
+            &proof,
+            &publics,
+            Some(&other),
+            MlSeed::SelfContained,
+            None
+        )
+        .is_err());
 
         // Forging the root to the expected key breaks the openings instead.
         let mut forged = proof.clone();
         forged.const_root = other;
-        assert!(verify_air(&ir, &forged, &publics, Some(&other), MlSeed::SelfContained, None).is_err());
+        assert!(verify_air(
+            &ir,
+            &MlConstraints::from_ir(&ir),
+            &forged,
+            &publics,
+            Some(&other),
+            MlSeed::SelfContained,
+            None
+        )
+        .is_err());
     }
 
     #[test]
@@ -722,6 +792,7 @@ mod tests {
         let path = dir.join("fib.mlproof.bin");
         proof.save(&path).expect("save");
         let loaded = MlProof::load(&path).expect("load");
-        verify_air(&ir, &loaded, &publics, None, MlSeed::SelfContained, None).expect("verify loaded proof");
+        verify_air(&ir, &MlConstraints::from_ir(&ir), &loaded, &publics, None, MlSeed::SelfContained, None)
+            .expect("verify loaded proof");
     }
 }

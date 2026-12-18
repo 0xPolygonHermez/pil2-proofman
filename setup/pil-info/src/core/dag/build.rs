@@ -10,9 +10,18 @@ use crate::cfg::FieldCfg;
 
 /// Walks the substituted roots with a memo per `ExprId` (never inlines a `Ref`); validates before returning.
 pub fn build_dag(cs: &ConstraintSystem, im: &ImChoice) -> Result<ConstraintDag, DagError> {
+    build_dag_with(cs, im, &[])
+}
+
+/// [`build_dag`] followed by one everyRow root per `extra` expression (the multilinear bus terms), labelled.
+pub fn build_dag_with<'a>(
+    cs: &'a ConstraintSystem,
+    im: &ImChoice,
+    extra: &[(&'a Expr, String)],
+) -> Result<ConstraintDag, DagError> {
     let promoted = im.exprs.iter().enumerate().map(|(k, &id)| (id, im_column_id(cs, k))).collect();
     let mut b = Builder::new(&cs.exprs, promoted, false);
-    let mut roots = Vec::with_capacity(cs.constraints.len() + im.exprs.len());
+    let mut roots = Vec::with_capacity(cs.constraints.len() + im.exprs.len() + extra.len());
     for c in &cs.constraints {
         let node = b.expr(&c.e)?;
         roots.push(DagRoot { node, boundary: dag_boundary(&c.boundary), label: c.label.clone() });
@@ -24,6 +33,10 @@ pub fn build_dag(cs: &ConstraintSystem, im: &ImChoice) -> Result<ConstraintDag, 
         let e = b.expr(body)?;
         let node = b.node(DagNode::Sub { a: col, b: e });
         roots.push(DagRoot { node, boundary: DagBoundary::EveryRow, label: format!("im.{k} expression {id}") });
+    }
+    for (e, label) in extra {
+        let node = b.expr(e)?;
+        roots.push(DagRoot { node, boundary: DagBoundary::EveryRow, label: label.clone() });
     }
     finish(b.nodes, roots, &cs.field)
 }

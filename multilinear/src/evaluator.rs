@@ -133,7 +133,7 @@ pub trait LeafSource {
 /// `c0 + c1·u + c2·u²`. MLE is linear over the extension, so reassembling
 /// coordinate MLEs commutes with folding/evaluation.
 #[inline]
-fn ext_u() -> Ext {
+pub(crate) fn ext_u() -> Ext {
     Ext::from_array(&[Goldilocks::ZERO, Goldilocks::ONE, Goldilocks::ZERO])
 }
 

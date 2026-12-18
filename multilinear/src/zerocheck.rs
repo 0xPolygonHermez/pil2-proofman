@@ -154,11 +154,12 @@ impl ClaimIndex {
         Self { n_kernels, slot }
     }
 
-    /// The claim's position; the pair must be one [`claim_pairs`] lists.
-    pub fn get(&self, col: usize, kernel: usize) -> usize {
-        let s = self.slot[col * self.n_kernels + kernel];
-        assert!(s != u32::MAX, "claim (column {col}, kernel {kernel}) is not sent");
-        s as usize
+    /// The claim's position, `None` for a pair [`claim_pairs`] does not list.
+    pub fn find(&self, col: usize, kernel: usize) -> Option<usize> {
+        if kernel >= self.n_kernels {
+            return None;
+        }
+        self.slot.get(col * self.n_kernels + kernel).filter(|&&s| s != u32::MAX).map(|&s| s as usize)
     }
 }
 
@@ -775,97 +776,6 @@ impl SumcheckOracle for ZerocheckOracle<'_> {
         }
         self.eq_suffix.truncate(half);
         self.rounds_left -= 1;
-    }
-}
-
-/// Verifier-side leaf source: reads the claimed openings matrix
-/// (`claims[global_col][kernel]`), mapping a column's row offset to its
-/// rotation kernel. Used for the final `G(λ)` consistency check.
-pub struct ClaimsAtPoint<'a> {
-    pub ir: &'a AirIr,
-    pub claims: &'a [Ext],
-    pub index: &'a ClaimIndex,
-    pub publics: &'a [Ext],
-    pub challenges: &'a [Ext],
-    pub air_values: &'a [Ext],
-    pub airgroup_values: &'a [Ext],
-    pub proof_values: &'a [Ext],
-}
-
-impl LeafSource for ClaimsAtPoint<'_> {
-    fn witness(&self, stage: u8, col: u32, row_offset: i32) -> Val {
-        Val::E(
-            self.claims[self.index.get(global_col(self.ir, stage, col), kernel_index_of_offset(self.ir, row_offset))],
-        )
-    }
-    fn constant(&self, col: u32, row_offset: i32) -> Val {
-        Val::E(self.claims[self.index.get(global_const_col(self.ir, col), kernel_index_of_offset(self.ir, row_offset))])
-    }
-    fn public(&self, idx: u32) -> Val {
-        Val::E(self.publics[idx as usize])
-    }
-    fn challenge(&self, idx: u32) -> Val {
-        Val::E(self.challenges[idx as usize])
-    }
-    fn air_value(&self, idx: u32) -> Val {
-        Val::E(self.air_values[idx as usize])
-    }
-    fn airgroup_value(&self, idx: u32) -> Val {
-        Val::E(self.airgroup_values[idx as usize])
-    }
-    fn proof_value(&self, idx: u32) -> Val {
-        Val::E(self.proof_values[idx as usize])
-    }
-    fn custom(&self, commit: u8, col: u32, row_offset: i32) -> Val {
-        Val::E(
-            self.claims
-                [self.index.get(global_custom_col(self.ir, commit, col), kernel_index_of_offset(self.ir, row_offset))],
-        )
-    }
-}
-
-/// Verifier-side leaf source for boundary (corner) checks: every column
-/// operand reads the corner kernel's claim. Boundary constraints must not
-/// reference shifted columns (enforced at IR-compilation time).
-pub struct ClaimsAtCorner<'a> {
-    pub ir: &'a AirIr,
-    pub claims: &'a [Ext],
-    pub index: &'a ClaimIndex,
-    pub publics: &'a [Ext],
-    pub challenges: &'a [Ext],
-    pub air_values: &'a [Ext],
-    pub airgroup_values: &'a [Ext],
-    pub proof_values: &'a [Ext],
-    pub kernel: usize,
-}
-
-impl LeafSource for ClaimsAtCorner<'_> {
-    fn witness(&self, stage: u8, col: u32, row_offset: i32) -> Val {
-        assert_eq!(row_offset, 0, "boundary constraints must not reference shifted columns");
-        Val::E(self.claims[self.index.get(global_col(self.ir, stage, col), self.kernel)])
-    }
-    fn constant(&self, col: u32, row_offset: i32) -> Val {
-        assert_eq!(row_offset, 0, "boundary constraints must not reference shifted columns");
-        Val::E(self.claims[self.index.get(global_const_col(self.ir, col), self.kernel)])
-    }
-    fn public(&self, idx: u32) -> Val {
-        Val::E(self.publics[idx as usize])
-    }
-    fn challenge(&self, idx: u32) -> Val {
-        Val::E(self.challenges[idx as usize])
-    }
-    fn air_value(&self, idx: u32) -> Val {
-        Val::E(self.air_values[idx as usize])
-    }
-    fn airgroup_value(&self, idx: u32) -> Val {
-        Val::E(self.airgroup_values[idx as usize])
-    }
-    fn proof_value(&self, idx: u32) -> Val {
-        Val::E(self.proof_values[idx as usize])
-    }
-    fn custom(&self, commit: u8, col: u32, row_offset: i32) -> Val {
-        assert_eq!(row_offset, 0, "boundary constraints must not reference shifted columns");
-        Val::E(self.claims[self.index.get(global_custom_col(self.ir, commit, col), self.kernel)])
     }
 }
 

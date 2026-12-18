@@ -12,12 +12,15 @@ use std::path::Path;
 
 use anyhow::{anyhow, bail, ensure, Result};
 use pil_info::core::im::{im_column_id, ImChoice};
-use pil_info::core::ir::{value_dim, Boundary as CsBoundary, ColType, ConstraintSystem, Expr, ExprId, HintField, HintValue};
+use pil_info::core::dag::build::build_dag_with;
+use pil_info::core::ir::{
+    value_dim, Boundary as CsBoundary, ColType, ConstraintSystem, Expr, ExprId, Hint, HintField, HintValue,
+};
 use pil_info::core::layout::Layout;
 use proofman_fields::{Goldilocks, PrimeField64};
 use proofman_multilinear::{
-    claim_pairs, AirIr, Boundary, BusIr, BusTerm, ConstraintIr, Instr, MlCustomCommit, MlHashFamily, MlParams, Op,
-    Operand, SrcKind,
+    claim_pairs, AirIr, Boundary, BusIr, BusTerm, ConstraintIr, Instr, MlCustomCommit, MlHashFamily, MlParams,
+    MlRootLayout, Op, Operand, SrcKind,
 };
 
 use crate::proving_key::pipeline::PipelineCtx;
@@ -162,33 +165,55 @@ fn hint_expr<'h>(fields: &'h [HintField], hint: &str, name: &str) -> Result<&'h 
     }
 }
 
-/// Lower the LogUp-GKR bus hints the STD emits in GKR mode (`@gkr_sum_bus` marker, one `@gkr_sum_term` per row
-/// fraction, one `@gkr_sum_direct_term` per instance-level fraction) into a [`BusIr`]; `None` without a bus.
-fn lower_bus(c: &mut Compiler) -> Result<Option<BusIr>> {
-    let cs = c.cs;
+/// The LogUp-GKR bus hints the STD emits in GKR mode (`@gkr_sum_bus` marker, one `@gkr_sum_term` per row
+/// fraction, one `@gkr_sum_direct_term` per instance-level fraction): the marker, then each kind's
+/// (numerator, denominator) in hint order; `None` without a bus. The IR and the verifiers' DAG both read this.
+type BusHints<'a> = (&'a Hint, Vec<(&'a Expr, &'a Expr)>, Vec<(&'a Expr, &'a Expr)>);
+
+fn bus_hints(cs: &ConstraintSystem) -> Result<Option<BusHints<'_>>> {
     let marker = match cs.hints.iter().filter(|h| h.name == "gkr_sum_bus").collect::<Vec<_>>().as_slice() {
         [] => return Ok(None),
         [one] => *one,
         _ => bail!("multiple @gkr_sum_bus hints in one AIR"),
     };
+    fn fraction(h: &Hint) -> Result<(&Expr, &Expr)> {
+        Ok((hint_expr(&h.fields, &h.name, "numerator")?, hint_expr(&h.fields, &h.name, "denominator")?))
+    }
+    let of = |name: &str| cs.hints.iter().filter(|h| h.name == name).map(fraction).collect::<Result<Vec<_>>>();
+    let terms = of("gkr_sum_term")?;
+    if terms.is_empty() {
+        bail!("@gkr_sum_bus without @gkr_sum_term hints");
+    }
+    Ok(Some((marker, terms, of("gkr_sum_direct_term")?)))
+}
+
+/// The bus terms' numerators and denominators, which the verifier reads beside the constraints.
+pub fn bus_term_exprs(cs: &ConstraintSystem) -> Result<Vec<&Expr>> {
+    let Some((_, terms, direct)) = bus_hints(cs)? else { return Ok(Vec::new()) };
+    Ok(terms.into_iter().chain(direct).flat_map(|(n, d)| [n, d]).collect())
+}
+
+/// Lower the bus hints ([`bus_hints`]) into a [`BusIr`]; `None` without a bus.
+fn lower_bus(c: &mut Compiler) -> Result<Option<BusIr>> {
+    let cs = c.cs;
+    let Some((marker, row_terms, direct_terms)) = bus_hints(cs)? else {
+        return Ok(None);
+    };
 
     let mut terms = Vec::new();
     let mut max_term_degree = 1u32;
-    for h in cs.hints.iter().filter(|h| h.name == "gkr_sum_term") {
-        let (num, deg_num, _) = c.lower(hint_expr(&h.fields, &h.name, "numerator")?)?;
-        let (den, deg_den, _) = c.lower(hint_expr(&h.fields, &h.name, "denominator")?)?;
+    for (num, den) in row_terms {
+        let (num, deg_num, _) = c.lower(num)?;
+        let (den, deg_den, _) = c.lower(den)?;
         let degree = deg_num.max(deg_den);
         max_term_degree = max_term_degree.max(degree);
         terms.push(BusTerm { num, den, degree });
     }
-    if terms.is_empty() {
-        bail!("@gkr_sum_bus without @gkr_sum_term hints");
-    }
 
     let mut scalar_terms = Vec::new();
-    for h in cs.hints.iter().filter(|h| h.name == "gkr_sum_direct_term") {
-        let (num, deg_num, offs_num) = c.lower(hint_expr(&h.fields, &h.name, "numerator")?)?;
-        let (den, deg_den, offs_den) = c.lower(hint_expr(&h.fields, &h.name, "denominator")?)?;
+    for (num, den) in direct_terms {
+        let (num, deg_num, offs_num) = c.lower(num)?;
+        let (den, deg_den, offs_den) = c.lower(den)?;
         if deg_num.max(deg_den) > 0 || !offs_num.is_empty() || !offs_den.is_empty() {
             bail!("@gkr_sum_direct_term references columns (scalar terms must be scalar-only)");
         }
@@ -200,6 +225,29 @@ fn lower_bus(c: &mut Compiler) -> Result<Option<BusIr>> {
     let result_airgroupvalue = bus_result(cs, result)?;
 
     Ok(Some(BusIr { terms, scalar_terms, result_airgroupvalue, max_term_degree }))
+}
+
+/// `<AIR>.mlverifier.json`: the constraint DAG the verifiers evaluate (constraints and im roots, then each bus
+/// term's numerator and denominator, then each scalar term's) and its root layout.
+pub fn ml_verifier_json(cs: &ConstraintSystem, im: &ImChoice) -> Result<serde_json::Value> {
+    let (terms, scalars) = match bus_hints(cs)? {
+        Some((_, t, s)) => (t, s),
+        None => (vec![], vec![]),
+    };
+    let mut extra = Vec::with_capacity(2 * (terms.len() + scalars.len()));
+    for (kind, list) in [("bus", &terms), ("scalar", &scalars)] {
+        for (t, (num, den)) in list.iter().enumerate() {
+            extra.push((*num, format!("{kind}.{t} numerator")));
+            extra.push((*den, format!("{kind}.{t} denominator")));
+        }
+    }
+    let dag = build_dag_with(cs, im, &extra).map_err(|e| anyhow!("constraint DAG: {e:?}"))?;
+    let layout = MlRootLayout {
+        n_constraints: cs.constraints.len() + im.exprs.len(),
+        n_bus_terms: terms.len(),
+        n_scalar_terms: scalars.len(),
+    };
+    Ok(serde_json::json!({ "constraintDag": dag, "rootLayout": layout }))
 }
 
 /// The airgroup value `@gkr_sum_bus` names as its result (`None` for the literal 0), through refs and the
@@ -326,6 +374,8 @@ pub fn write_ml_artifacts(ctx: &mut PipelineCtx, hash: MlHashFamily) -> Result<(
     ir.params = ml_params(ss, &ir, hash)?;
     let info_path = ctx.file("mlinfo.bin");
     ir.save(&info_path).map_err(|e| anyhow!("writing {}: {e}", info_path.display()))?;
+    let verifier = ml_verifier_json(&sys.cs, &sys.im).map_err(|e| anyhow!("{}: {e}", ctx.label))?;
+    fs::write(ctx.file("mlverifier.json"), serde_json::to_string(&verifier)?)?;
     let (root, status) = write_mlconst(&ir, &ctx.file("const"), &ctx.file("mlconst.bin"))?;
     tracing::info!("{}: {status}", ctx.label);
     // rootC of the contribution, as a univariate air's const-tree root
@@ -546,8 +596,8 @@ mod tests {
     const SIMPLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../pil2-components/test/simple");
     const STD: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../pil2-components/lib/std/pil");
 
-    /// Compile `<SIMPLE>/<pil>` and lower `air_name` through the STARK (or the multilinear) setup into its `AirIr`.
-    fn compile_air(pil: &str, air_name: &str, multilinear: bool) -> AirIr {
+    /// Compile `<SIMPLE>/<pil>` and run `air_name` through the STARK (or the multilinear) setup.
+    fn setup_air(pil: &str, air_name: &str, multilinear: bool) -> (crate::pil::info::PilInfoResult, usize, usize) {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("out.pilout");
         run_compile_pil(&CompilePilOptions {
@@ -575,7 +625,101 @@ mod tests {
         if multilinear {
             assert!(r.starkinfo.multilinear && r.starkinfo.q_deg == 0, "a multilinear descriptor has no quotient");
         }
+        (r, ag, ai)
+    }
+
+    /// [`setup_air`] lowered into its `AirIr`.
+    fn compile_air(pil: &str, air_name: &str, multilinear: bool) -> AirIr {
+        let (r, ag, ai) = setup_air(pil, air_name, multilinear);
         build_air_ir(&r.cs, &r.im, &r.layout, (ag, ai), MlParams::default()).expect("build AirIr")
+    }
+
+    /// The verifiers' DAG (`ml_verifier_json`, resolved as proofman resolves it) and the prover's `AirIr` give
+    /// every constraint and bus term the same value on random openings.
+    #[test]
+    fn verifier_dag_agrees_with_the_ir() {
+        use proofman_multilinear::{
+            eval_operand_cone, global_col, global_const_col, global_custom_col, Ext, LeafSource, MlConstraints,
+            MlScalars, Val,
+        };
+        let rnd = |a: u64, b: i64| {
+            let x = (a.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (b as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9)) >> 2;
+            Ext::from_array(&[Goldilocks::new(x), Goldilocks::new(x >> 7), Goldilocks::new(x >> 13)])
+        };
+        struct Src<'a> {
+            ir: &'a AirIr,
+            f: &'a dyn Fn(u64, i64) -> Ext,
+        }
+        impl LeafSource for Src<'_> {
+            fn witness(&self, stage: u8, col: u32, off: i32) -> Val {
+                Val::E((self.f)(global_col(self.ir, stage, col) as u64, off as i64))
+            }
+            fn constant(&self, col: u32, off: i32) -> Val {
+                Val::E((self.f)(global_const_col(self.ir, col) as u64, off as i64))
+            }
+            fn custom(&self, commit: u8, col: u32, off: i32) -> Val {
+                Val::E((self.f)(global_custom_col(self.ir, commit, col) as u64, off as i64))
+            }
+            fn public(&self, i: u32) -> Val {
+                Val::E((self.f)(1 << 40 | i as u64, 0))
+            }
+            fn challenge(&self, i: u32) -> Val {
+                Val::E((self.f)(2 << 40 | i as u64, 0))
+            }
+            fn air_value(&self, i: u32) -> Val {
+                Val::E((self.f)(3 << 40 | i as u64, 0))
+            }
+            fn airgroup_value(&self, i: u32) -> Val {
+                Val::E((self.f)(4 << 40 | i as u64, 0))
+            }
+            fn proof_value(&self, i: u32) -> Val {
+                Val::E((self.f)(5 << 40 | i as u64, 0))
+            }
+        }
+        for (pil, air) in
+            [("simple_gkr.pil", "SimpleLeft"), ("simple_gkr.pil", "SimpleRight"), ("simple.pil", "SimpleLeft")]
+        {
+            let (r, ag, ai) = setup_air(pil, air, true);
+            let ir = build_air_ir(&r.cs, &r.im, &r.layout, (ag, ai), MlParams::default()).unwrap();
+            let json = ml_verifier_json(&r.cs, &r.im).unwrap();
+            let si_json = crate::output::json::to_json_string(&r.starkinfo).unwrap();
+            let si = proofman_common::StarkInfo::try_from_value(&serde_json::from_str(&si_json).unwrap()).unwrap();
+            let cm = si.cm_pols_map.clone().unwrap_or_default();
+            let cons = MlConstraints::from_json(&json.to_string(), si.dag_lower_tables().unwrap(), |c| match c.col {
+                ColType::Witness => {
+                    cm.get(c.id as usize).map(|p| (global_col(&ir, p.stage as u8, p.stage_pos as u32), p.dim as u8))
+                }
+                ColType::Fixed => Some((global_const_col(&ir, c.id), 1)),
+                ColType::Custom => {
+                    let p = si.custom_commits_map.get(c.commit_id? as usize)?.as_ref()?.get(c.id as usize)?;
+                    Some((global_custom_col(&ir, c.commit_id? as u8, p.stage_pos as u32), 1))
+                }
+            })
+            .unwrap();
+            cons.check_matches(&ir).unwrap();
+
+            let f = |a: u64, b: i64| rnd(a, b);
+            let src = Src { ir: &ir, f: &f };
+            let mut roots: Vec<&Operand> = ir.constraints.iter().map(|c| &c.root).collect();
+            if let Some(bus) = &ir.bus {
+                roots.extend(bus.terms.iter().chain(&bus.scalar_terms).flat_map(|t| [&t.num, &t.den]));
+            }
+            let mut temps = Vec::new();
+            let want: Vec<Ext> = roots.iter().map(|o| eval_operand_cone(&ir, &src, &mut temps, o).to_ext()).collect();
+            let scalar = |tag: u64, n: usize| (0..n as u64).map(|i| rnd(tag << 40 | i, 0)).collect::<Vec<_>>();
+            let (p, c, av, agv, pv) = (
+                scalar(1, ir.n_publics as usize),
+                scalar(2, ir.challenge_stages.len()),
+                scalar(3, ir.airvalue_stages.len()),
+                scalar(4, ir.airgroupvalue_stages.len()),
+                scalar(5, ir.proofvalue_stages.len()),
+            );
+            let scalars =
+                MlScalars { publics: &p, challenges: &c, air_values: &av, airgroup_values: &agv, proof_values: &pv };
+            let all: Vec<usize> = (0..roots.len()).collect();
+            let got = cons.eval(&all, &scalars, |col, off| Some(rnd(col as u64, off as i64))).unwrap();
+            assert_eq!(got, want, "{pil} {air}");
+        }
     }
 
     fn operands(ir: &AirIr) -> impl Iterator<Item = &Operand> {
