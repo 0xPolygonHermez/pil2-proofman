@@ -335,6 +335,10 @@ pub fn build_air_ir(
         let n_cols = cc.stage_widths.first().copied().unwrap_or(0);
         custom_commits.push(MlCustomCommit { name: cc.name.clone(), n_cols, publics });
     }
+    // No transcript absorbs a stage-2 proof value before the challenges (univariate's neither).
+    if let Some(v) = cs.proof_values.iter().find(|v| v.stage > 1) {
+        bail!("proof value '{}' is stage {}: only stage-1 proof values are bound", v.name, v.stage);
+    }
     let stages = |v: &[pil_info::core::ir::NamedValue]| v.iter().map(|x| x.stage as u8).collect::<Vec<u8>>();
 
     let bus = lower_bus(&mut c)?;
@@ -435,9 +439,9 @@ pub fn ml_piop_security_bits(ir: &AirIr, skip_bits: usize) -> f64 {
     err += if l > 0 { d * ((1u64 << l) - 1) as f64 + (n - l as f64) * (d + 1.0) } else { n * (d + 1.0) };
     if let Some(bus) = &ir.bus {
         let terms = (bus.terms.len().max(1)).next_power_of_two().trailing_zeros() as f64;
-        let k = n + terms;
-        // Layer j: λ, j degree-3 rounds, μ; then the input layer's term weights and β.
-        err += (0..k as usize).map(|j| 3.0 * j as f64 + 2.0).sum::<f64>();
+        // Step (j, a): λ, j rounds of degree 2^a + 1 (eq included), a μ's; then the input layer's term weights and β.
+        let steps = proofman_multilinear::gkr_steps((n + terms) as usize);
+        err += steps.iter().map(|&(j, a)| 1.0 + (j * ((1 << a) + 1) + a) as f64).sum::<f64>();
         err += bus.terms.len() as f64 + 1.0;
     }
     let claims = claim_pairs(ir).len() as f64;
@@ -634,6 +638,16 @@ mod tests {
     fn compile_air(pil: &str, air_name: &str, multilinear: bool) -> AirIr {
         let (r, ag, ai) = setup_air(pil, air_name, multilinear);
         build_air_ir(&r.cs, &r.im, &r.layout, (ag, ai), MlParams::default()).expect("build AirIr")
+    }
+
+    /// Nothing binds a stage-2 proof value before the challenges, so the setup refuses one.
+    #[test]
+    fn stage2_proof_value_refused() {
+        let (mut r, ag, ai) = setup_air("simple.pil", "SimpleLeft", true);
+        let v = pil_info::core::ir::NamedValue { name: "late".into(), stage: 2, ..Default::default() };
+        r.cs.proof_values.push(v);
+        let err = build_air_ir(&r.cs, &r.im, &r.layout, (ag, ai), MlParams::default()).unwrap_err();
+        assert!(err.to_string().contains("only stage-1 proof values"), "{err}");
     }
 
     /// The verifiers' DAG (`ml_verifier_json`, resolved as proofman resolves it) and the prover's `AirIr` give
