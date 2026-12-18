@@ -6,13 +6,20 @@ use core::ops::DivAssign;
 
 use num_bigint::BigUint;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 
 use crate::{quotient_map_small_int, Field, PrimeField, PrimeField64, QuotientMap};
 use crate::{branch_hint, reduce128};
 
-#[derive(Copy, Clone, Default, Serialize, Deserialize)]
+#[derive(Copy, Clone, Default, Deserialize)]
 pub struct Goldilocks(u64);
+
+// Canonical on the wire: the same element always encodes to the same bytes.
+impl Serialize for Goldilocks {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_newtype_struct("Goldilocks", &self.as_canonical_u64())
+    }
+}
 
 impl Goldilocks {
     const P: u64 = 0xFFFF_FFFF_0000_0001;
@@ -392,6 +399,15 @@ impl DivAssign for Goldilocks {
 mod tests {
     #[allow(unused_imports)]
     use super::*;
+
+    #[test]
+    fn serializes_canonically() {
+        let enc = |v: u64| serde_json::to_string(&Goldilocks::new(v)).unwrap();
+        assert_eq!(enc(Goldilocks::P), "0");
+        assert_eq!(enc(Goldilocks::P + 5), "5");
+        let back: Goldilocks = serde_json::from_str(&enc(Goldilocks::P + 5)).unwrap();
+        assert_eq!(back, Goldilocks::new(5));
+    }
 
     use rand::prelude::Distribution;
     use rand::distr::StandardUniform;

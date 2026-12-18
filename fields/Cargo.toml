@@ -22,7 +22,7 @@ hash-count = []
 
 [dev-dependencies]
 rand = { workspace = true }
-# Only for the serde tests of `Bn128`.
+# Only for the serde tests.
 serde_json = { workspace = true }
 
 [lints.rust]
