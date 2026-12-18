@@ -197,12 +197,6 @@ impl Default for MlParams {
 }
 
 impl MlParams {
-    /// Number of folding steps `L` for an `n_vars`-variate opening (`1 ≤ L ≤ n_vars`).
-    pub fn num_folds(&self, n_vars: usize) -> usize {
-        assert!(n_vars >= 1);
-        n_vars - self.log_final_poly_len.min(n_vars - 1)
-    }
-
     /// Log2 of the level-0 evaluation domain for `n_vars`-variate columns.
     pub fn n0_bits(&self, n_vars: usize) -> usize {
         n_vars + self.log_blowup

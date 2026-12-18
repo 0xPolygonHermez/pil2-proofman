@@ -149,6 +149,7 @@ pub fn eq_evals(point: &[Ext]) -> Vec<Ext> {
 /// codeword: `Σ_b g(b)·pow(z)[b] = Σ_i g[i]·z^i = ĝ^uni(z)`, the univariate
 /// evaluation the fold produces (unlike [`eq_evals`], which gives the
 /// *multilinear* evaluation used for out-of-domain points).
+#[cfg(test)]
 pub fn pow_evals(z: Ext, m: usize) -> Vec<Ext> {
     let mut t = vec![Ext::ZERO; 1 << m];
     t[0] = Ext::ONE;
@@ -163,7 +164,7 @@ pub fn pow_evals(z: Ext, m: usize) -> Vec<Ext> {
     t
 }
 
-/// Multilinear evaluation of [`pow_evals`]`(z, rs.len())` at `rs`:
+/// Multilinear evaluation of `pow_evals(z, rs.len())` at `rs`:
 /// `Π_d ((1 − rs_d) + rs_d·z^{2^d})`.
 pub fn pow_eval(z: Ext, rs: &[Ext]) -> Ext {
     let mut acc = Ext::ONE;

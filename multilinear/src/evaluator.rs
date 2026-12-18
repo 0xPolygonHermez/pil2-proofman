@@ -31,10 +31,6 @@ impl Val {
         Val::B(x)
     }
     #[inline]
-    pub fn from_ext(x: Ext) -> Self {
-        Val::E(x)
-    }
-    #[inline]
     pub fn to_ext(self) -> Ext {
         match self {
             Val::B(x) => Ext::from_base(x),
@@ -151,12 +147,6 @@ fn assemble_dim<S: LeafSource>(src: &S, stage: u8, base: u32, row_offset: i32, d
     acc
 }
 
-/// Value of an arbitrary operand after [`eval_instrs`] has run (leaves are
-/// read from `src`, temps from the scratch buffer).
-pub fn operand_eval<S: LeafSource>(ir: &AirIr, src: &S, temps: &[Val], op: &Operand) -> Val {
-    operand_value(ir, src, temps, op)
-}
-
 fn operand_value<S: LeafSource>(ir: &AirIr, src: &S, temps: &[Val], op: &Operand) -> Val {
     match op.kind {
         SrcKind::Witness { stage } => assemble_dim(src, stage, op.idx, op.row_offset, op.dim),
@@ -175,8 +165,13 @@ fn operand_value<S: LeafSource>(ir: &AirIr, src: &S, temps: &[Val], op: &Operand
 /// Run the instruction list once. `temps` is a scratch buffer of length
 /// `ir.n_temps` (reused across calls to avoid allocation).
 pub fn eval_instrs<S: LeafSource>(ir: &AirIr, src: &S, temps: &mut Vec<Val>) {
+    run(ir, src, temps, 0..ir.instrs.len());
+}
+
+fn run<S: LeafSource>(ir: &AirIr, src: &S, temps: &mut Vec<Val>, list: impl IntoIterator<Item = usize>) {
     temps.resize(ir.n_temps as usize, Val::zero());
-    for instr in &ir.instrs {
+    for i in list {
+        let instr = &ir.instrs[i];
         let a = operand_value(ir, src, temps, &instr.a);
         let v = match instr.op {
             Op::Add => a + operand_value(ir, src, temps, &instr.b),
@@ -207,72 +202,15 @@ pub fn cone_instrs<'o>(ir: &AirIr, roots: impl IntoIterator<Item = &'o Operand>)
     (0..ir.instrs.len()).filter(|&i| needed[i]).collect()
 }
 
-/// [`eval_instrs`] restricted to `list` (from [`cone_instrs`]).
-pub fn eval_instr_list<S: LeafSource>(ir: &AirIr, src: &S, temps: &mut Vec<Val>, list: &[usize]) {
-    temps.resize(ir.n_temps as usize, Val::zero());
-    for &i in list {
-        let instr = &ir.instrs[i];
-        let a = operand_value(ir, src, temps, &instr.a);
-        let v = match instr.op {
-            Op::Add => a + operand_value(ir, src, temps, &instr.b),
-            Op::Sub => a - operand_value(ir, src, temps, &instr.b),
-            Op::Mul => a * operand_value(ir, src, temps, &instr.b),
-            Op::Neg => -a,
-        };
-        temps[instr.dst as usize] = v;
-    }
-}
-
 /// Value of constraint `c_idx` after [`eval_instrs`] has run.
 pub fn constraint_value<S: LeafSource>(ir: &AirIr, src: &S, temps: &[Val], c_idx: usize) -> Val {
     operand_value(ir, src, temps, &ir.constraints[c_idx].root)
 }
 
-/// Evaluate only the instructions in the dependency cone of constraint
-/// `c_idx` (instructions have `dst == index`, so the cone is found by a
-/// reverse DFS over temp references). Used for boundary constraints, whose
-/// leaf source is only defined for the leaves the constraint actually reads.
-pub fn eval_constraint_cone<S: LeafSource>(ir: &AirIr, src: &S, temps: &mut Vec<Val>, c_idx: usize) -> Val {
-    eval_operand_cone(ir, src, temps, &ir.constraints[c_idx].root)
-}
-
 /// Evaluate only the dependency cone of an arbitrary root operand. Used for
 /// scalar bus terms, whose leaf source is only defined for scalar leaves.
 pub fn eval_operand_cone<S: LeafSource>(ir: &AirIr, src: &S, temps: &mut Vec<Val>, root: &Operand) -> Val {
-    debug_assert!(ir.instrs.iter().enumerate().all(|(i, ins)| ins.dst as usize == i));
-    temps.resize(ir.n_temps as usize, Val::zero());
-
-    let mut needed = vec![false; ir.instrs.len()];
-    let mut stack: Vec<usize> = Vec::new();
-    if root.kind == SrcKind::Temp {
-        stack.push(root.idx as usize);
-    }
-    while let Some(i) = stack.pop() {
-        if needed[i] {
-            continue;
-        }
-        needed[i] = true;
-        let instr = &ir.instrs[i];
-        for op in [&instr.a, &instr.b] {
-            if op.kind == SrcKind::Temp {
-                stack.push(op.idx as usize);
-            }
-        }
-    }
-
-    for (i, instr) in ir.instrs.iter().enumerate() {
-        if !needed[i] {
-            continue;
-        }
-        let a = operand_value(ir, src, temps, &instr.a);
-        let v = match instr.op {
-            Op::Add => a + operand_value(ir, src, temps, &instr.b),
-            Op::Sub => a - operand_value(ir, src, temps, &instr.b),
-            Op::Mul => a * operand_value(ir, src, temps, &instr.b),
-            Op::Neg => -a,
-        };
-        temps[instr.dst as usize] = v;
-    }
+    run(ir, src, temps, cone_instrs(ir, [root]));
     operand_value(ir, src, temps, root)
 }
 

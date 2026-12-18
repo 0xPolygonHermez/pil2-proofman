@@ -241,11 +241,6 @@ impl IrBuilder {
         Operand { kind: SrcKind::Witness { stage }, idx: col, row_offset, dim: 1 }
     }
 
-    /// Extension-valued witness column occupying `base_slot .. base_slot + 3`.
-    pub fn witness_ext(&self, stage: u8, base_slot: u32, row_offset: i32) -> Operand {
-        Operand { kind: SrcKind::Witness { stage }, idx: base_slot, row_offset, dim: 3 }
-    }
-
     pub fn constant(&self, col: u32, row_offset: i32) -> Operand {
         Operand { kind: SrcKind::Const, idx: col, row_offset, dim: 1 }
     }

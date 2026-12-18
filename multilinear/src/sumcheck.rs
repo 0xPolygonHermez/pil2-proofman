@@ -84,83 +84,6 @@ impl SumcheckOracle for ProductOracle {
     }
 }
 
-/// Oracle for `Σ_z a(z)·eq(z, ω)` with `a` multilinear and the second factor the
-/// equality kernel at random `ω`.
-///
-/// Exploits the tensor structure of `eq`: at round `i`,
-/// `eq((r₁,...,rᵢ₋₁,X, x), ω) = cᵢ · eq₁(X, ωᵢ) · eq(x, (ωᵢ₊₁, ... , ωₙ))` with
-/// `cᵢ = eq((r₁,...,rᵢ₋₁), (ω₁,...,ωᵢ₋₁))`, so the round polynomial factors as
-/// `gᵢ(X) = cᵢ · eq₁(X, ωᵢ) · hᵢ(X)` where
-///     `hᵢ(X) = Σ_x a(r₁,...,rᵢ₋₁,X, x)·eq(x, (ωᵢ₊₁, ... , ωₙ))`
-/// is *linear*.
-pub struct EqProductOracle {
-    pub a: Vec<Ext>,
-    /// `suffix[i] = [eq(x, (ωᵢ₊₁, ... , ωₙ))]_x`, length `2^{n−(i+1)}`.
-    suffix: Vec<Vec<Ext>>,
-    round: usize,
-}
-
-impl EqProductOracle {
-    pub fn new(a: Vec<Ext>, omega: Vec<Ext>) -> Self {
-        assert!(a.len().is_power_of_two());
-        let n = omega.len();
-        assert_eq!(a.len(), 1usize << n);
-
-        // Build every suffix `eq(x, (ωᵢ₊₁, ... , ωₙ))` table in one backwards tensor sweep.
-        let mut suffix: Vec<Vec<Ext>> = Vec::with_capacity(n);
-        if n > 0 {
-            suffix.push(vec![Ext::ONE]); // t = n−1: empty suffix
-            for t in (0..n - 1).rev() {
-                let l = omega[t + 1];
-                let prev = suffix.last().unwrap();
-                let mut cur = Vec::with_capacity(prev.len() * 2);
-                for &v in prev {
-                    let hi = v * l;
-                    cur.push(v - hi);
-                    cur.push(hi);
-                }
-                suffix.push(cur);
-            }
-            suffix.reverse();
-        }
-        Self { a, suffix, round: 0 }
-    }
-
-    /// The *linear* factor of the current round polynomial.
-    fn h_evals(&self) -> Ext {
-        // h(X) = Σ_x a(r₁,...,rᵢ₋₁,X, x)·eq(x, (ωᵢ₊₁, ... , ωₙ))
-        // Compute h(0)
-        let table = &self.suffix[self.round];
-        debug_assert_eq!(table.len(), self.a.len() / 2);
-        let mut h0 = Ext::ZERO;
-        for (i, &e) in table.iter().enumerate() {
-            h0 += self.a[2 * i] * e;
-        }
-        h0
-    }
-}
-
-impl SumcheckOracle for EqProductOracle {
-    fn num_rounds(&self) -> usize {
-        self.a.len().trailing_zeros() as usize
-    }
-
-    fn round_degree(&self) -> usize {
-        1
-    }
-
-    fn round_evals(&self) -> Vec<Ext> {
-        let h0 = self.h_evals();
-        vec![h0]
-    }
-
-    fn bind(&mut self, r: Ext) {
-        // Compute the next round polynomial
-        fold_mle(&mut self.a, r);
-        self.round += 1;
-    }
-}
-
 /// Verifier side of one generic sumcheck round
 pub fn verifier_sumcheck_round(claim: Ext, round_evals: &[Ext], r: Ext, round: usize) -> Result<Ext, MlError> {
     if round_evals.is_empty() {
@@ -174,23 +97,6 @@ pub fn verifier_sumcheck_round(claim: Ext, round_evals: &[Ext], r: Ext, round: u
 
     // Compute the next claim `gᵢ(rᵢ)` by Lagrange interpolation at `r`.
     Ok(interpolate_at(&[g0].iter().chain(round_evals.iter()).copied().collect::<Vec<_>>(), r))
-}
-
-/// Verifier side of one [`EqProductOracle`] sumcheck round
-pub fn eq_product_verifier_sumcheck_round(claim: Ext, h0: Ext, l: Ext, r: Ext) -> Result<Ext, MlError> {
-    // gᵢ(0) + gᵢ(1) = eq((r₁,...,rᵢ₋₁), (ω₁,...,ωᵢ₋₁))·eq₁(0, ωᵢ)·hᵢ(0) +
-    //                 eq((r₁,...,rᵢ₋₁), (ω₁,...,ωᵢ₋₁))·eq₁(1, ωᵢ)·hᵢ(1) = prefix·[(1−ωᵢ)·hᵢ(0) + ωᵢ·hᵢ(1)].
-    // gᵢ₋₁(rᵢ₋₁) = eq((r₁,...,rᵢ₋₂), (ω₁,...,ωᵢ₋₂))·eq₁(rᵢ₋₁, ωᵢ)·hᵢ₋₁(rᵢ₋₁) = prefix·hᵢ₋₁(rᵢ₋₁)
-    // ==> hᵢ(1) = 1/(ωᵢ) * (hᵢ₋₁(rᵢ₋₁) - (1−ωᵢ)·hᵢ(0))
-    //
-    // Note: As ωᵢ is random, we can assume w.h.p it is nonzero and invertible.
-
-    let h_prev = claim;
-    let h1 = (h_prev - (Ext::ONE - l) * h0) * l.inverse();
-    let round_evals = [h0, h1];
-    let next_claim = interpolate_at(&round_evals, r);
-
-    Ok(next_claim)
 }
 
 /// Evaluate at `x` the univariate polynomial of degree `≤ d` given by its evaluations at

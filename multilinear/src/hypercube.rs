@@ -17,7 +17,7 @@ pub fn boolean_point(row: u64, n: usize) -> Vec<Ext> {
 /// Evaluate the first variable of a multilinear given in evaluations
 /// form at `r`, halving it in place.
 ///
-/// The evaluation-side counterpart of [`fold_coeffs`].
+/// The evaluation-side counterpart of `fold_coeffs`.
 pub fn fold_mle(evals: &mut Vec<Ext>, r: Ext) {
     debug_assert!(evals.len().is_power_of_two() && evals.len() >= 2);
     let half = evals.len() / 2;
@@ -33,6 +33,7 @@ pub fn fold_mle(evals: &mut Vec<Ext>, r: Ext) {
 /// form at `r`, halving it in place.
 ///
 /// The coefficient-side counterpart of [`fold_mle`].
+#[cfg(test)]
 pub fn fold_coeffs(coeffs: &mut Vec<Ext>, r: Ext) {
     debug_assert!(coeffs.len().is_power_of_two() && coeffs.len() >= 2);
     let half = coeffs.len() / 2;
@@ -58,6 +59,7 @@ pub fn mle_eval_base(evals: &[Goldilocks], point: &[Ext]) -> Ext {
 }
 
 /// Evaluate a multilinear given in coefficient form at `point`.
+#[cfg(test)]
 pub fn monomial_eval(coeffs: &[Ext], point: &[Ext]) -> Ext {
     assert_eq!(coeffs.len(), 1usize << point.len());
     let mut t = coeffs.to_vec();
@@ -69,7 +71,8 @@ pub fn monomial_eval(coeffs: &[Ext], point: &[Ext]) -> Ext {
 
 /// Möbius transform: hypercube evaluations → multilinear monomial coefficients.
 ///
-/// Inverse of [`coeffs_to_values`].
+/// Inverse of `coeffs_to_values`.
+#[cfg(test)]
 pub fn values_to_coeffs<T>(vals: &mut [T])
 where
     T: Copy + core::ops::SubAssign,
@@ -92,7 +95,8 @@ where
 
 /// Zeta transform: multilinear monomial coefficients → hypercube evaluations.
 ///
-/// Inverse of [`values_to_coeffs`].
+/// Inverse of `values_to_coeffs`.
+#[cfg(test)]
 pub fn coeffs_to_values<T>(coeffs: &mut [T])
 where
     T: Copy + core::ops::AddAssign,

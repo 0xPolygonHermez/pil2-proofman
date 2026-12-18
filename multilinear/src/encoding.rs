@@ -128,6 +128,7 @@ pub fn encode_column_ext(vals: &[Ext], log_blowup: usize) -> Vec<Ext> {
 
 /// Evaluate the univariate polynomial with extension-field coefficients
 /// `coeffs` at a base-field point `x`.
+#[cfg(test)]
 pub fn eval_ext_poly_at_base(coeffs: &[Ext], x: Goldilocks) -> Ext {
     // Use the Horner method
     let mut acc = Ext::ZERO;
