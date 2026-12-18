@@ -1,9 +1,8 @@
 //! The witness library of the final SNARK circuit: the `final.so` (`final.dylib` on macOS) that
 //! setup-snark builds from the circuit's circom C++ and `setup/final_snark_circom/`, with its
-//! `final.dat`. Its `getWitness` computes the circuit's witness over BN128's `Fr` from a zkin, a
-//! `nlohmann::json`. The PLONK and FFLONK wraps hand it the recursivef proof
-//! (`proofman::generate_witness_final_snark`); the pilfflonk wrap's witness (`pilfflonk-wrap-witness`)
-//! hands it that proof too, or a zkin read from a file.
+//! `final.dat`. Its `getWitness` computes the circuit's witness over the curve's `Fr` from a zkin, a
+//! `nlohmann::json`. The pilfflonk wrap's witness (`pilfflonk-wrap-witness`) hands it the recursivef
+//! proof, or a zkin read from a file.
 
 use std::ffi::CString;
 use std::os::raw::{c_char, c_void};
@@ -17,6 +16,18 @@ use crate::{GetSizeWitnessFunc, ProofmanError, ProofmanResult};
 /// success, and then `pWitness` holds the witness.
 pub type GetWitnessFinalFunc =
     unsafe extern "C" fn(zkin: *mut c_void, dat_file: *const c_char, witness: *mut c_void, n_mutexes: u64) -> i64;
+
+/// `initWitness(datFile)`: loads the circuit, which the library keeps for its witnesses until this
+/// user's `freeWitness`. 0 on success.
+type InitWitnessFunc = unsafe extern "C" fn(dat_file: *const c_char) -> i64;
+
+/// `prefaultWitness()`: allocates and faults in a witness's buffers, which the library keeps between
+/// witnesses.
+type PrefaultWitnessFunc = unsafe extern "C" fn();
+
+/// `freeWitness()`: ends a user of `initWitness`; the last one frees what the library keeps. The
+/// library is loaded once per process, so its users share it.
+type FreeWitnessFunc = unsafe extern "C" fn();
 
 /// Bytes of a value of the witness: an element of `Fr`, canonical, little-endian.
 pub const FINAL_WITNESS_VALUE_BYTES: usize = 32;
@@ -54,10 +65,32 @@ impl FinalWitnessLibrary {
         // SAFETY: loading the library runs its initializers: it is the circuit's witness code,
         // which setup-snark built.
         let library = unsafe { Library::new(library)? };
-        let dat = CString::new(dat.as_os_str().as_encoded_bytes()).map_err(|_| {
+        let dat_c = CString::new(dat.as_os_str().as_encoded_bytes()).map_err(|_| {
             ProofmanError::InvalidParameters(format!("the dat path {} holds a NUL byte", dat.display()))
         })?;
-        Ok(Self { library, dat })
+        // The circuit, now rather than in the first witness. Libraries built before initWitness load
+        // it in each witness instead.
+        // SAFETY: initWitness(datFile) only reads the path.
+        if let Ok(init_witness) = unsafe { library.get::<InitWitnessFunc>(b"initWitness\0") } {
+            if unsafe { init_witness(dat_c.as_ptr()) } != 0 {
+                // initWitness undid its join, and no Self exists yet: Drop's freeWitness does not run.
+                return Err(ProofmanError::InvalidSetup(format!(
+                    "the final witness library cannot load the circuit of {}",
+                    dat.display()
+                )));
+            }
+        }
+        Ok(Self { library, dat: dat_c })
+    }
+
+    /// A witness's buffers allocated and faulted in now rather than in the next witness: for a user
+    /// that keeps the library for several witnesses, where the library keeps them between witnesses.
+    /// Nothing on libraries built before `prefaultWitness`.
+    pub fn prefault(&self) {
+        // SAFETY: prefaultWitness takes nothing.
+        if let Ok(prefault) = unsafe { self.library.get::<PrefaultWitnessFunc>(b"prefaultWitness\0") } {
+            unsafe { prefault() };
+        }
     }
 
     /// The witness of the circuit for `zkin`: `getSizeWitness()` values,
@@ -86,11 +119,21 @@ impl FinalWitnessLibrary {
     }
 }
 
+impl Drop for FinalWitnessLibrary {
+    // Unloading a C++ library often leaves it loaded, and with it what it keeps between witnesses.
+    fn drop(&mut self) {
+        // SAFETY: freeWitness takes nothing, and frees only once no other user of the library is left.
+        if let Ok(free_witness) = unsafe { self.library.get::<FreeWitnessFunc>(b"freeWitness\0") } {
+            unsafe { free_witness() };
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The errors `proofman::generate_witness_final_snark` has always given: a library that is not
+    /// The errors loading gives: a library that is not
     /// there is an invalid setup, with this message, and a file that is not a library a library
     /// error.
     #[test]

@@ -31,8 +31,8 @@ enum Commands {
     Stats(StatsArgs),
     /// Generate final SNARK setup (recursivef + pilfflonk final by default, or plonk/fflonk).
     SetupSnark(SetupSnarkArgs),
-    /// Set up a BN128 pilout for the pilfflonk backend (one AIR, one instance): write its
-    /// provingKey/.
+    /// Set up a pilout over the build's curve's Fr for the pilfflonk backend (one AIR, one
+    /// instance): write its provingKey/.
     SetupPilfflonk(SetupPilfflonkArgs),
     /// Write the Solidity verifier of an existing pilfflonk vkey (pilfflonk.vkey.json), as
     /// `setup-pilfflonk --solidity` writes it with the key.
@@ -95,11 +95,12 @@ struct SetupArgs {
     #[arg(short = 'o', long)]
     output: Option<String>,
 
+    /// Hash family: blake3.
     #[arg(long, default_value = proofman_common::hash_family::HashFamily::DEFAULT.as_str())]
     hash: proofman_common::hash_family::HashFamily,
 
-    /// Proofs each recursive2 circuit aggregates: 2, 3 or 4. Defaults per hash family --
-    /// 2 for blake3, 3 for poseidon -- see hash_family::default_aggregation_arity.
+    /// Proofs each recursive2 circuit aggregates: 2, 3 or 4. Defaults per hash family (2 for
+    /// blake3) -- see hash_family::default_aggregation_arity.
     #[arg(long)]
     agg_arity: Option<usize>,
 
@@ -204,8 +205,7 @@ struct SetupSnarkArgs {
     #[arg(long)]
     powers_of_tau: Option<String>,
 
-    /// Final SNARK type: pilfflonk (default), plonk or fflonk. PLONK and FFLONK take a key of a
-    /// poseidon family only (setup --hash Poseidon1 or Poseidon2)
+    /// Final SNARK type: pilfflonk, the only one (PLONK and FFLONK are no longer supported)
     #[arg(long, default_value = "pilfflonk")]
     final_snark: String,
 
@@ -233,7 +233,8 @@ struct SetupSnarkArgs {
 
 #[derive(Parser)]
 struct SetupPilfflonkArgs {
-    /// Path to the compiled .pilout file, over BN128
+    /// Path to the compiled .pilout file, over the build's curve's Fr (BLS12-381, or BN254 with the
+    /// `bn254` feature)
     #[arg(short = 'a', long)]
     airout: String,
 
@@ -359,6 +360,7 @@ struct SetupRecursiveTestArgs {
     #[arg(short = 't', long, default_value = "aggregation")]
     r#type: String,
 
+    /// Hash family: blake3.
     #[arg(long, default_value = proofman_common::hash_family::HashFamily::DEFAULT.as_str())]
     hash: proofman_common::hash_family::HashFamily,
 
@@ -418,8 +420,8 @@ struct CompilePilArgs {
     #[arg(short = 'u', long = "fixed-dir")]
     fixed_dir: Option<String>,
 
-    /// The prime field to compile over, passed to pil2com's `--field`: `goldilocks` (default) or
-    /// `bn128`
+    /// The prime field to compile over, passed to pil2com's `--field`: `goldilocks` (default),
+    /// `bls12381` or `bn128`
     #[arg(long = "field")]
     field: Option<String>,
 

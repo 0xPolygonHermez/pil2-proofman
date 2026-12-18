@@ -20,8 +20,8 @@ use std::path::Path;
 use num_bigint::BigUint;
 use pil2_pilout::pilout as pb;
 use pil_info::core::from_pilout::from_pilout;
-use pil_info::{FieldCfg, Opening};
-use proofman_pilfflonk::field::FIELD_BYTES;
+use pil_info::Opening;
+use proofman_pilfflonk::field::FR_BYTES;
 use proofman_pilfflonk::global_info::MAX_NBITS;
 use proofman_pilfflonk::FrBytes;
 
@@ -70,7 +70,7 @@ impl FixedColumns {
     /// length, none for 0). Refuses a column without a value per row, and a value that is not
     /// below `r` (pilfflonk/docs/README.md#what-the-setup-refuses): a pilout over BN128 has none,
     /// and reducing it would hide a compiler bug. `air` must have a power of two of rows, of at
-    /// most `2^28` ([`crate::validate::validate`] checks it).
+    /// most `2^TWO_ADICITY` ([`crate::validate::validate`] checks it).
     pub fn from_air(air: &pb::Air) -> Result<Self, SetupError> {
         let n_bits = n_bits_of(air)?;
         let n_rows = 1usize << n_bits;
@@ -145,7 +145,7 @@ impl FixedColumns {
         let io = SetupError::io(path);
         let file = File::create(path).map_err(SetupError::io(path))?;
         let mut writer = BufWriter::new(file);
-        let mut row = Vec::with_capacity(self.n_columns() * FIELD_BYTES);
+        let mut row = Vec::with_capacity(self.n_columns() * FR_BYTES);
         let result = (0..self.n_rows())
             .try_for_each(|i| {
                 row.clear();
@@ -167,20 +167,20 @@ impl FixedColumns {
         }
         let n_rows = 1usize << n_bits;
         let bytes = std::fs::read(path).map_err(SetupError::io(path))?;
-        let expected = n_rows.checked_mul(n_columns).and_then(|n| n.checked_mul(FIELD_BYTES));
+        let expected = n_rows.checked_mul(n_columns).and_then(|n| n.checked_mul(FR_BYTES));
         let Some(expected) = expected else {
             let reason = format!("{n_columns} columns of {n_rows} rows do not fit in memory");
             return Err(SetupError::ConstFile { path: path.to_path_buf(), reason });
         };
         if bytes.len() != expected {
             let reason = format!(
-                "{} bytes, not the {expected} of {n_columns} columns of {n_rows} rows of {FIELD_BYTES} bytes",
+                "{} bytes, not the {expected} of {n_columns} columns of {n_rows} rows of {FR_BYTES} bytes",
                 bytes.len()
             );
             return Err(SetupError::ConstFile { path: path.to_path_buf(), reason });
         }
         let mut columns = vec![Vec::with_capacity(n_rows); n_columns];
-        for (index, le) in bytes.as_chunks::<FIELD_BYTES>().0.iter().enumerate() {
+        for (index, le) in bytes.as_chunks::<FR_BYTES>().0.iter().enumerate() {
             let value = FrBytes::from_le_bytes(*le).map_err(|_| SetupError::ConstFile {
                 path: path.to_path_buf(),
                 reason: format!(
@@ -211,7 +211,7 @@ impl FixedColumns {
         let name = air.name.as_deref().unwrap_or_default();
         let path = dir.join(format!("{name}.fixed"));
         let n_rows = 1usize << n_bits;
-        let column_bytes = n_rows * FIELD_BYTES;
+        let column_bytes = n_rows * FR_BYTES;
         let len = std::fs::metadata(&path).map_err(SetupError::io(&path))?.len();
         if len % column_bytes as u64 == 0 && len < (n_columns * column_bytes) as u64 {
             let reason = format!(
@@ -236,7 +236,7 @@ impl FixedColumns {
     }
 }
 
-/// `log2(N)` of `air`, which must have a power of two of rows, of at most `2^28`.
+/// `log2(N)` of `air`, which must have a power of two of rows, of at most `2^TWO_ADICITY`.
 fn n_bits_of(air: &pb::Air) -> Result<u64, SetupError> {
     let num_rows = air.num_rows.unwrap_or(0);
     if !num_rows.is_power_of_two() || u64::from(num_rows.trailing_zeros()) > MAX_NBITS {
@@ -268,7 +268,7 @@ fn decode_column(column: usize, col: &pb::FixedCol, n_rows: usize) -> Result<Vec
 /// `pilout`, from the core's fixed columns (the symbols expanded as `constPolsMap` has them). The
 /// core refuses a column without its one symbol.
 fn column_names(pilout: &pb::PilOut, air: ValidAir<'_>) -> Result<Vec<Option<(String, usize)>>, SetupError> {
-    let cs = from_pilout(pilout, air.airgroup_id, air.air_id, &FieldCfg::bn128(), Opening::Shplonk)
+    let cs = from_pilout(pilout, air.airgroup_id, air.air_id, &crate::passes::field(), Opening::Shplonk)
         .map_err(|e| SetupError::InvalidPilout(e.to_string()))?;
     let mut columns = cs.fixed;
     columns.sort_by_key(|c| c.id);
@@ -321,10 +321,10 @@ fn place_external(
 /// if it is not below `r`.
 fn decode_pilout_value(bytes: &[u8]) -> Option<FrBytes> {
     let significant = &bytes[bytes.iter().position(|&b| b != 0).unwrap_or(bytes.len())..];
-    if significant.len() > FIELD_BYTES {
+    if significant.len() > FR_BYTES {
         return None;
     }
-    let mut le = [0u8; FIELD_BYTES];
+    let mut le = [0u8; FR_BYTES];
     for (to, from) in le.iter_mut().zip(significant.iter().rev()) {
         *to = *from;
     }

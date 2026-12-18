@@ -23,9 +23,6 @@
 
 import { PilFflonkInputError } from "./elements.js";
 
-// The 2-adicity of r - 1, the largest nBits (global_info.rs, MAX_NBITS).
-export const MAX_NBITS = 28;
-
 function log(logger, message) {
     if (logger) logger.info(message);
 }
@@ -35,15 +32,15 @@ function gcd(a, b) {
     return a;
 }
 
-// 5^((r-1)/n), a primitive n-th root of unity for n (a bigint) dividing r - 1: w_k for n = k, ω_N
-// for n = N and ω_{kN} for n = kN (pilfflonk/docs/protocol.md#roots). 5 is the smallest quadratic
-// non-residue, the generator ffiasm's FFT and ffjavascript raise, so ω_N generates the H they use.
+// g^((r-1)/n), a primitive n-th root of unity for n (a bigint) dividing r - 1: w_k for n = k, ω_N
+// for n = N and ω_{kN} for n = kN (pilfflonk/docs/protocol.md#roots). g is the curve's
+// rootGenerator (curves.js), a generator of Fr*, so ω_N generates the H the prover uses.
 export function rootOfUnity(curve, n) {
     const order = curve.r - 1n;
     if (order % n !== 0n) {
         throw new PilFflonkInputError(`there is no root of unity of order ${n}: it does not divide r - 1`);
     }
-    return curve.Fr.exp(curve.Fr.e(5), order / n);
+    return curve.Fr.exp(curve.Fr.e(curve.pilfflonk.rootGenerator), order / n);
 }
 
 // base^s, the inverse of base^|s| for s < 0.
@@ -64,14 +61,15 @@ function isPoint(group, p) {
 }
 
 // The layout the roots derive from, as the prover refuses it (ShplonkProver's constructor): every
-// k divides r - 1 with kN within 2^28, the offsets of an f are distinct rows below N in absolute
+// k divides r - 1 with kN within 2^twoAdicity, the offsets of an f are distinct rows below N in absolute
 // value, and powerW is the lcm of every k.
 export function checkLayout(curve, { nBits, powerW, f }) {
     const fail = (message) => {
         throw new PilFflonkInputError(`SHPLONK layout: ${message}`);
     };
-    if (!Number.isSafeInteger(nBits) || nBits < 0 || nBits > MAX_NBITS) {
-        fail(`nBits = ${nBits} is not an integer between 0 and ${MAX_NBITS}, the 2-adicity of r - 1`);
+    const maxNBits = curve.pilfflonk.twoAdicity;
+    if (!Number.isSafeInteger(nBits) || nBits < 0 || nBits > maxNBits) {
+        fail(`nBits = ${nBits} is not an integer between 0 and ${maxNBits}, the 2-adicity of r - 1`);
     }
     const N = 2 ** nBits;
     if (!Array.isArray(f) || f.length === 0) fail("no polynomials to open");

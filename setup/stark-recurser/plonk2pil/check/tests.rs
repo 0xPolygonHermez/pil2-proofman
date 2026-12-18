@@ -144,7 +144,7 @@ impl<F: PlonkField> Air<F> {
         for (c, vals) in fill_values::<F>(&g, base).unwrap() {
             vals.iter().enumerate().for_each(|(i, v)| self.set(&c, base + i, *v));
         }
-        if g.name.starts_with("Blake3Compress") && self.template.file == "blake3_bn128/wrap" {
+        if g.name.starts_with("Blake3Compress") && self.template.file == "blake3_wrap/wrap" {
             mul_of::<F>().into_iter().enumerate().for_each(|(i, v)| self.set("MSG_MUL", base + i, v));
         }
         // a constraint that reads the anchor and every bound column (tier C)
@@ -215,7 +215,9 @@ impl<F: PlonkField> Air<F> {
         };
         let (field, opening) = match F::PRIME {
             R1csPrime::Goldilocks => (FieldCfg::goldilocks(), Opening::Deep),
-            R1csPrime::Bn128 => (FieldCfg::bn128(), Opening::Shplonk),
+            prime @ (R1csPrime::Bn128 | R1csPrime::Bls12381) => {
+                (FieldCfg::prime(num_bigint::BigUint::from_bytes_le(&prime.modulus_le())), Opening::Shplonk)
+            }
         };
         let every = |e: Expr| Constraint { e, boundary: Boundary::EveryRow, label: String::new() };
         let cs = ConstraintSystem {
@@ -291,7 +293,7 @@ fn tampered<F: PlonkField>(air: &Air<F>, f: impl FnOnce(&mut Air<F>)) -> CheckEr
 }
 
 fn plonk_air() -> Air<Goldilocks> {
-    Air::new(8, CONN, "poseidon2/aggregator", &[]).plonk(0)
+    Air::new(8, CONN, "blake3/aggregator", &[("LANES", 1)]).plonk(0)
 }
 
 #[test]
@@ -319,19 +321,6 @@ fn a_cut_copy_or_a_wrong_addition_hint_is_rejected() {
 }
 
 #[test]
-fn a_poseidon_band_is_located_and_its_anchor_checked() {
-    let air = Air::<Goldilocks>::new(16, 16, "poseidon2/aggregator", &[]).gate("Poseidon2_16", 0, vec![]).plonk(8);
-    assert_eq!(air.check().unwrap().gates.bands, 1);
-    let e = tampered(&air, |a| {
-        a.set("POSEIDONSPONGE", 0, Goldilocks::ZERO);
-        a.set("POSEIDONSPONGE", 1, Goldilocks::ONE);
-    });
-    assert!(matches!(e, CheckError::GateNotFound { .. }), "{e}");
-    let e = tampered(&air, |a| a.set("POSEIDON_FINAL", 4, Goldilocks::ZERO));
-    assert!(matches!(e, CheckError::FixedPattern { .. }), "{e}");
-}
-
-#[test]
 fn a_blake3_block_is_located_and_its_flags_checked() {
     let flags = vec![k::<Goldilocks>(3), Goldilocks::ZERO];
     let air = Air::new(64, 18, "blake3/aggregator", &[("LANES", 1)]).gate("Blake3Compress/chunk", 0, flags).plonk(58);
@@ -344,50 +333,9 @@ fn a_blake3_block_is_located_and_its_flags_checked() {
 }
 
 #[test]
-fn two_uses_sharing_an_unbound_signal_are_rejected() {
-    // EvPol4 binds 21 of its 27 signals; a second use on the same cells shares the other 6
-    let air = Air::<Goldilocks>::new(8, 21, "poseidon2/aggregator", &[]).gate("EvPol4", 0, vec![]).plonk(4);
-    assert_eq!(air.check().unwrap().gates.uses, 1);
-    let e = tampered(&air, |a| {
-        let uses = &mut a.gates[0].1;
-        uses.push(uses[0].clone());
-    });
-    assert!(matches!(&e, CheckError::GateParam { why, .. } if why.contains("shared")), "{e}");
-}
-
-#[test]
-fn range_check_is_exactly_one_on_located_num2bytes_rows() {
-    let mut air = Air::<Bn128>::new(16, 6, "poseidon_bn128/wrap", &[]).gate("Num2Bytes", 4, vec![k(80)]).plonk(8);
-    let mut w = Bn128::ONE;
-    for j in 0..5 {
-        air.set(&format!("K[{j}]"), 4, w);
-        w *= k(1 << 16);
-    }
-    assert_eq!(air.check().unwrap().gates.uses, 1);
-    // RANGE_CHECK is the lookup's selector: −1 on a spare row would cancel a real row's term
-    for (row, v) in [(12, -Bn128::ONE), (4, k(2))] {
-        let e = tampered(&air, |a| a.set("RANGE_CHECK", row, v));
-        assert!(matches!(&e, CheckError::FixedPattern { column, .. } if column == "RANGE_CHECK"), "{row}: {e}");
-    }
-}
-
-#[test]
-fn the_poseidon_wrap_checks_k_and_the_range_table() {
-    let mut air = Air::<Bn128>::new(128, 5, "poseidon_bn128/wrap", &[]).gate("PoseidonT", 8, vec![k(5)]).plonk(100);
-    for r in 0..128 {
-        air.set("RANGE", r, k(r as u64));
-    }
-    assert_eq!(air.check().unwrap().gates.bands, 1);
-    let e = tampered(&air, |a| a.set("K[2]", 15, k(1)));
-    assert!(matches!(&e, CheckError::FixedPattern { column, .. } if column == "K[2]"), "{e}");
-    let e = tampered(&air, |a| a.set("RANGE", 3, k(4)));
-    assert!(matches!(&e, CheckError::FixedPattern { column, .. } if column == "RANGE"), "{e}");
-}
-
-#[test]
 fn the_blake3_wrap_checks_its_message_bus_and_iv() {
     let params = vec![k::<Bn128>(4), Bn128::ONE];
-    let air = Air::new(128, 13, "blake3_bn128/wrap", &[]).gate("Blake3Compress/parent", 64, params).plonk(0);
+    let air = Air::new(128, 13, "blake3_wrap/wrap", &[]).gate("Blake3Compress/parent", 64, params).plonk(0);
     assert_eq!(air.check().unwrap().gates.bands, 1);
     for (col, row) in [("MSG_KEY_X", 64 + 9), ("MSG_MUL", 10), ("FF_IV[0]", 64 + 61)] {
         let e = tampered(&air, |a| a.set(col, row, k(99)));
@@ -400,7 +348,7 @@ fn the_blake3_wrap_checks_its_message_bus_and_iv() {
 fn blake3_wrap_range_check_shares_a_block() {
     let parent = || vec![k::<Bn128>(4), Bn128::ONE];
     // width 18: the three range-check slots
-    let air = Air::new(128, 18, "blake3_bn128/wrap", &[]).gate("Blake3Compress/parent", 0, parent());
+    let air = Air::new(128, 18, "blake3_wrap/wrap", &[]).gate("Blake3Compress/parent", 0, parent());
     let mut air = air.gate("Num2Bytes", 8, vec![k(80)]).plonk(64);
     let mut w = Bn128::ONE;
     for j in 0..5 {
@@ -414,7 +362,7 @@ fn blake3_wrap_range_check_shares_a_block() {
         assert!(matches!(&e, CheckError::FixedPattern { column, .. } if column == "RANGE_CHECK"), "{row}: {e}");
     }
     // a second block inside the first (placed first, so the first's constants stand)
-    let air = Air::new(128, 18, "blake3_bn128/wrap", &[]).gate("Blake3Compress/parent", 32, parent());
+    let air = Air::new(128, 18, "blake3_wrap/wrap", &[]).gate("Blake3Compress/parent", 32, parent());
     let e = air.gate("Blake3Compress/parent", 0, parent()).plonk(64).check().unwrap_err();
     assert!(matches!(&e, CheckError::FixedPattern { why, .. } if why == "two bands overlap"), "{e}");
 }

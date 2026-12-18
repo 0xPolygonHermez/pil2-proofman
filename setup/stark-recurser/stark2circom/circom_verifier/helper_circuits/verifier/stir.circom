@@ -479,7 +479,7 @@ template StirFinalCheck(t, F) {
     Flat inputs (offsets in proof_shape.circom): vals = every round's opened cosets, siblings = rounds
     >= 1's Merkle paths, hints = per round r < M - 1 its Ans then its shake coefficients.
 */
-template StirVerifyRounds(arity, lastLevels, stirM, STIR_LOG_DOMAIN_SIZES, STIR_FOLDING_FACTORS, STIR_NUM_QUERIES, STIR_GRINDING_BITS, stirFinalBits) {
+template StirVerifyRounds(arity, lastLevels, stirM, STIR_LOG_DOMAIN_SIZES, STIR_FOLDING_FACTORS, STIR_NUM_QUERIES, STIR_GRINDING_BITS, finalPolBits) {
     var M = stirM;
     var LL = lastLevels;
     var wordsPerLevel = siblingWords(arity);
@@ -494,7 +494,7 @@ template StirVerifyRounds(arity, lastLevels, stirM, STIR_LOG_DOMAIN_SIZES, STIR_
     signal input roots[M][4];
     signal input hints[nonEmpty(stir_nHints(1, M, STIR_NUM_QUERIES))][3];
     signal input betas[nonEmpty(M - 1)][3];
-    signal input finalPol[1 << stirFinalBits][3];
+    signal input finalPol[1 << finalPolBits][3];
     signal input {binary} enable;
 
     // Each round instantiates these with its own sizes (mixed component arrays). circom's C++ witness
@@ -583,7 +583,7 @@ template StirVerifyRounds(arity, lastLevels, stirM, STIR_LOG_DOMAIN_SIZES, STIR_
             quot[r].beta <== betas[r];
             quot[r].enable <== enable;
         } else {
-            fin[0] = StirFinalCheck(t, 1 << stirFinalBits);
+            fin[0] = StirFinalCheck(t, 1 << finalPolBits);
             fin[0].gpt <== pts[r].gpt;
             fin[0].foldVals <== fold[r].out;
             fin[0].finalPol <== finalPol;

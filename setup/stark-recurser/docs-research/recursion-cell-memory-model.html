@@ -310,7 +310,7 @@
 
   <footer>
     Hash rules follow <b>pil2-stark verifier_hashes.rs</b> &mdash; pinned against an instrumented native verifier for FRI, a structural mirror of <code>STIR::verify</code> for STIR; memory follows <b>pil::info::get_prover_memory</b>.
-    <br>&middot; digest 4 field elements &middot; extension degree 3 &middot; target 128-bit (JBR) &middot; Merkle arity per hash family &middot; grinding on the slider, starting at <code>hash_family::recursive_grinding_bits</code> (24 blake3, 20 poseidon, blake2b extrapolated to 24).
+    <br>&middot; digest 4 field elements &middot; extension degree 3 &middot; target 128-bit (JBR) &middot; Merkle arity per hash family &middot; grinding on the slider, starting at <code>hash_family::recursive_grinding_bits</code> (24 blake3, blake2b extrapolated to 24).
     <br>&middot; Leaf hashes are block compressions, not rate-limited sponge absorptions: blake3 8 elements per 64-byte block plus a parent per extra 1024-byte chunk, blake2b 16 per 128-byte block, SHA-256 <code>ceil((8w+9)/64)</code> because FIPS appends the terminator and length as message data (one extra block exactly when <code>w mod 8</code> is 0 or 7). Merkle arity follows the block &mdash; blake3 and SHA-256 fold 2 digests per 64B block (binary), blake2b 4 per 128B (quaternary) &mdash; one permutation per node, which for SHA-256 holds only under a domain-separated, length-free node hash; with literal FIPS nodes a 64-byte arity-2 node costs two compressions and that variant is not modelled here.
     <br>&middot; Paths stop at the slider's <code>lastLevelVerification</code>, which counts LEVELS at any arity, so the kept level holds <code>arity^llv</code> nodes; each tree pays its root reduction once, as <code>merkleTreeGL</code> does. <code>generate_stark_struct</code> defaults it to <code>floor(log_arity(16))</code>, but the recursion pins blake3 at 5 (<code>hash_family::recursive_last_level_verification</code>), which is where the slider starts.
     <br>&middot; Query counts come from <code>security::pcs::Fri</code> and a port of <code>security::pcs::Stir</code> &mdash; the same calculators that size proving keys. At powBits 24 / blowup 2 the closed form gives 106, which is what the pipeline generated &mdash; and STIR's <em>t<sub>0</sub></em> is the same 106, since round 0 sees the same rate under the same regime. Only its later rounds collapse (43, 27), because STIR halves the domain while the degree drops by 2<sup>k</sup>, so the rate improves every round (1:2<sup>2</sup>&nbsp;&rarr;&nbsp;2<sup>5</sup>&nbsp;&rarr;&nbsp;2<sup>8</sup>&nbsp;&rarr;&nbsp;2<sup>11</sup>) where FRI's stays pinned.
@@ -375,7 +375,7 @@ const HASHES = {
   // `chunkElems`: blake3 hashes 1024-byte (128-element) chunks and adds one parent
   // compression per extra chunk; blake2b is sequential and has none.
   // `grinding`: hash_family::default_grinding_bits — the prover searches 2^bits, so what a
-  // family affords tracks how fast it hashes; Poseidon takes 16, blake3 24.
+  // family affords tracks how fast it hashes; blake3 takes 24.
   // Where the fitted slopes come from: stage1 = 54k + 20 (the 18-wide plonk band and the 2
   // multiplicity columns are shared), busOps = 28k + 21 -- at k=4 that is 133, im = ceil(130/4)
   // = 33, stage2 = 3*34 = 102, reproducing the measured air above.
@@ -387,7 +387,7 @@ const HASHES = {
   // reads it: generate_stark_struct folds STIR by STIR_FOLD for every family.
   // `terminal` is hash_family::fri_terminal_degree: the family constant both tests stop at, which
   // FRI reads as a DOMAIN size (degree bound = terminal - blowup) and STIR as the degree bound
-  // d_M itself. Only blake3's 7 and poseidon's 5 exist in the repo; blake2b and sha256 have no
+  // d_M itself. Only blake3's 7 exists in the repo; blake2b and sha256 have no
   // family entry at all, so they take the value of the arity they share (arity 2 -> 7, arity 4 -> 5).
   blake3: { label: 'Blake3', block: 8,  chunkElems: 128, arity: 2, clocks: 56, fixed: 44, grinding: 24, recursionLlv: 5,
             fold: 4, terminal: 7, stage1: 54, stage1Base: 20, bus: 28, busBase: 21, degIm: 4, degImBase: 12 },
@@ -655,7 +655,7 @@ function nQueries(n, blowup) {
 // Line-for-line port of setup/pil2-stark/src/types/security/pcs/stir.rs and the
 // JBR regime in security/regimes.rs. Validated against every #[test] in stir.rs:
 // main (2^22, ρ=1/2, k=[3;6], g=16) → t=[228,76,46,33,26,22]; keccakf → 213;
-// poseidon2 → 114; recursive2 → 73; final → 43; each at alpha 0 and 128 bits on
+// rate-1/4 → 114; recursive2 → 73; final → 43; each at alpha 0 and 128 bits on
 // every component. The page and the Rust solver therefore agree by construction,
 // the same way nQueries() agrees with pcs::Fri.
 //
@@ -1031,7 +1031,7 @@ function recParams() {
     // reports nOpeningPoints 67 -- the clock selectors are read with primes at depth 0..55, and
     // each distinct offset is an opening point -- but feeding that here overshoots the measured
     // memory by ~12%. At 4 the model lands at 7.02 GB against the measured 6.81 (+3.1%; 8.20 vs 8.07 at k=5) and
-    // 1.315 against poseidon2's 1.29 (+1.9%), so 4 is what get_prover_memory's term counts.
+    // 1.315 against a second measured key's 1.29 (+1.9%), so 4 is what get_prover_memory's term counts.
     openings: 4, proofs: 2,
     // FRI's uniform fold, for the arity-4 path only; the arity-2 families solve their schedule
     // and STIR folds by STIR_FOLD regardless. See friSteps / stirFoldBits.

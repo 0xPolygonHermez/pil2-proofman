@@ -2,6 +2,7 @@
 #define STARK_INFO_HPP
 
 #include <nlohmann/json.hpp>
+#include <cassert>
 #include <cmath>
 #include <string>
 #include <vector>
@@ -79,7 +80,6 @@ public:
     string verificationHashType;
     uint64_t lastLevelVerification;
     uint64_t merkleTreeArity;
-    bool merkleTreeCustom;
     uint64_t transcriptArity;
     uint64_t grindingBitsQueries = 0; // FRI-only grinding (proof-of-work) budget on the query phase; 0 for STIR (see stir.grindingBitsQueries)
 
@@ -89,16 +89,28 @@ public:
     uint64_t nQueries = 0;
     vector<uint64_t> logDomainSizes;
     StirStruct stir;
+    // FRI's f_M as its coefficients (starkStruct.finalPolCoefs, the recursivef's) or its values.
+    bool finalPolCoefs = false;
+
+    /// What the proof carries of FRI's final polynomial f_M: with finalPolCoefs its d_M = |L_M| /
+    /// blowup coefficients over the final domain's subgroup (the INTT of its values there), as
+    /// STIR's; otherwise its |L_M| values. StarkInfo::load bounds the schedule of the former.
+    uint64_t friFinalPolSize() const {
+        uint64_t last = logDomainSizes.back();
+        if (!finalPolCoefs) return uint64_t(1) << last;
+        uint64_t blowup = nBitsExt - nBits;
+        assert(last >= blowup);
+        return uint64_t(1) << (last - blowup);
+    }
 };
 
 /// Merkle path levels one query publishes: the tree's depth less the levels the published last
 /// level replaces. Saturating, because `lastLevelVerification` can exceed a short tree's height
 /// and every caller works in unsigned arithmetic.
-inline uint64_t merkleProofLevels(uint64_t nBits, uint64_t arity, uint64_t lastLevelVerification, bool bn128)
+inline uint64_t merkleProofLevels(uint64_t nBits, uint64_t arity, uint64_t lastLevelVerification)
 {
     if (nBits == 0) return 0;
-    uint64_t levels = bn128 ? (uint64_t)std::floor((nBits - 1) / std::ceil(std::log2(arity))) + 1
-                            : (uint64_t)std::ceil(nBits / std::log2(arity));
+    uint64_t levels = (uint64_t)std::ceil(nBits / std::log2(arity));
     return levels > lastLevelVerification ? levels - lastLevelVerification : 0;
 }
 

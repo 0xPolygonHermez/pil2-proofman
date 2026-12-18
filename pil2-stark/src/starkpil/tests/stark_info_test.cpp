@@ -37,8 +37,8 @@ TEST(StarkInfoBoundaries, RejectsAnyButEveryRow)
     const std::string head =
         R"({"keyVersion": 2, "nPublics": 0, "nConstants": 0, "nStages": 2, "qDeg": 1, "qDim": 3, "nConstraints": 1,
             "cExpId": 0, "starkStruct": {"nBits": 3, "nBitsExt": 4, "verificationHashType": "GL", "merkleTreeArity": 4,
-            "transcriptArity": 4, "merkleTreeCustom": true, "lastLevelVerification": 0, "numQueries": 1,
-            "logDomainSizes": [4]}, "boundaries": )";
+            "transcriptArity": 4, "lastLevelVerification": 0, "numQueries": 1,
+            "logDomainSizes": [4], "logDegrees": [3]}, "boundaries": )";
     expectRejected(head + R"([{"name": "firstRow"}]})", "everyRow boundary only");
     expectRejected(head + R"([{"name": "everyRow"}, {"name": "lastRow"}]})", "everyRow boundary only");
     expectRejected(head + R"(["everyRow"]})", "everyRow boundary only");

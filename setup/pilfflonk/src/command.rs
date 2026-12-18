@@ -38,7 +38,6 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use pil2_pilout::pilout as pb;
 use pil_info::output::global_constraints::build_global_constraints_json;
-use pil_info::FieldCfg;
 use prost::Message;
 use proofman_pilfflonk::global_info::{GLOBAL_CONSTRAINTS_FILE, GLOBAL_INFO_FILE};
 use proofman_pilfflonk::json::to_json_string;
@@ -73,7 +72,7 @@ pub const DEFAULT_MAX_Q_DEGREE: u64 = 0;
 /// The arguments of `setup-pilfflonk` (pilfflonk/docs/README.md#setup-pilfflonk).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SetupPilfflonkOptions {
-    /// `-a`: the pilout, compiled over BN128.
+    /// `-a`: the pilout, compiled over the curve's Fr.
     pub airout_path: PathBuf,
     /// `-b`: the build directory, where `provingKey/` goes.
     pub build_dir: PathBuf,
@@ -282,7 +281,7 @@ where
     tracing::info!("wrote {}", bin_path.display());
     // No global constraint (pilfflonk/docs/formats.md#globalconstraints): the file has none, and
     // the global hints the setup ignores.
-    let global_constraints = build_global_constraints_json(&pilout, &FieldCfg::bn128()).with_context(refused)?;
+    let global_constraints = build_global_constraints_json(&pilout, &crate::passes::field()).with_context(refused)?;
     write_text(&proving_key.join(GLOBAL_CONSTRAINTS_FILE), &to_json_string(&global_constraints)?)?;
 
     // Last, the vkey (pilfflonk/docs/formats.md#vkey), with [τ]₂ of the SRS and the fixed

@@ -35,19 +35,21 @@ impl ProofInput {
 }
 
 /// The verifier's inputs in `Proofs::proof2pointer` order (publics and proof values, which the proof
-/// does not carry, where the circuits wire them). A BN128 STARK has single-element roots and Poseidon
-/// paths. The one validation of the Merkle arity and the low-degree schedule.
+/// does not carry, where the circuits wire them). The one validation of the Merkle arity and the
+/// low-degree schedule.
 pub fn proof_inputs(si: &StarkInfo) -> Result<Vec<ProofInput>, String> {
     let ss = &si.stark_struct;
-    let bn128 = ss.verification_hash_type == "BN128";
+    if ss.verification_hash_type == "BN128" {
+        return Err("BN128 STARKs are no longer supported".into());
+    }
     let arity = ss.merkle_tree_arity;
     if arity < 2 || !arity.is_power_of_two() {
         return Err(format!("merkleTreeArity {arity} is not a power of two"));
     }
     let ll = ss.last_level_verification;
     let nodes = u32::try_from(ll).ok().and_then(|l| arity.checked_pow(l)).ok_or("lastLevelVerification too large")?;
-    let (root, sib_w) = if bn128 { (vec![], arity) } else { (vec![4], (arity - 1) * 4) };
-    let last = if bn128 { vec![nodes] } else { vec![nodes, 4] };
+    let (root, sib_w) = (vec![4], (arity - 1) * 4);
+    let last = vec![nodes, 4];
     let mut v = Inputs { v: Vec::new(), arity, ll, sib_w, last };
 
     let len = |m: &Option<Vec<PolMap>>| m.as_ref().map_or(0, Vec::len) as u64;
@@ -70,7 +72,6 @@ pub fn proof_inputs(si: &StarkInfo) -> Result<Vec<ProofInput>, String> {
         return Err(format!("a low-degree domain past 2^32: {logs:?}"));
     }
     let (l0, nq) = match &ss.low_degree_test {
-        LowDegreeTest::Stir(_) if bn128 => return Err("STIR is not supported for BN128 proofs".into()),
         LowDegreeTest::Stir(st) => {
             let m = st.num_iterations();
             let lens = [st.log_domain_sizes.len(), st.log_degrees.len(), st.num_queries.len() + 1];
@@ -131,7 +132,8 @@ pub fn proof_inputs(si: &StarkInfo) -> Result<Vec<ProofInput>, String> {
             for f in 1..steps.len() {
                 v.tree(&format!("s{f}_"), "", 3 << (steps[f - 1] - steps[f]), nq, steps[f], Origin::Proof);
             }
-            v.push("finalPol".into(), vec![1 << steps[steps.len() - 1], 3], Origin::Proof);
+            // the final polynomial: its coefficients with finalPolCoefs, else its values
+            v.push("finalPol".into(), vec![1 << fri.final_pol_bits(), 3], Origin::Proof);
             let nonce = if fri.grinding_bits_queries > 0 { Origin::Proof } else { Origin::Unread };
             v.push("nonce".into(), vec![], nonce);
         }
@@ -209,7 +211,7 @@ mod tests {
         use proofman_verifier::{parse_stir_section, stir_section_size_words, LowDegreeLayout};
 
         let fri = stark_info(json!({
-            "numQueries": 5, "grindingBitsQueries": 0, "foldingFactors": [], "logDegrees": [], "logDomainSizes": [10, 7, 4]
+            "numQueries": 5, "grindingBitsQueries": 0, "foldingFactors": [], "logDegrees": [8, 5, 2], "logDomainSizes": [10, 7, 4]
         }));
         let layout = fri.proof_layout();
         let n = layout.flat_proof_words();
@@ -219,8 +221,11 @@ mod tests {
         assert_eq!(unread, ["s0_siblings2", "s0_last_levels2", "nonce"]);
         // Roots, evals, the stage trees (a FRI of no folds: they, the final polynomial and the nonce), the folds.
         assert_eq!(offset(&fri, "evals"), 4 * (layout.n_stages as usize + 1));
-        let no_folds = ProofLayout { ldt: LowDegreeLayout::Fri { steps: vec![10], n_queries: 5 }, ..layout.clone() };
-        assert_eq!(offset(&fri, "s1_root"), no_folds.flat_proof_words() - (3 << 10) - 1);
+        let no_folds = ProofLayout {
+            ldt: LowDegreeLayout::Fri { steps: vec![10], n_queries: 5, final_pol_bits: 8 },
+            ..layout.clone()
+        };
+        assert_eq!(offset(&fri, "s1_root"), no_folds.flat_proof_words() - (3 << 8) - 1);
         assert_eq!((offset(&fri, "finalPol"), offset(&fri, "nonce")), (n - (3 << 4) - 1, n - 1));
 
         let stir = stark_info(json!({

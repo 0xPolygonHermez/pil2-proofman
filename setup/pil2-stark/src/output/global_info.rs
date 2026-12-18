@@ -263,7 +263,7 @@ mod agg_arity_tests {
                 &pilout,
                 "t",
                 &settings,
-                HashFamily::Poseidon2,
+                HashFamily::Blake3,
                 arity,
                 true,
                 None,
@@ -279,14 +279,14 @@ mod agg_arity_tests {
         let pilout = PiloutCore::header_of(&pb::PilOut::default()).unwrap();
         let settings = StarkStructsConfig::default();
         let v =
-            super::global_info_json(&pilout, "t", &settings, HashFamily::Poseidon2, 3, true, None, &Default::default())
+            super::global_info_json(&pilout, "t", &settings, HashFamily::Blake3, 3, true, None, &Default::default())
                 .unwrap();
         assert!(v.get("setupVersion").is_none());
         let v = super::global_info_json(
             &pilout,
             "t",
             &settings,
-            HashFamily::Poseidon2,
+            HashFamily::Blake3,
             3,
             true,
             Some("1.4.0"),
@@ -324,7 +324,7 @@ mod tests {
 
         let build_dir = "/tmp/r39_test_global_info";
         let _ = std::fs::remove_dir_all(build_dir);
-        write_global_info(&pilout, &pilout_name, build_dir, &settings_map, HashFamily::Poseidon2, 3, true).unwrap();
+        write_global_info(&pilout, &pilout_name, build_dir, &settings_map, HashFamily::Blake3, 3, true).unwrap();
 
         let gi_str = std::fs::read_to_string(format!("{}/provingKey/pilout.globalInfo.json", build_dir)).unwrap();
         let gi: serde_json::Value = serde_json::from_str(&gi_str).unwrap();

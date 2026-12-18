@@ -234,8 +234,8 @@ GlobalInfo GlobalInfo::parse(const std::string &text) {
     if (globalInfo.u64(field(j, "formatVersion", ""), "formatVersion") != 1) {
         globalInfo.fail("formatVersion", "must be 1, the version this prover reads");
     }
-    if (globalInfo.str(field(j, "field", ""), "field") != "bn128") {
-        globalInfo.fail("field", "must be \"bn128\"");
+    if (globalInfo.str(field(j, "field", ""), "field") != Curve::FIELD_NAME) {
+        globalInfo.fail("field", std::string("must be \"") + Curve::FIELD_NAME + "\"");
     }
 
     GlobalInfo info;
@@ -488,7 +488,7 @@ std::vector<StdHint> stdHintsOf(const ExpressionsBin &bin, const PilfflonkInfo &
 AirDegrees airDegrees(const PilfflonkInfo &info, const std::string &name) {
     AirDegrees d{};
     if (info.nBits > MAX_NBITS_EXT) {
-        throw FormatError(name + ": nBits = " + std::to_string(info.nBits) + " exceeds 28");
+        throw FormatError(name + ": nBits = " + std::to_string(info.nBits) + " exceeds " + std::to_string(MAX_NBITS_EXT));
     }
     d.n = uint64_t(1) << info.nBits;
     for (const LayoutEntry &f : info.layout) {
@@ -496,8 +496,8 @@ AirDegrees airDegrees(const PilfflonkInfo &info, const std::string &name) {
             d.maxOpenings = std::max<uint64_t>(d.maxOpenings, f.offsets.size());
         }
     }
-    // qDeg·N + (qDeg+1)·|O|_max + 1 <= (2·qDeg + 1)·2^28 + 1, with N <= 2^28 and |O|_max <= N: below
-    // 2^63 if qDeg < 2^34. A larger qDeg has an extended domain above 2^28 anyway.
+    // qDeg·N + (qDeg+1)·|O|_max + 1 <= (2·qDeg + 1)·2^32 + 1, with N <= 2^TWO_ADICITY <= 2^32 and
+    // |O|_max <= N: below 2^63 if qDeg < 2^30. A larger qDeg has an extended domain above 2^32 anyway.
     const uint64_t max = std::numeric_limits<uint64_t>::max();
     if (info.qDeg > (max >> (MAX_NBITS_EXT + 2)) || d.maxOpenings > d.n) {
         throw FormatError(name + ": qDeg = " + std::to_string(info.qDeg) + " and |O|max = " +
@@ -507,8 +507,8 @@ AirDegrees airDegrees(const PilfflonkInfo &info, const std::string &name) {
     d.nBitsExt = ceilLog2(std::max(d.qCoefficients, d.n + d.maxOpenings + 1));
     if (d.nBitsExt > MAX_NBITS_EXT) {
         throw FormatError(name + ": the extended domain has 2^" + std::to_string(d.nBitsExt) +
-                          " points, and BN128's roots of unity allow at most 2^28 "
-                          "(pilfflonk/docs/protocol.md#degrees)");
+                          " points, and " + Curve::NAME + "'s roots of unity allow at most 2^" +
+                          std::to_string(MAX_NBITS_EXT) + " (pilfflonk/docs/protocol.md#degrees)");
     }
 
     // The pieces of Q. maxQDegree < qDeg when it splits Q, so (m − 1)·qStride < qDeg·N < qCoefficients:
@@ -788,7 +788,7 @@ void AirKey::loadFixed(const ConstantsSource &constants, GpuKey *gpu) {
     }
     fixedPolys.reserve(nConstants);
     for (uint64_t c = 0; c < nConstants; ++c) {
-        fixedPolys.emplace_back(Poly::fromReservedBuffer(AltBn128::Engine::engine, coefs + c * N, N));
+        fixedPolys.emplace_back(Poly::fromReservedBuffer(Curve::Engine::engine, coefs + c * N, N));
     }
     fixedCoefs = std::move(owned);
 }
@@ -932,7 +932,7 @@ std::vector<uint8_t> fixedCoefficientsOf(const uint8_t *constants, uint64_t byte
 #pragma omp parallel for
     for (uint64_t i = 0; i < total; ++i) {
         FrElement canonical;
-        AltBn128::Engine::engine.fr.fromMontgomery(canonical, coefs[i]);
+        Curve::Engine::engine.fr.fromMontgomery(canonical, coefs[i]);
         std::memcpy(out.data() + i * FR_BYTES, &canonical, FR_BYTES);
     }
     return out;
@@ -1201,7 +1201,8 @@ void ProvingKey::precompute(const std::string &dir, const KeyDigest &digest) {
         }
     }
     const std::string srsPath = srsPathOf(dir, info);
-    writeShiftSums(shiftSumsPathOf(dir, info), shiftSums(Srs::load(srsPath), lengths), digest);
+    // The setup wrote it from a checked ptau just before.
+    writeShiftSums(shiftSumsPathOf(dir, info), shiftSums(Srs::load(srsPath, false), lengths), digest);
 }
 
 DeviceBytes ProvingKey::requiredDeviceBytes(const std::string &dir) {

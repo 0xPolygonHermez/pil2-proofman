@@ -7,6 +7,9 @@
 //! the C++ tests check (`make -C pil2-stark pilfflonk_test`), and the end-to-end tests verify the
 //! proofs made with them.
 
+// Its points and encodings are BN254's (pil-fflonk's); BLS12-381's SRS is checked by the C++ tests.
+#![cfg(feature = "bn254")]
+
 #[path = "../../../pilfflonk/tests/data/ptau.rs"]
 mod ptau;
 

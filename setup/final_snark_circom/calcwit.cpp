@@ -23,19 +23,20 @@ u64 fnv1a(std::string s) {
   return hash;
 }
 
-Circom_CalcWit::Circom_CalcWit (Circom_Circuit *aCircuit, uint maxTh) {
+Circom_CalcWit::Circom_CalcWit (Circom_Circuit *aCircuit, uint maxTh, Circom_Buffers buffers) {
   circuit = aCircuit;
   inputSignalAssignedCounter = get_main_input_signal_no();
   inputSignalAssigned = new bool[inputSignalAssignedCounter];
   for (int i = 0; i< inputSignalAssignedCounter; i++) {
     inputSignalAssigned[i] = false;
   }
-  signalValues = new FrElement[get_total_signal_no()];
+  signalValues = buffers.signalValues ? buffers.signalValues : new FrElement[get_total_signal_no()];
   Fr_str2element(&signalValues[0], "1", 10);
-  componentMemory = new Circom_Component[get_number_of_components()];
+  componentMemory = buffers.componentMemory ? buffers.componentMemory : new Circom_Component[get_number_of_components()];
   circuitConstants = circuit ->circuitConstants;
   templateInsId2IOSignalInfo = circuit -> templateInsId2IOSignalInfo;
   busInsId2FieldInfo = circuit -> busInsId2FieldInfo;
+  listOfTemplateMessages = nullptr;
 
   maxThread = maxTh;
 
@@ -44,17 +45,31 @@ Circom_CalcWit::Circom_CalcWit (Circom_Circuit *aCircuit, uint maxTh) {
 
 }
 
-Circom_CalcWit::~Circom_CalcWit() {
-  Circom_Component &main = componentMemory[0];
-  delete[] main.subcomponents;
-  delete[] main.subcomponentsParallel;
-  delete[] main.outputIsSet;
-  delete[] main.mutexes;
-  delete[] main.cvs;
-  delete[] main.sbct;
+// The arrays of main, the one component the generated code does not release.
+static void releaseMain(Circom_Component &main) {
+  delete[] main.subcomponents;         main.subcomponents = NULL;
+  delete[] main.subcomponentsParallel; main.subcomponentsParallel = NULL;
+  delete[] main.outputIsSet;           main.outputIsSet = NULL;
+  delete[] main.mutexes;               main.mutexes = NULL;
+  delete[] main.cvs;                   main.cvs = NULL;
+  delete[] main.sbct;                  main.sbct = NULL;
+}
 
-  delete[] componentMemory;
-  delete[] signalValues;
+Circom_Buffers Circom_CalcWit::release() {
+  releaseMain(componentMemory[0]);
+  Circom_Buffers buffers{signalValues, componentMemory};
+  signalValues = nullptr;
+  componentMemory = nullptr;
+  return buffers;
+}
+
+void freeBuffers(Circom_Buffers buffers) {
+  delete[] buffers.componentMemory;
+  delete[] buffers.signalValues;
+}
+
+Circom_CalcWit::~Circom_CalcWit() {
+  if (componentMemory) freeBuffers(release());
   delete[] inputSignalAssigned;
 }
 

@@ -1,7 +1,7 @@
 //! Per-air stark verifier circom generator (port of `pil2circom.js`).
 //!
 //! Generates a `stark_verifier.circom` from `starkInfo` + `verifierInfo`.
-//! Supports GL (Poseidon1, Poseidon2, blake3) and BN128 (Poseidon, or blake3 over a GL STARK) verifiers.
+//! Supports GL (blake3) and BN128 (blake3 over a GL STARK) verifiers.
 //!
 //! Both are the static library `helper_circuits/verifier/` (`StarkVerifierGL(k)`, `StarkVerifierBN128(k)`)
 //! plus per key only data and constraints: `lib_gl` (FRI or STIR) and `lib_bn128` (FRI, Goldilocks
@@ -11,8 +11,8 @@
 //!
 //! Entry points:
 //! - [`gen_stark_verifier`]         — dispatches by `verificationHashType`
-//! - [`gen_stark_verifier_gl`]      — Goldilocks (Poseidon1, Poseidon2 or blake3, selected by `opts.hash`)
-//! - [`gen_stark_verifier_bn128`]   — BN128 hash
+//! - [`gen_stark_verifier_gl`]      — Goldilocks (blake3, `opts.hash`)
+//! - [`gen_stark_verifier_bn128_blake3`] — the BN128 verifier of a blake3 recursivef
 
 pub(crate) mod gl_field;
 pub(crate) mod lib_bn128;
@@ -29,7 +29,6 @@ use pil_info::FieldCfg;
 use serde_json::Value;
 
 pub(crate) use lib_gl::{gen_stark_verifier_gl, key_suffix};
-pub(crate) use lib_bn128::gen_stark_verifier_bn128;
 pub use lib_bn128::gen_stark_verifier_bn128_blake3;
 pub use lib_params::KeyData;
 
@@ -62,8 +61,7 @@ impl Default for Pil2CircomOptions {
     }
 }
 
-/// Generate a stark verifier circom (GL or BN128, selected by
-/// `stark_info.starkStruct.verificationHashType`).
+/// Generate the Goldilocks stark verifier circom (`verificationHashType` GL).
 ///
 /// Pass `const_root = None` when `opts.verkey_input` is `true`.
 pub fn gen_stark_verifier(
@@ -75,7 +73,6 @@ pub fn gen_stark_verifier(
     let hash_type = stark_info["starkStruct"]["verificationHashType"].as_str();
     match hash_type.context("starkStruct.verificationHashType missing")? {
         "GL" => gen_stark_verifier_gl(const_root, stark_info, verifier_info, opts),
-        "BN128" => gen_stark_verifier_bn128(const_root, stark_info, verifier_info, opts),
         other => bail!("gen_stark_verifier: unsupported hash type '{other}'"),
     }
 }

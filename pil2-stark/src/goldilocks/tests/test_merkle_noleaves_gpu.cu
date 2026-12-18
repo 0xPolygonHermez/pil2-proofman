@@ -4,8 +4,6 @@
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <vector>
-#include "../src/poseidon2_goldilocks.cuh"
-#include "../src/poseidon_goldilocks.cuh"
 #include "../src/blake3_goldilocks.cuh"
 #include "../src/goldilocks_tooling.hpp"
 #include "../src/merkle_noleaves.cuh"
@@ -128,44 +126,23 @@ void checkLeafSiblings(uint32_t a, uint64_t nCols, uint64_t nRows, std::vector<u
 
 } // namespace
 
-using P2A2 = Poseidon2GoldilocksGPU<8>;
-using P2A3 = Poseidon2GoldilocksGPU<12>;
-using P2A4 = Poseidon2GoldilocksGPU<16>;
-using P1A2 = PoseidonGoldilocksGPU<8>;
-using P1A4 = PoseidonGoldilocksGPU<16>;
 using B3 = Blake3GoldilocksGPU;
 
-TEST(merkle_noleaves, linear_hash_range_pos2) { checkLinearHashRange<P2A2>(37, 1024, 256, 300); }
-TEST(merkle_noleaves, linear_hash_range_pos1) { checkLinearHashRange<P1A2>(37, 1024, 256, 300); }
 TEST(merkle_noleaves, linear_hash_range_b3) { checkLinearHashRange<B3>(37, 1024, 256, 300); }
 
-TEST(merkle_noleaves, reduce_levels_pos2_a2) { checkReduceLevels<P2A2>(2, 37, 4096); }
-TEST(merkle_noleaves, reduce_levels_pos2_a3) { checkReduceLevels<P2A3>(3, 5, 4096); }
-TEST(merkle_noleaves, reduce_levels_pos1_a4) { checkReduceLevels<P1A4>(4, 37, 4096); }
 TEST(merkle_noleaves, reduce_levels_b3_a2) { checkReduceLevels<B3>(2, 37, 4096); }
 
-TEST(merkle_noleaves, tree_pos2_a2) { checkNoLeaves<P2A2>(2, 37, 4096, 0); }
-TEST(merkle_noleaves, tree_pos2_a2_chunks) { checkNoLeaves<P2A2>(2, 37, 4096, 250); }  // uneven last chunk
-TEST(merkle_noleaves, tree_pos2_a4) { checkNoLeaves<P2A4>(4, 5, 4096, 300); }
-TEST(merkle_noleaves, tree_pos2_a3_pad) { checkNoLeaves<P2A3>(3, 5, 4096, 301); }      // 4096 % 3 != 0
-TEST(merkle_noleaves, tree_pos1_a2) { checkNoLeaves<P1A2>(2, 37, 4096, 250); }
-TEST(merkle_noleaves, tree_pos1_a4) { checkNoLeaves<P1A4>(4, 37, 4096, 300); }
-TEST(merkle_noleaves, tree_b3_a2) { checkNoLeaves<B3>(2, 37, 4096, 250); }
-TEST(merkle_noleaves, tree_pos2_zero_cols) { checkNoLeaves<P2A2>(2, 0, 1024, 0); }
-TEST(merkle_noleaves, tree_pos2_a2_default_chunk_large) { checkNoLeaves<P2A2>(2, 3, 1 << 16, 0); }
+TEST(merkle_noleaves, tree_b3_a2) { checkNoLeaves<B3>(2, 37, 4096, 0); }
+TEST(merkle_noleaves, tree_b3_a2_chunks) { checkNoLeaves<B3>(2, 37, 4096, 250); }  // uneven last chunk
+TEST(merkle_noleaves, tree_b3_zero_cols) { checkNoLeaves<B3>(2, 0, 1024, 0); }
+TEST(merkle_noleaves, tree_b3_a2_default_chunk_large) { checkNoLeaves<B3>(2, 3, 1 << 16, 0); }
 
-TEST(merkle_noleaves, siblings_pos2_a2) { checkLeafSiblings<P2A2>(2, 37, 4096, {0, 1, 2047, 4095}); }
-TEST(merkle_noleaves, siblings_pos2_a3_pad) { checkLeafSiblings<P2A3>(3, 5, 4096, {0, 4095, 4094, 7}); }
-TEST(merkle_noleaves, siblings_pos2_a4) { checkLeafSiblings<P2A4>(4, 37, 4096, {3, 1000, 4095}); }
-TEST(merkle_noleaves, siblings_pos1_a4) { checkLeafSiblings<P1A4>(4, 37, 4096, {3, 1000}); }
-TEST(merkle_noleaves, siblings_b3_a2) { checkLeafSiblings<B3>(2, 37, 4096, {0, 4095, 17}); }
-TEST(merkle_noleaves, siblings_zero_cols) { checkLeafSiblings<P2A2>(2, 0, 1024, {5}); }
+TEST(merkle_noleaves, siblings_b3_a2) { checkLeafSiblings<B3>(2, 37, 4096, {0, 1, 2047, 4095, 17}); }
+TEST(merkle_noleaves, siblings_zero_cols) { checkLeafSiblings<B3>(2, 0, 1024, {5}); }
 TEST(merkle_noleaves, siblings_many_queries) {
     std::vector<uint64_t> qs;
     for (uint64_t i = 0; i < 211; i++) qs.push_back((i * 2654435761ull) % 8192);
-    checkLeafSiblings<P2A2>(2, 152, 8192, qs);
+    checkLeafSiblings<B3>(2, 152, 8192, qs);
 }
-// The smallest trees StarkInfo drops the leaf level for (NExtended = arity^3).
-TEST(merkle_noleaves, tree_min_a2) { checkNoLeaves<P2A2>(2, 5, 8, 0); }
-TEST(merkle_noleaves, tree_min_a3) { checkNoLeaves<P2A3>(3, 5, 27, 0); }
-TEST(merkle_noleaves, tree_min_a4) { checkNoLeaves<P2A4>(4, 5, 64, 0); }
+// The smallest tree StarkInfo drops the leaf level for (NExtended = arity^3).
+TEST(merkle_noleaves, tree_min_a2) { checkNoLeaves<B3>(2, 5, 8, 0); }

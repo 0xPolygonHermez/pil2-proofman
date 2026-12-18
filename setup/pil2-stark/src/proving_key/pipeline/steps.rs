@@ -65,7 +65,7 @@ pub type CustomFn = Box<dyn Fn(&mut PipelineCtx) -> Result<()>>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Prime {
     Goldilocks,
-    /// The final SNARK's circuit, which also gets its `--inspect` checks and a wasm witness.
+    /// The final SNARK's circuit, over pilfflonk's curve's Fr; also gets `--inspect` and a wasm witness.
     Bn128,
 }
 

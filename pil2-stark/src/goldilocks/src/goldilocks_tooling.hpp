@@ -2,7 +2,7 @@
 #define GOLDILOCKS_TOOLS_HPP
 
 #include <cstdint>
-#include "poseidon2_goldilocks.hpp"
+#include "blake3_goldilocks.hpp"  // HASH_SIZE
 
 // Total number of Goldilocks elements in a Merkle tree buffer (all levels
 // including padding), given the number of leaves and the tree arity.

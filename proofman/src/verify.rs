@@ -2,15 +2,13 @@ use proofman_fields::PrimeField64;
 
 use proofman_starks_lib_c::{
     constraint_dag_free_c, constraint_dag_new_c, get_n_publics_c, get_proof_size_c, get_proof_values_size_c,
-    stark_info_free_c, stark_info_new_c, stark_verify_bn128_c, stark_verify_c,
+    stark_info_free_c, stark_info_new_c, stark_verify_c,
 };
 
 use colored::*;
 
 use proofman_common::stark_info::check_key_version_file;
-use proofman_common::{ProofCtx, ProofType, ProofmanResult, Setup};
-
-use std::os::raw::c_void;
+use proofman_common::{ProofCtx, ProofType, ProofmanResult};
 
 /// `<base>.{starkinfo,verifierinfo,verkey}.json`.
 fn key_paths(base: &str) -> (String, String, String) {
@@ -90,30 +88,6 @@ pub fn verify_proof<F: PrimeField64>(
         proof_values_ptr,
         global_challenge_ptr,
     );
-
-    // Clean up allocated resources
-    constraint_dag_free_c(p_constraint_dag);
-    stark_info_free_c(p_stark_info);
-
-    result
-}
-
-pub fn verify_proof_bn128<F: PrimeField64>(p_proof: *mut c_void, setup: &Setup<F>, publics: Option<Vec<F>>) -> bool {
-    let (stark_info_path, verifier_info_path, verkey_path) = key_paths(&setup.setup_path.display().to_string());
-
-    let p_stark_info = stark_info_new_c(stark_info_path.as_str(), false, false, false, true, false);
-    let p_constraint_dag = constraint_dag_new_c(verifier_info_path.as_str(), p_stark_info);
-    if p_constraint_dag.is_null() {
-        stark_info_free_c(p_stark_info);
-        return false;
-    }
-
-    let publics_ptr = match publics {
-        Some(ref publics) => publics.as_ptr() as *mut u8,
-        None => std::ptr::null_mut(),
-    };
-
-    let result = stark_verify_bn128_c(&verkey_path, p_proof, p_stark_info, p_constraint_dag, publics_ptr);
 
     // Clean up allocated resources
     constraint_dag_free_c(p_constraint_dag);

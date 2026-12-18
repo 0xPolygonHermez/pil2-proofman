@@ -40,7 +40,10 @@ pub struct Degrees {
 
 fn check_n_bits(n_bits: u64) -> PilfflonkResult<()> {
     if n_bits > MAX_NBITS {
-        return invalid!("an AIR of 2^{n_bits} rows: BN128's roots of unity allow at most 2^{MAX_NBITS}");
+        return invalid!(
+            "an AIR of 2^{n_bits} rows: {}'s roots of unity allow at most 2^{MAX_NBITS}",
+            crate::curve::NAME
+        );
     }
     Ok(())
 }
@@ -176,8 +179,9 @@ mod tests {
         assert_eq!(column_coefficients(8, 0, 3).unwrap(), 256, "fixed columns have no blinding");
         assert_eq!(column_coefficients(8, 1, 1).unwrap(), 258);
         assert_eq!(column_coefficients(8, 1, 4).unwrap(), 261);
-        let err = column_coefficients(29, 1, 1).unwrap_err();
-        assert!(err.to_string().contains("2^29 rows"), "{err}");
+        let too_many = crate::curve::TWO_ADICITY + 1;
+        let err = column_coefficients(too_many, 1, 1).unwrap_err();
+        assert!(err.to_string().contains(&format!("2^{too_many} rows")), "{err}");
     }
 
     #[test]
@@ -243,6 +247,6 @@ mod tests {
             assert_eq!((m - 1) * split.stride + last, q_coefficients(n_bits, q_deg, max_openings).unwrap());
             assert!(last > 1 << n_bits, "the last piece holds a row of N at least, and Q's blinding");
         }
-        assert!(QSplit::new(29, 3, 1, 1).is_err());
+        assert!(QSplit::new(crate::curve::TWO_ADICITY + 1, 3, 1, 1).is_err());
     }
 }

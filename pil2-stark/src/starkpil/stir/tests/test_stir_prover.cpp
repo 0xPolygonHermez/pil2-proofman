@@ -11,7 +11,7 @@
 #include <vector>
 
 #include "stir.hpp"
-#include "poseidon2_goldilocks.hpp"
+#include "blake3_goldilocks.hpp"
 #include "stir_test_helpers.hpp"
 
 using namespace stirtest;
@@ -38,7 +38,7 @@ bool roundTrip(const StirParams &params, std::vector<FE> &f0, Proof &proof, std:
 class StirProverTest : public ::testing::Test
 {
 protected:
-    static void SetUpTestSuite() { define_hash_family(HashFamily::Poseidon2); }
+    static void SetUpTestSuite() { define_hash_family(HashFamily::Blake3); }
 };
 
 TEST_F(StirProverTest, honest_proof_verifies)
@@ -232,7 +232,7 @@ void dumpRustFixture(const std::string &path, const StirParams &params, const st
     {
         uint64_t k = uint64_t(1) << params.logFoldingFactors[i];
         uint64_t logLeaves = params.logDomainSizes[i] - params.logFoldingFactors[i];
-        uint64_t nSiblings = merkleProofLevels(logLeaves, params.merkleTreeArity, params.lastLevelVerification, false);
+        uint64_t nSiblings = merkleProofLevels(logLeaves, params.merkleTreeArity, params.lastLevelVerification);
         uint64_t nSiblingsPerLevel = (params.merkleTreeArity - 1) * HASH_SIZE;
         for (uint64_t q = 0; q < params.numQueries[i]; q++)
         {
@@ -339,7 +339,6 @@ TEST_F(StirProverTest, production_shaped_schedule)
     params.grindingBitsQueries = {2, 2, 2, 2, 2, 2};
     params.merkleTreeArity = 2;
     params.lastLevelVerification = 4;
-    params.merkleTreeCustom = true;
     params.transcriptArity = 2;
 
     std::vector<FE> f0;

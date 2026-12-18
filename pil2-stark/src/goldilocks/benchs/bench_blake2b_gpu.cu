@@ -1,9 +1,9 @@
 // ---------------------------------------------------------------------------
 // bench_blake2b_gpu.cu -- GPU BLAKE2b-256 leaf + merklization benchmark.
 //
-// Same shapes as the Poseidon / BLAKE3 GPU benches (BENCH_NROWS = 1<<23, the
-// ZisK Air per-stage column counts, one thread per hash, RowMajor, RealTime,
-// kMillisecond) so Blake2b-vs-Poseidon ratios are apples-to-apples.
+// Same shapes as the BLAKE3 GPU bench (BENCH_NROWS = 1<<23, the ZisK Air
+// per-stage column counts, one thread per hash, RowMajor, RealTime,
+// kMillisecond) so Blake2b-vs-Blake3 ratios are apples-to-apples.
 //
 // A self-check validates the device hash against ground-truth digests from
 // Python's hashlib.blake2b (digest_size=32) before timing.

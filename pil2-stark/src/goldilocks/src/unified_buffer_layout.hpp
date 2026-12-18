@@ -20,7 +20,6 @@ struct In {  // bytes
     uint64_t recursiveTotal = 0;  // 0 under phase B
     uint64_t slots = 0;           // nSlots * slotBytes
     uint64_t aggConst = 0;
-    uint64_t snarkPad = 0;
 };
 
 struct Layout {  // byte offsets from the buffer base; the basic fixed pols sit at 0
@@ -39,7 +38,7 @@ inline Layout plan(const In& in) {
     L.mopsBase = L.auxBase + in.slots;
     L.recursiveBase = L.auxBase + in.auxTotal;
     L.aggBase = L.recursiveBase + in.recursiveTotal;
-    L.end = L.aggBase + in.aggConst + in.snarkPad;
+    L.end = L.aggBase + in.aggConst;
     return L;
 }
 

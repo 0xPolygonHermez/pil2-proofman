@@ -1,6 +1,5 @@
 // The zkin of the final circuit as its witness calculator takes it: final.so's getWitness
-// (setup/final_snark_circom/main.cpp) reads a nlohmann::json, which in the PLONK and FFLONK wraps is
-// the recursivef proof libstarks returns. A zkin read from a file is made into one here, with the
+// (setup/final_snark_circom/main.cpp) reads a nlohmann::json. A zkin is made into one here, with the
 // same nlohmann/json final.so is compiled against (build.rs). See src/zkin.rs.
 
 #include <cstddef>

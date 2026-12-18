@@ -489,7 +489,7 @@ impl<F: PlonkField + QuotientMap<u64>> HashBlocks<'_, F> {
     }
 }
 
-/// The blake3 BN128 wrap's blocks (`pil/blake3_bn128/wrap.pil`), a use's signals each:
+/// The blake3 BN128 wrap's blocks (`pil/blake3_wrap/wrap.pil`), a use's signals each:
 ///
 /// | kind   | rows 0..7 (round 0, row t)             | row 0 too              | row 56 + k                                   |
 /// |--------|----------------------------------------|------------------------|----------------------------------------------|
@@ -499,8 +499,7 @@ impl<F: PlonkField + QuotientMap<u64>> HashBlocks<'_, F> {
 ///
 /// Each block is a gate band, its flags the payload, whose other columns the wrap's witness rebuilds.
 fn place_wrap_blocks<F: PlonkField + QuotientMap<u64>>(blocks: &[(u8, u64, &CustomGateUse)], sh: &mut Sheet<F>) {
-    let band_kind =
-        [GateBandKind::Blake3Bn128WrapNode, GateBandKind::Blake3Bn128WrapChunk, GateBandKind::Blake3Bn128WrapParent];
+    let band_kind = [GateBandKind::Blake3WrapNode, GateBandKind::Blake3WrapChunk, GateBandKind::Blake3WrapParent];
     let int = |v: u64| F::from_int(v);
     for (b, &(kind, flags, cgu)) in blocks.iter().enumerate() {
         let base = b * BLAKE3_WRAP_BLOCK_ROWS;
@@ -768,9 +767,9 @@ mod tests {
         assert_eq!(plonk_rows(&distinct), 6);
     }
 
-    /// The nine constFFT slots against the air's `[C[0..4], C[0..3]']`. Pinned because copying
-    /// poseidon's `cv[i]` indexing put fft_type 2's twiddles three slots too low, which no
-    /// compile-pil would catch -- only a failed proof.
+    /// The nine constFFT slots against the air's `[C[0..4], C[0..3]']`. Pinned because a wrong
+    /// `cv[i]` indexing puts fft_type 2's twiddles three slots too low, which no compile-pil would
+    /// catch -- only a failed proof.
     #[test]
     fn fft4_constants_straddle_the_two_rows_in_order() {
         let expected = [(0, 0), (1, 0), (2, 0), (3, 0), (4, 0), (0, 1), (1, 1), (2, 1), (3, 1)];
@@ -783,8 +782,8 @@ mod tests {
         assert!((6..9).all(|i| slot(i).1 == 1));
     }
 
-    /// Signal counts read off the circom templates, not off `cells_per_gate` or poseidon's
-    /// `.take(n)` -- `take` truncates silently where an assert does not.
+    /// Signal counts read off the circom templates, not off `cells_per_gate` or a `.take(n)` --
+    /// `take` truncates silently where an assert does not.
     #[test]
     fn gate_signal_counts_match_the_circom_templates() {
         assert_eq!(8 + 1 + 4, 13, "Blake3Node: in[8] + key + out[4]");

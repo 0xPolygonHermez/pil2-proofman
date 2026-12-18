@@ -2,7 +2,6 @@
 #define ZKGLOBALS_HPP
 
 #include "goldilocks_base_field.hpp"
-#include "poseidon2_goldilocks.hpp"
 #include "ffiasm/fec.hpp"
 #include "ffiasm/fnec.hpp"
 #include "ffiasm/fr.hpp"

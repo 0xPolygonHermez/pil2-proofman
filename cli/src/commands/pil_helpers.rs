@@ -9,7 +9,7 @@ use pil2_pilout::pilout::hint_field::Value::StringValue;
 use pil2_pilout::pilout::hint_field::Value::Operand;
 use pil2_pilout::pilout::operand::Operand::Constant;
 use proofman_common::initialize_logger;
-use proofman_fields::{Bn128, Field, Goldilocks, PrimeField};
+use proofman_fields::{Bls12381, Bn128, Field, Goldilocks, PrimeField};
 use serde::Serialize;
 use tinytemplate::TinyTemplate;
 use std::{fs, path::PathBuf};
@@ -56,8 +56,10 @@ struct ProofCtx {
     publics: Vec<ValuesCtx>,
     has_packed: bool,
     packed_info: Vec<PackInfo>,
-    /// The pilout is over BN128's `Fr` ([`is_bn128`]).
+    /// The pilout is over a pairing curve's `Fr` ([`snark_field`]).
     is_bn128: bool,
+    /// That field's type in proofman_fields.
+    snark_field: &'static str,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -116,29 +118,29 @@ struct StageColumnCtx {
     columns: Vec<ColumnCtx>,
 }
 
-/// Whether `pilout` is over BN128's `Fr` rather than Goldilocks: whether its `baseField`, a big-endian
-/// integer, is `r`, the modulus of [`Bn128`], or Goldilocks' `p` (or no bytes at all, as in a pilout
-/// that predates the field). Its helpers are then those of a pilfflonk witness library
-/// (pilfflonk/docs/README.md#witness): rows over `Bn128` with no packed rows, which are of 64-bit
-/// words; values of dimension 1, as BN128 has no extension field; and publics that are `Bn128`
-/// values. A pilout over any other field is an error: the helpers are over these two.
-fn is_bn128(pilout: &pil2_pilout::pilout::PilOut) -> Result<bool, String> {
+/// The proofman_fields type of the pairing curve's `Fr` `pilout` is over (its `baseField`, a
+/// big-endian integer, is BN254's or BLS12-381's `r`), or None for Goldilocks' `p` (or no bytes, as
+/// in a pilout that predates the field). Its helpers are then those of a pilfflonk witness library
+/// (pilfflonk/docs/README.md#witness): rows over `Fr` with no packed rows, which are of 64-bit words;
+/// values of dimension 1, as `Fr` has no extension field; and publics that are `Fr` values. Any other
+/// field is an error.
+fn snark_field(pilout: &pil2_pilout::pilout::PilOut) -> Result<Option<&'static str>, String> {
     if pilout.base_field.is_empty() {
-        return Ok(false);
+        return Ok(None);
     }
     // An integer: leading zero bytes do not change it.
     let modulus: Vec<u8> = pilout.base_field.iter().copied().skip_while(|&byte| byte == 0).collect();
-    let r = Bn128::NEG_ONE.as_canonical_biguint() + 1u32;
-    let p = Goldilocks::NEG_ONE.as_canonical_biguint() + 1u32;
-    if modulus == r.to_bytes_be() {
-        Ok(true)
-    } else if modulus == p.to_bytes_be() {
-        Ok(false)
+    if modulus == (Bn128::NEG_ONE.as_canonical_biguint() + 1u32).to_bytes_be() {
+        Ok(Some("Bn128"))
+    } else if modulus == (Bls12381::NEG_ONE.as_canonical_biguint() + 1u32).to_bytes_be() {
+        Ok(Some("Bls12381"))
+    } else if modulus == (Goldilocks::NEG_ONE.as_canonical_biguint() + 1u32).to_bytes_be() {
+        Ok(None)
     } else {
         let hex: String = modulus.iter().map(|byte| format!("{byte:02x}")).collect();
         let hex = if hex.is_empty() { "0".to_string() } else { hex };
         Err(format!(
-            "the pilout is over the field of modulus 0x{hex}: pil-helpers writes helpers over Goldilocks and BN128"
+            "the pilout is over the field of modulus 0x{hex}: pil-helpers writes helpers over Goldilocks, BN254 and BLS12-381"
         ))
     }
 }
@@ -180,11 +182,16 @@ impl PilHelpersCmd {
 
         // Read the pilout file
         let pilout = PilOutProxy::new(&self.pilout.display().to_string())?;
-        let is_bn128 = is_bn128(&pilout)?;
-        // BN128 has no extension field: every value has dimension 1.
+        let snark_field = snark_field(&pilout)?;
+        let is_bn128 = snark_field.is_some();
+        // A pairing curve's `Fr` has no extension field: every value has dimension 1.
         let extension = if is_bn128 { "F" } else { "FieldExtension<F>" };
         // The type of a public in the public inputs a library reads, and its zero.
-        let (public_type, public_zero) = if is_bn128 { ("Bn128", "Bn128::default()") } else { ("u64", "0") };
+        let public_zero = snark_field.map(|field| format!("{field}::default()"));
+        let (public_type, public_zero) = match (snark_field, &public_zero) {
+            (Some(field), Some(zero)) => (field, zero.as_str()),
+            _ => ("u64", "0"),
+        };
 
         let mut wcctxs = Vec::new();
         let mut constant_airgroups: Vec<(String, usize)> = Vec::new();
@@ -250,7 +257,7 @@ impl PilHelpersCmd {
             if let Some(air) = wcctxs.iter().flat_map(|airgroup| &airgroup.airs).find(|air| air.has_packed) {
                 return Err(format!(
                     "air {} has `witness_bits` hints, from columns declared with `bits(n)`, which ask for packed trace \
-                     rows, and a packed row is of 64-bit words: a trace over BN128 is not packed",
+                     rows, and a packed row is of 64-bit words: a trace over a pairing curve's `Fr` is not packed",
                     air.name
                 )
                 .into());
@@ -567,6 +574,7 @@ impl PilHelpersCmd {
             has_packed,
             packed_info,
             is_bn128,
+            snark_field: snark_field.unwrap_or(""),
         };
 
         const MOD_RS: &str = include_str!("../../assets/templates/pil_helpers_mod.rs.tt");
@@ -713,6 +721,17 @@ mod tests {
         assert!(traces.contains("(0, 0, \"Main\"),"), "{traces}");
     }
 
+    #[test]
+    fn a_bls12_381_pilout_gives_rows_over_bls12_381() {
+        let dir = TempDir::new("bls12_381");
+        let r = BigUint::parse_bytes(b"73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001", 16).unwrap();
+        let traces = pil_helpers(&dir, &pilout(r.to_bytes_be())).unwrap();
+        assert!(!traces.contains("FieldExtension") && !traces.contains("Bn128"), "{traces}");
+        assert!(traces.contains("use proofman_fields::Bls12381;\n"), "{traces}");
+        assert!(traces.contains("    pub q: [Bls12381; 2],\n"), "{traces}");
+        assert!(!traces.contains("PACKED_INFO"), "{traces}");
+    }
+
     /// The same program over Goldilocks keeps its extension field, its `u64` publics and its
     /// `PACKED_INFO`: the STARK's helpers do not change.
     #[test]
@@ -729,13 +748,13 @@ mod tests {
         assert!(traces.contains("pub const PACKED_INFO: &[(usize, usize, PackedInfoConst)] = &[\n];"), "{traces}");
     }
 
-    /// A pilout over a field that is neither Goldilocks nor BN128 is refused, and nothing is written;
+    /// A pilout over a field that is not Goldilocks, BN254 or BLS12-381 is refused, and nothing is written;
     /// one without a `baseField` is over Goldilocks.
     #[test]
     fn a_pilout_over_another_field_is_refused() {
         let dir = TempDir::new("other_field");
         let err = pil_helpers(&dir, &pilout(vec![0x7f])).unwrap_err();
-        assert!(err.contains("modulus 0x7f") && err.contains("over Goldilocks and BN128"), "{err}");
+        assert!(err.contains("modulus 0x7f") && err.contains("over Goldilocks, BN254 and BLS12-381"), "{err}");
         assert!(!dir.0.join("src").join("pil_helpers").join("traces.rs").exists());
         // A modulus of zero, however many bytes it takes, is no field either.
         let err = pil_helpers(&dir, &pilout(vec![0, 0])).unwrap_err();
@@ -753,7 +772,7 @@ mod tests {
         let mut pilout = pilout(bn128());
         pilout.hints.push(witness_bits());
         let err = pil_helpers(&dir, &pilout).unwrap_err();
-        assert!(err.contains("air Main") && err.contains("a trace over BN128 is not packed"), "{err}");
+        assert!(err.contains("air Main") && err.contains("a trace over a pairing curve's `Fr` is not packed"), "{err}");
         assert!(!dir.0.join("src").join("pil_helpers").join("traces.rs").exists());
 
         // Over Goldilocks the same hint packs the column.

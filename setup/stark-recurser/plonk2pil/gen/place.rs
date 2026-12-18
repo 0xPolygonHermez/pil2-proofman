@@ -9,7 +9,6 @@ use proofman_fields::{Field, QuotientMap};
 
 use super::blocks::{HashBlocks, RowAlloc, BLAKE3_CLOCKS};
 use super::finish::Prepared;
-use crate::plonk2pil::consts::{is_full_round, lift, ROUNDS, ROUND_CONSTANTS, WIDTH};
 use super::spec::{AirLayout, Blocks, ConstFill, GateGroup, Gates, Init, PlonkPolicy, RowKind, Section};
 use crate::plonk2pil::field::PlonkField;
 use crate::plonk2pil::r1cs::to_plonk::{ckey, filter_fft4_gate_uses, filter_gate_uses, PlonkConstraint};
@@ -68,8 +67,6 @@ pub struct Sheet<F> {
     named: BTreeMap<(&'static str, usize), Vec<F>>,
     pub band: PlonkBand,
     pub gate_bands: Vec<GateBand>,
-    /// `PoseidonT`'s round constants in `F`, once a band needs them.
-    rc: Vec<F>,
     n: usize,
 }
 
@@ -81,7 +78,6 @@ impl<F: Field> Sheet<F> {
             named: BTreeMap::new(),
             band: PlonkBand::new(n),
             gate_bands: Vec::new(),
-            rc: Vec::new(),
             n,
         }
     }
@@ -187,7 +183,6 @@ pub fn select<'a, F: PlonkField>(prep: &Prepared<'a, F>, gates: Gates) -> Vec<&'
     match gates {
         Gates::Role(GateRole::Fft4) => filter_fft4_gate_uses(uses, &cgi.fft4_parameters),
         Gates::Role(GateRole::RangeCheck) => uses.iter().filter(|u| cgi.range_check_bits.contains_key(&u.id)).collect(),
-        Gates::Role(GateRole::PoseidonT) => uses.iter().filter(|u| cgi.poseidon_t_widths.contains_key(&u.id)).collect(),
         Gates::Role(role) => filter_gate_uses(uses, cgi.role_id(role)),
         Gates::RangeChunks(n) => {
             uses.iter().filter(|u| cgi.range_check_bits.contains_key(&u.id) && u.signals.len() == 1 + n).collect()
@@ -272,23 +267,6 @@ fn write_section_row<F: PlonkField + QuotientMap<u64>>(
             let p = prep.cgi.fft4_parameters.get(&chunk[0].id).expect("FFT4 params");
             for (i, &v) in fft4_constants(p).iter().enumerate() {
                 sh.cv[i % layout.c_cols][r + i / layout.c_cols] = v;
-            }
-        }
-        ConstFill::PoseidonT => {
-            if sh.rc.is_empty() {
-                sh.rc = ROUND_CONSTANTS.iter().map(|x| lift(x).expect("the poseidon wrap is over BN128")).collect();
-            }
-            for k in 0..s.rows {
-                let row = r + k;
-                sh.set("POSEIDON", 0, row, F::ONE);
-                if k == ROUNDS {
-                    continue;
-                }
-                for j in 0..WIDTH {
-                    let rc = sh.rc[WIDTH * k + j];
-                    sh.set("K", j, row, rc);
-                }
-                sh.set(if is_full_round(k) { "POSEIDON_FULL_ROUND" } else { "POSEIDON_PARTIAL_ROUND" }, 0, row, F::ONE);
             }
         }
         ConstFill::RangeCheck { weights } => {

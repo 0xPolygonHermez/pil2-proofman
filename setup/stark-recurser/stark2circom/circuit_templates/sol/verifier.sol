@@ -28,10 +28,11 @@ contract __NAME__Verifier is __SNARK__Verifier, I__NAME__Verifier {
                 uint64(__ROOT_C_3__)));
     }
 
+    /// @dev The order of __CURVE__'s scalar field, which the final circuit reduces the digest to.
     uint256 internal constant _RFIELD =
-        21888242871839275222246405745257275088548364400416034343698204186575808495617;
+        __R_FIELD__;
 
-    /// @notice Hashes the public values into a field element inside BN254.
+    /// @notice Hashes the public values into a field element of __CURVE__'s scalar field.
     function hashPublicValues(
         __PROGRAM_VK_PARAM__bytes32 rootCVadcopFinal,
         bytes calldata publicValues

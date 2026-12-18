@@ -9,9 +9,6 @@
 #include "starks_gpu.cuh"
 #include "transcriptGL.cuh"
 #include "merkleTreeGL.hpp"
-#include "poseidon2_goldilocks.cuh"
-#include "poseidon_goldilocks.cuh"
-#include "poseidon_goldilocks.hpp"
 #include "blake3_goldilocks.cuh"
 #include "blake3_core.hpp"
 #include "stir_gpu.cuh"
@@ -43,7 +40,7 @@ std::vector<FE> randomE3(uint64_t n, uint64_t seed)
 class StirGpuTest : public ::testing::Test {
 protected:
     static void SetUpTestSuite() {
-        define_hash_family(HashFamily::Poseidon2);
+        define_hash_family(HashFamily::Blake3);
         NTTGoldilocksGPU::initConstants(20);
     }
 };
@@ -306,7 +303,7 @@ Proof readGpuProof(const StirParams &p, const StirGpuIo &io)
                                        proof.shakeCoeffs[i - 1] = down(pr + l.shake[i - 1], proof.shakeCoeffs[i - 1].size()); }
     for (uint64_t i = 0; i < M; i++) {
         uint64_t k = 1ull << p.logFoldingFactors[i], height = (1ull << p.logDomainSizes[i]) >> p.logFoldingFactors[i];
-        MerkleTreeGL mt(p.merkleTreeArity, p.lastLevelVerification, p.merkleTreeCustom, height, k * 3, false, false);
+        MerkleTreeGL mt(p.merkleTreeArity, p.lastLevelVerification, height, k * 3, false, false);
         auto nodes = down(io.base + l.treeNodes[i], mt.numNodes);
         for (int c = 0; c < HASH_SIZE; c++) proof.trees[i].root[c] = nodes[mt.numNodes - HASH_SIZE + c];
         if (p.lastLevelVerification > 0) { mt.setNodes(nodes.data()); mt.getLevel(&proof.trees[i].last_levels[0]); }
@@ -328,11 +325,11 @@ GpuRun proveOnGpu(const StirParams &p, const std::vector<FE> &f0)
 {
     GpuRun r;
     const uint64_t nQ = p.numQueries[0];
-    auto numNodes = [&](uint64_t h) { return MerkleTreeGL(p.merkleTreeArity, p.lastLevelVerification, p.merkleTreeCustom, h, 3, false, false).numNodes; };
+    auto numNodes = [&](uint64_t h) { return MerkleTreeGL(p.merkleTreeArity, p.lastLevelVerification, h, 3, false, false).numNodes; };
     uint64_t maxWidth = 0, maxProof = 0;
     for (uint64_t i = 0; i < p.M(); i++) {
         uint64_t h = (1ull << p.logDomainSizes[i]) >> p.logFoldingFactors[i];
-        MerkleTreeGL mt(p.merkleTreeArity, p.lastLevelVerification, p.merkleTreeCustom, h, (1ull << p.logFoldingFactors[i]) * 3, false, false);
+        MerkleTreeGL mt(p.merkleTreeArity, p.lastLevelVerification, h, (1ull << p.logFoldingFactors[i]) * 3, false, false);
         maxWidth = std::max(maxWidth, mt.getMerkleTreeWidth()); maxProof = std::max(maxProof, mt.getMerkleProofSize());
     }
     const uint64_t stride = nQ * (maxWidth + maxProof);
@@ -353,11 +350,7 @@ GpuRun proveOnGpu(const StirParams &p, const std::vector<FE> &f0)
     r.io = StirGpuIo{b, l, b + oF, (uint64_t *)(b + oRaw), (uint64_t *)(b + oPerm), (uint64_t *)(b + oNonce),
                      (uint64_t *)(b + oBlocks), (uint64_t *)(b + oIn), b + oQ, stride};
 
-    int dev = 0; CHECKCUDAERR(cudaGetDevice(&dev));
-    uint32_t gpuId = (uint32_t)dev;
-    TranscriptGL_GPU::init_const(&gpuId, 1, p.transcriptArity);
-    Poseidon2GoldilocksGPUGrinding::initConstants(&gpuId, 1);   // also loads the Merkle widths
-    TranscriptGL_GPU t(p.transcriptArity, 0), h(p.transcriptArity, 0);
+    TranscriptGL_GPU t(0), h(0);
     DevBuf seed(4); seed.up(std::vector<FE>(SEED, SEED + 4));
     t.put((Goldilocks::Element *)seed.p, 4, 0);
     TimerGPU timer;
@@ -439,24 +432,10 @@ TEST_F(StirGpuTest, tiny_domain_duplicates)
     EXPECT_TRUE(Goldilocks::isZero(ans[ans.size() - 3]) && Goldilocks::isZero(ans[ans.size() - 1]));
 }
 
-// Grinding: every family's GPU nonce must be the minimal valid nonce, which the CPU provers rely on.
+// Grinding: the GPU nonce must be the minimal valid nonce, which the CPU provers rely on.
 namespace
 {
 using GpuGrindFn = void (*)(uint64_t *, uint64_t *, const uint64_t *, uint32_t, cudaStream_t);
-uint64_t firstLimbP2(const uint64_t *c, uint64_t n)
-{
-    Goldilocks::Element in[8] = {}, out[8];
-    std::memcpy(in, c, 3 * sizeof(uint64_t)); in[3] = Goldilocks::fromU64(n);
-    Poseidon2Goldilocks<8>::permute(out, in, Poseidon2Mode::Scalar);
-    return Goldilocks::toU64(out[0]);
-}
-uint64_t firstLimbP1(const uint64_t *c, uint64_t n)
-{
-    Goldilocks::Element in[8] = {}, out[8];
-    std::memcpy(in, c, 3 * sizeof(uint64_t)); in[3] = Goldilocks::fromU64(n);
-    PoseidonGoldilocks<8>::permute(out, in, PoseidonMode::Scalar);
-    return Goldilocks::toU64(out[0]);
-}
 uint64_t firstLimbB3(const uint64_t *c, uint64_t n)
 {
     uint64_t in[8] = {c[0], c[1], c[2], n, 0, 0, 0, 0}, out[8];
@@ -507,41 +486,25 @@ void checkMinimalNonces(GpuGrindFn fn, uint64_t (*firstLimb)(const uint64_t *, u
 }
 } // namespace
 
-TEST_F(StirGpuTest, grinding_minimal_nonce_poseidon2)
-{
-    int dev = 0; CHECKCUDAERR(cudaGetDevice(&dev)); uint32_t gpuId = (uint32_t)dev;
-    Poseidon2GoldilocksGPUGrinding::initConstants(&gpuId, 1);
-    checkMinimalNonces(Poseidon2GoldilocksGPUGrinding::grinding, firstLimbP2, 21);
-}
-TEST_F(StirGpuTest, grinding_minimal_nonce_poseidon1)
-{
-    int dev = 0; CHECKCUDAERR(cudaGetDevice(&dev)); uint32_t gpuId = (uint32_t)dev;
-    PoseidonGoldilocksGPUGrinding::initConstants(&gpuId, 1);
-    checkMinimalNonces(PoseidonGoldilocksGPUGrinding::grinding, firstLimbP1, 22);
-}
 TEST_F(StirGpuTest, grinding_minimal_nonce_blake3)
 {
     checkMinimalNonces(Blake3GoldilocksGPU::grinding, firstLimbB3, 23);
 }
 
 // Query sampling (STIR and FRI): GPU getPermutations equals the CPU transcript's and leaves the same state.
-// Blake3 runs in stirBenchGpu (*Sanity*): the hash family is fixed per process.
 namespace
 {
-void checkPermutations(bool parallel)
+void checkPermutations()
 {
-    int dev = 0; CHECKCUDAERR(cudaGetDevice(&dev));
-    uint32_t gpuId = (uint32_t)dev;
-    TranscriptGL_GPU::init_const(&gpuId, 1, 4);
     // nBits 20/22/17/13 do not divide 63, so queries straddle field boundaries.
     for (auto [n, nBits] : std::vector<std::pair<uint64_t, uint64_t>>{{211, 20}, {53, 22}, {7, 17}, {300, 13}, {1, 21}}) {
-        TranscriptGL cpu(4);
+        TranscriptGL cpu;
         cpu.put((Goldilocks::Element *)SEED, 4);
         std::vector<uint64_t> want(n);
         cpu.getPermutations(want.data(), n, nBits);
         uint64_t wantNext[3]; cpu.getField(wantNext);
 
-        TranscriptGL_GPU gpu(4, 0, parallel);
+        TranscriptGL_GPU gpu(0);
         DevBuf seed(4), res(n), scratch((n * nBits + 62) / 63 + 1), next(3);
         seed.up(std::vector<FE>(SEED, SEED + 4));
         gpu.put((Goldilocks::Element *)seed.p, 4, 0);
@@ -556,5 +519,4 @@ void checkPermutations(bool parallel)
     }
 }
 } // namespace
-TEST_F(StirGpuTest, permutations_match_cpu_poseidon2) { checkPermutations(true); }
-TEST_F(StirGpuTest, permutations_match_cpu_poseidon2_serial) { checkPermutations(false); }
+TEST_F(StirGpuTest, permutations_match_cpu) { checkPermutations(); }
