@@ -24,6 +24,9 @@
 #include "pilfflonk_srs.hpp"
 #include "pilfflonk_transcript.hpp"
 
+static_assert(PILFFLONK_FR_BYTES == PilFflonk::Curve::FR_BYTES && PILFFLONK_FQ_BYTES == PilFflonk::Curve::FQ_BYTES,
+              "the C API's sizes are the curve's");
+
 namespace {
 
 // Per thread, like errno: concurrent callers never see each other's errors. A fixed buffer, so
@@ -121,13 +124,16 @@ int failAbsorb(const char *function, PilFflonk::AbsorbError error, uint64_t elem
                     "element %" PRIu64 " is (0, 0), the point at infinity, which Keccak256Transcript does not hash",
                     element);
     case PilFflonk::AbsorbError::NotOnCurve:
-        return fail(PILFFLONK_ERR_INVALID_POINT, function, "element %" PRIu64 " is not on the curve y^2 = x^3 + 3",
-                    element);
+        return fail(PILFFLONK_ERR_INVALID_POINT, function, "element %" PRIu64 " is not on the curve %s",
+                    element, PilFflonk::Curve::G1_EQUATION);
     case PilFflonk::AbsorbError::ShortCoordinate:
         return fail(PILFFLONK_ERR_INVALID_POINT, function,
-                    "element %" PRIu64 " has a coordinate below 2^192, which Keccak256Transcript does not hash as "
-                    "32 big-endian bytes",
-                    element);
+                    "element %" PRIu64 " has a coordinate whose top 64-bit word is 0, which Keccak256Transcript "
+                    "does not hash as %zu big-endian bytes",
+                    element, PilFflonk::FQ_BYTES);
+    case PilFflonk::AbsorbError::NotInG1:
+        return fail(PILFFLONK_ERR_INVALID_POINT, function,
+                    "element %" PRIu64 " is on the curve but not in G1, its order-r subgroup", element);
     case PilFflonk::AbsorbError::None:
         break;
     }
@@ -150,7 +156,7 @@ bool decodeScalars(const uint8_t *bytes, uint64_t n, std::vector<PilFflonk::FrEl
            PilFflonk::AbsorbError::None;
 }
 
-// Writes the n points to `out`, 64 bytes each (encodeG1).
+// Writes the n points to `out`, G1_BYTES each (encodeG1).
 void encodePoints(const std::vector<PilFflonk::G1Point> &points, uint8_t *out) {
     for (size_t i = 0; i < points.size(); ++i) {
         PilFflonk::encodeG1(points[i], out + i * PilFflonk::G1_BYTES);
@@ -160,7 +166,7 @@ void encodePoints(const std::vector<PilFflonk::G1Point> &points, uint8_t *out) {
 // Writes an affine G2 point of the SRS (Montgomery form) as x.c0‖x.c1‖y.c0‖y.c1, each coordinate
 // canonical little-endian.
 void encodeG2(const PilFflonk::G2PointAffine &point, uint8_t out[PilFflonk::SRS_G2_BYTES]) {
-    AltBn128::Engine &E = AltBn128::Engine::engine;
+    PilFflonk::Curve::Engine &E = PilFflonk::Curve::Engine::engine;
     // toRprLE writes only the significant bytes.
     std::memset(out, 0, PilFflonk::SRS_G2_BYTES);
     E.f1.toRprLE(point.x.a, out, PilFflonk::FQ_BYTES);
@@ -257,7 +263,7 @@ int pilfflonk_transcript_absorb(void *transcript, const uint8_t *data, uint64_t 
     });
 }
 
-int pilfflonk_transcript_squeeze(void *transcript, uint8_t out[32]) {
+int pilfflonk_transcript_squeeze(void *transcript, uint8_t out[PILFFLONK_FR_BYTES]) {
     const char *function = __func__;
     return guard(function, [&] {
         if (transcript == nullptr) {
@@ -325,7 +331,7 @@ int srsG2(const char *function, const PilFflonk::Srs &srs, uint64_t i, uint8_t *
 
 } // namespace
 
-int pilfflonk_srs_g2(const void *srs, uint64_t i, uint8_t out_g2[128]) {
+int pilfflonk_srs_g2(const void *srs, uint64_t i, uint8_t out_g2[PILFFLONK_G2_BYTES]) {
     const char *function = __func__;
     return guard(function, [&] {
         if (srs == nullptr) {
@@ -335,7 +341,7 @@ int pilfflonk_srs_g2(const void *srs, uint64_t i, uint8_t out_g2[128]) {
     });
 }
 
-int pilfflonk_g2_check(const uint8_t g2[128]) {
+int pilfflonk_g2_check(const uint8_t g2[PILFFLONK_G2_BYTES]) {
     const char *function = __func__;
     return guard(function, [&] {
         if (g2 == nullptr) {
@@ -344,10 +350,11 @@ int pilfflonk_g2_check(const uint8_t g2[128]) {
         for (uint64_t c = 0; c < 4; ++c) {
             if (!PilFflonk::isCanonicalFq(g2 + c * PilFflonk::FQ_BYTES)) {
                 return fail(PILFFLONK_ERR_NON_CANONICAL, function,
-                            "coordinate %" PRIu64 " is not below the BN128 base field modulus q", c);
+                            "coordinate %" PRIu64 " is not below the %s base field modulus q", c,
+                            PilFflonk::Curve::NAME);
             }
         }
-        AltBn128::Engine &E = AltBn128::Engine::engine;
+        PilFflonk::Curve::Engine &E = PilFflonk::Curve::Engine::engine;
         PilFflonk::G2PointAffine point;
         E.f1.fromRprLE(point.x.a, g2, PilFflonk::FQ_BYTES);
         E.f1.fromRprLE(point.x.b, g2 + PilFflonk::FQ_BYTES, PilFflonk::FQ_BYTES);
@@ -359,7 +366,7 @@ int pilfflonk_g2_check(const uint8_t g2[128]) {
         case PilFflonk::G2Error::Infinity:
             return fail(PILFFLONK_ERR_INVALID_POINT, function, "the point at infinity of G2");
         case PilFflonk::G2Error::NotOnTwist:
-            return fail(PILFFLONK_ERR_INVALID_POINT, function, "not on the twist y^2 = x^3 + 3/(9+u)");
+            return fail(PILFFLONK_ERR_INVALID_POINT, function, "not on the twist %s", PilFflonk::Curve::G2_EQUATION);
         case PilFflonk::G2Error::NotInG2:
             return fail(PILFFLONK_ERR_INVALID_POINT, function,
                         "on the twist but not in G2, its r-torsion group (r times it is not the point at infinity)");
@@ -368,7 +375,8 @@ int pilfflonk_g2_check(const uint8_t g2[128]) {
     });
 }
 
-int pilfflonk_commit_fixed(const void *srs, uint64_t n_bits, uint64_t k, const uint8_t *evals, uint8_t out_g1[64]) {
+int pilfflonk_commit_fixed(const void *srs, uint64_t n_bits, uint64_t k, const uint8_t *evals,
+                           uint8_t out_g1[PILFFLONK_G1_BYTES]) {
     const char *function = __func__;
     return guard(function, [&] {
         if (srs == nullptr) {
@@ -385,8 +393,8 @@ int pilfflonk_commit_fixed(const void *srs, uint64_t n_bits, uint64_t k, const u
         }
         if (n_bits > PilFflonk::MAX_NBITS_EXT) {
             return fail(PILFFLONK_ERR_INVALID_ARGUMENT, function,
-                        "n_bits = %" PRIu64 " exceeds %" PRIu64 ", the 2-adicity of the BN128 scalar field", n_bits,
-                        PilFflonk::MAX_NBITS_EXT);
+                        "n_bits = %" PRIu64 " exceeds %" PRIu64 ", the 2-adicity of the %s scalar field", n_bits,
+                        PilFflonk::MAX_NBITS_EXT, PilFflonk::Curve::NAME);
         }
         const PilFflonk::Srs &s = *static_cast<const PilFflonk::Srs *>(srs);
         const uint64_t N = uint64_t(1) << n_bits;
@@ -609,7 +617,7 @@ int pilfflonk_ctx_n_bits_ext(const void *ctx, uint64_t airgroup_id, uint64_t air
     });
 }
 
-int pilfflonk_ctx_srs_g2(const void *ctx, uint64_t i, uint8_t out_g2[128]) {
+int pilfflonk_ctx_srs_g2(const void *ctx, uint64_t i, uint8_t out_g2[PILFFLONK_G2_BYTES]) {
     const char *function = __func__;
     return guard(function, [&] {
         if (ctx == nullptr) {
@@ -923,7 +931,7 @@ int pilfflonk_opening_evaluations(const void *opening, uint64_t n, uint8_t *out)
     });
 }
 
-int pilfflonk_opening_q(const void *opening, uint64_t instance, uint8_t out[32]) {
+int pilfflonk_opening_q(const void *opening, uint64_t instance, uint8_t out[PILFFLONK_FR_BYTES]) {
     const char *function = __func__;
     return guard(function, [&] {
         if (opening == nullptr) {
@@ -937,8 +945,9 @@ int pilfflonk_opening_q(const void *opening, uint64_t instance, uint8_t out[32])
     });
 }
 
-int pilfflonk_opening_open(const void *opening, void *transcript, uint8_t out_w[64], uint8_t out_wp[64],
-                           uint8_t out_inv[32], uint8_t out_inv_zh[32]) {
+int pilfflonk_opening_open(const void *opening, void *transcript, uint8_t out_w[PILFFLONK_G1_BYTES],
+                           uint8_t out_wp[PILFFLONK_G1_BYTES], uint8_t out_inv[PILFFLONK_FR_BYTES],
+                           uint8_t out_inv_zh[PILFFLONK_FR_BYTES]) {
     const char *function = __func__;
     return guard(function, [&] {
         const struct {

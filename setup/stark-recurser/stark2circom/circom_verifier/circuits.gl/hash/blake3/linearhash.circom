@@ -23,8 +23,7 @@ include "blake3.circom";
 
     They differ only in what they read out -- four digest words versus a whole
     64-byte XOF block at index `ob` -- and the first four XOF words *are* the
-    digest. Note this is NOT the sponge the Poseidon families use: the rate is 8
-    words per compression, not 4, because the state lives in the chaining value
+    digest. The rate is 8 words per compression because the state lives in the chaining value
     rather than in block content.
 
     The transcript's incremental path (interleaved absorb and squeeze) cannot be
@@ -215,15 +214,13 @@ template Blake3StreamXof(n, ob) {
 
 /*
     Leaf hash: Blake3Goldilocks::linearHash, which is hash_le64 over every word
-    of the leaf. Deliberately NOT shaped like the Poseidon LinearHash, which
-    chains a capacity between permutations.
+    of the leaf.
 
     The first four XOF words are the 32-byte digest, so this is Blake3StreamXof
     at output block 0, truncated. Leaves routinely exceed one 128-word chunk, so
     the chunk tree inside is required for correctness, not an optimization.
 
-    `arity` is accepted for signature compatibility with the Poseidon templates
-    and must be 2.
+    `arity` is kept for the generic template signature and must be 2.
 */
 template LinearHash(nInputs, arity, eSize) {
     assert(arity == 2);

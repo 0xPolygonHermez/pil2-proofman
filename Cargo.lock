@@ -1169,6 +1169,7 @@ dependencies = [
  "proofman-common",
  "proofman-fields",
  "proofman-pilfflonk",
+ "proofman-starks-lib-c",
  "proofman-verifier",
  "rand",
  "serde",
@@ -1238,6 +1239,7 @@ dependencies = [
  "proofman-fields",
  "proofman-macros",
  "proofman-pilfflonk",
+ "proofman-starks-lib-c",
  "serde",
  "serde_arrays",
 ]
@@ -1252,6 +1254,7 @@ dependencies = [
  "proofman-fields",
  "proofman-macros",
  "proofman-pilfflonk",
+ "proofman-starks-lib-c",
 ]
 
 [[package]]
@@ -1267,6 +1270,7 @@ dependencies = [
  "proofman-fields",
  "proofman-macros",
  "proofman-pilfflonk",
+ "proofman-starks-lib-c",
  "serde",
  "serde_arrays",
 ]
@@ -1299,6 +1303,7 @@ dependencies = [
  "proofman-common",
  "proofman-fields",
  "proofman-pilfflonk",
+ "proofman-starks-lib-c",
  "proofman-util",
  "rayon",
  "serde",
@@ -1384,6 +1389,7 @@ dependencies = [
  "csv",
  "libloading",
  "mpi",
+ "num-bigint",
  "num-traits",
  "pil2-std-lib",
  "pilfflonk-wrap-witness",

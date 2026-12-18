@@ -4,13 +4,11 @@
 use crate::encoding::domain_point;
 use crate::error::MlError;
 use crate::hypercube::Ext;
-use proofman_fields::{Field, Goldilocks, Poseidon2_16};
+use proofman_fields::{Field, Goldilocks};
 
 /// Hash family for the transcript, Merkle trees and grinding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MlHashFamily {
-    Poseidon1,
-    Poseidon2,
     Blake3,
 }
 
@@ -18,8 +16,6 @@ impl MlHashFamily {
     /// The `fields` hash-family id string (for `new_transcript`).
     pub fn id(&self) -> &'static str {
         match self {
-            MlHashFamily::Poseidon1 => "Poseidon1",
-            MlHashFamily::Poseidon2 => "Poseidon2",
             MlHashFamily::Blake3 => "blake3",
         }
     }
@@ -27,17 +23,14 @@ impl MlHashFamily {
     /// Parse from `pctx.global_info.hash`.
     pub fn from_id(id: &str) -> Result<Self, MlError> {
         match id {
-            "Poseidon1" => Ok(MlHashFamily::Poseidon1),
-            "Poseidon2" => Ok(MlHashFamily::Poseidon2),
             "blake3" | "Blake3" => Ok(MlHashFamily::Blake3),
             other => Err(MlError::Unsupported(format!("hash family '{other}'"))),
         }
     }
 
-    /// Merkle-tree arity: the node hash takes `arity` 4-cell digests (Poseidon width 16, blake3 one block).
+    /// Merkle-tree arity: the node hash takes `arity` 4-cell digests (blake3: one block).
     pub fn arity(&self) -> u64 {
         match self {
-            MlHashFamily::Poseidon1 | MlHashFamily::Poseidon2 => 4,
             MlHashFamily::Blake3 => 2,
         }
     }
@@ -72,7 +65,7 @@ pub(crate) fn verify_mt_leaf(
     num_leaves: u64,
     llv: usize,
 ) -> bool {
-    use proofman_fields::{verify_mt, Blake3_8, Poseidon1_16};
+    use proofman_fields::{verify_mt, Blake3_8};
     let arity = hash.arity();
     let sizes = level_sizes(num_leaves, arity);
     let llv = effective_llv(num_leaves, arity, llv);
@@ -87,12 +80,6 @@ pub(crate) fn verify_mt_leaf(
     let path = &path.concat();
     let llv = llv as u64;
     match hash {
-        MlHashFamily::Poseidon1 => {
-            verify_mt::<Goldilocks, Poseidon1_16, Poseidon1_16>(root, last_level, path, idx, leaf, arity, llv)
-        }
-        MlHashFamily::Poseidon2 => {
-            verify_mt::<Goldilocks, Poseidon2_16, Poseidon2_16>(root, last_level, path, idx, leaf, arity, llv)
-        }
         MlHashFamily::Blake3 => {
             verify_mt::<Goldilocks, Blake3_8, Blake3_8>(root, last_level, path, idx, leaf, arity, llv)
         }
@@ -119,12 +106,10 @@ pub(crate) fn check_last_level(
 
 /// Root of a tree from its stored last level (`merkletreeReduce`).
 fn reduce_last_level(hash: MlHashFamily, last_level: &[Goldilocks]) -> [Goldilocks; 4] {
-    use proofman_fields::{partial_merkle_tree, Blake3_8, Poseidon1_16};
+    use proofman_fields::{partial_merkle_tree, Blake3_8};
     let n = (last_level.len() / 4) as u64;
     let arity = hash.arity();
     match hash {
-        MlHashFamily::Poseidon1 => partial_merkle_tree::<Goldilocks, Poseidon1_16>(last_level, n, arity),
-        MlHashFamily::Poseidon2 => partial_merkle_tree::<Goldilocks, Poseidon2_16>(last_level, n, arity),
         MlHashFamily::Blake3 => partial_merkle_tree::<Goldilocks, Blake3_8>(last_level, n, arity),
     }
 }
@@ -206,7 +191,7 @@ impl Default for MlParams {
             univariate_skip_bits: 0,
             target_security_bits: 128,
             n_ood_samples: 1,
-            hash: MlHashFamily::Poseidon2,
+            hash: MlHashFamily::Blake3,
         }
     }
 }

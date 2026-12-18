@@ -72,7 +72,7 @@ public:
     // of Lde::extendCoset. Zi of each boundary on it, computed as zerofiersAt says, with batch
     // inversions: 32·N' bytes per boundary but an everyRow, whose Zi, 1/Z_H, repeats every
     // 2^extendBits() points and has those values only. Throws std::invalid_argument unless
-    // nBits <= nBitsExt <= 28, or for an everyFrame that excludes more than N rows.
+    // nBits <= nBitsExt <= Curve::TWO_ADICITY, or for an everyFrame that excludes more than N rows.
     static ExpressionsDomain coset(uint64_t nBits, uint64_t nBitsExt, const std::vector<Boundary> &boundaries);
 
     // Part `part` of that coset (pilfflonk/docs/protocol.md#q-in-parts), the points of
@@ -81,7 +81,7 @@ public:
     // coset(). nBits <= partBits <= nBitsExt, and extendBits() is partBits − nBits: a column at
     // opening point o is read o rows later in the part, as on the whole coset. coset() is the one
     // part of partBits = nBitsExt. Throws std::invalid_argument unless
-    // nBits <= partBits <= nBitsExt <= 28 and part < N'/2^partBits, or for an everyFrame that
+    // nBits <= partBits <= nBitsExt <= Curve::TWO_ADICITY and part < N'/2^partBits, or for an everyFrame that
     // excludes more than N rows.
     static ExpressionsDomain cosetPart(uint64_t nBits, uint64_t nBitsExt, uint64_t partBits, uint64_t part,
                                        const std::vector<Boundary> &boundaries);

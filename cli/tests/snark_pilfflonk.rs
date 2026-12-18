@@ -11,8 +11,8 @@
 //!   fixture with the compiler `PIL2C_EXEC` names, which must have `--field`, and needs Node.js.
 //! - `prove_snark_wraps_a_vadcop_final_proof_in_pilfflonk`: the wrap of a real vadcop_final proof,
 //!   `prove-snark` on the `provingKeySnark/` of `setup-snark` with pilfflonk, its default, of a
-//!   blake3 key or a poseidon one (CI's), and `verify-snark` on its proof, with the same refusals;
-//!   the publics the Solidity verifier hashes are the vadcop_final proof's, as for PLONK and FFLONK.
+//!   blake3 key, and `verify-snark` on its proof, with the same refusals;
+//!   the publics the Solidity verifier hashes are the vadcop_final proof's.
 //!   It takes its inputs from the environment: `PROVE_SNARK_PROVING_KEY`, the `provingKeySnark/`,
 //!   beside the key's `provingKey/` (the recursivef's `.consttree` is written in its
 //!   `recursivef/` if it is not), and `PROVE_SNARK_PROOF`, the `vadcop_final_proof.bin`.
@@ -95,7 +95,7 @@ fn compile_fibonacci(pilout: &Path) {
     let out = Command::new(compiler)
         .current_dir(repo_root())
         .arg("pilfflonk/tests/fixtures/fibonacci/fibonacci.pil")
-        .args(["-I", "pil2-components/lib/std/pil", "--field", "bn128", "-o"])
+        .args(["-I", "pil2-components/lib/std/pil", "--field", proofman_pilfflonk::curve::FIELD_NAME, "-o"])
         .arg(pilout)
         .output()
         .expect("PIL2C_EXEC runs");
@@ -253,11 +253,10 @@ fn verify_snark_accepts_a_pilfflonk_proof_and_refuses_every_change() {
 /// The vkey at `path` with its first fixed commitment `f0` = (x, y) as (x, q − y), and its digest resealed:
 /// a vkey of another key, of the same shape.
 fn with_a_fixed_commitment_negated(path: &Path) -> Vkey {
-    let q = BigUint::parse_bytes(b"21888242871839275222246405745257275088696311157297823662689037894645226208583", 10)
-        .unwrap();
+    let q = proofman_pilfflonk::field::q();
     let mut vkey: serde_json::Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
     let y = &mut vkey["f0"][1];
-    let negated = &q - BigUint::parse_bytes(y.as_str().unwrap().as_bytes(), 10).unwrap();
+    let negated = q - BigUint::parse_bytes(y.as_str().unwrap().as_bytes(), 10).unwrap();
     *y = serde_json::Value::String(negated.to_string());
     seal_vkey(serde_json::from_value(vkey).unwrap()).unwrap()
 }
@@ -284,7 +283,7 @@ fn prove_snark_wraps_a_vadcop_final_proof_in_pilfflonk() {
     assert_eq!(proof.protocol_id, PILFFLONK_PROTOCOL_ID);
 
     // One public, the final circuit's publics hash, and as many bytes as a proof of the key has; the
-    // publics the Solidity verifier hashes, as for PLONK and FFLONK.
+    // publics the Solidity verifier hashes.
     let vkey_path = vkey_of(&proving_key_snark.join("final").join(PROVING_KEY_DIR));
     let vkey = Vkey::read(&vkey_path).unwrap();
     assert_eq!(vkey.n_public, 1);

@@ -45,14 +45,20 @@ fn deep_challenge_idx(stark_info: &StarkInfo, after: u64, stage_id: u64) -> Resu
 }
 
 fn prepare_verifier_rust(stark_info: &StarkInfo, verifier_info: &VerifierInfo, family: HashFamily) -> Result<String> {
+    // The Rust verifier checks f_M's values; only the recursivef carries its coefficients.
+    if let LowDegreeTest::Fri(fri) = &stark_info.stark_struct.low_degree_test {
+        if fri.final_pol_coefs {
+            anyhow::bail!(
+                "the Rust verifier reads FRI's final polynomial as values, and this stark info has finalPolCoefs"
+            );
+        }
+    }
     let hash = stark_info.stark_struct.commitment_hash.unwrap_or_else(|| family.commitment_hash());
-    // Leaf + compression hashes follow the Merkle tree arity; the transcript hash
-    // follows the (fixed, arity-4) transcript arity; grinding is a fixed-width hash.
+    // Leaf + compression hashes follow the Merkle tree arity; grinding is a fixed-width hash.
     let merkle_arity = stark_info.stark_struct.merkle_tree_arity;
-    let transcript_arity = stark_info.stark_struct.transcript_arity;
     let merkle_hash_type = hash_family::rust_hash_type(hash, merkle_arity as u64);
     // The transcript CONSTRUCTION, not a hash to wrap in a sponge: BLAKE3's is not a sponge.
-    let transcript_type = hash_family::rust_transcript_type(hash, transcript_arity as u64);
+    let transcript_type = hash_family::rust_transcript_type(hash);
     let grinding_type = hash_family::rust_grinding_type(hash);
     // The constraints are the verifierinfo's constraintDag, verbatim: the verifier crate checks and resolves it
     // against the tables (as C++ checkConstraintDag), here first so that a key it refuses fails the setup.
@@ -64,10 +70,7 @@ fn prepare_verifier_rust(stark_info: &StarkInfo, verifier_info: &VerifierInfo, f
 
     lines.push("use alloc::vec;".to_string());
     let mut hash_imports: Vec<&str> = Vec::new();
-    for ht in [merkle_hash_type, grinding_type]
-        .into_iter()
-        .chain(hash_family::rust_transcript_imports(hash, transcript_arity as u64))
-    {
+    for ht in [merkle_hash_type, grinding_type].into_iter().chain(hash_family::rust_transcript_imports(hash)) {
         if !hash_imports.contains(&ht) {
             hash_imports.push(ht);
         }
@@ -131,7 +134,7 @@ fn prepare_verifier_rust(stark_info: &StarkInfo, verifier_info: &VerifierInfo, f
     // verifier_info function
     lines.push("#[rustfmt::skip]".to_string());
     match (&stark_info.stark_struct.low_degree_test, &layout.ldt) {
-        (LowDegreeTest::Fri(fri), LowDegreeLayout::Fri { steps, n_queries }) => {
+        (LowDegreeTest::Fri(fri), LowDegreeLayout::Fri { steps, n_queries, .. }) => {
             lines.push("fn verifier_info() -> VerifierInfo {".to_string());
             lines.push("    VerifierInfo {".to_string());
             lines.push(format!("        n_stages: {},", stark_info.n_stages));

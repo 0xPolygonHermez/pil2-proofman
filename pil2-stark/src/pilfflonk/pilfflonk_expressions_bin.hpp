@@ -6,11 +6,11 @@
 #include <string>
 #include <vector>
 
-#include "alt_bn128.hpp"
+#include "pilfflonk_curve.hpp"
 
 namespace PilFflonk {
 
-using FrElement = AltBn128::Engine::FrElement;
+using FrElement = Curve::Engine::FrElement;
 
 // <air>.bin, revision 3 (pilfflonk/docs/formats.md#bytecode): the prover's bytecode over Fr, and
 // its hints. The Rust crate pilfflonk-setup writes it (setup/pilfflonk/src/bytecode.rs, which

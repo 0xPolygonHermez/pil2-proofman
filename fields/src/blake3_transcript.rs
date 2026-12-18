@@ -9,11 +9,8 @@
 //! over the `blake3f` precompile. Only the `use` differs; `blake3_core`'s tests keep the two
 //! identical.
 //!
-//! Why this is not a `Transcript<F, H: Hash<F>>`: that type is a sponge, with
-//! `WIDTH`/`RATE`/`CAPACITY` and a state carried *as block content*. BLAKE3
-//! carries its state in the chaining value, which no sponge signature can
-//! express, so it gets its own type rather than a `Hash` impl pretending BLAKE3
-//! is a width-8 permutation.
+//! Not a sponge over a `Hash` impl: BLAKE3 carries its state in the chaining
+//! value, not as block content.
 
 use alloc::vec::Vec;
 
@@ -129,8 +126,7 @@ impl<F: PrimeField64> Blake3Transcript<F> {
         F::from_u64(v)
     }
 
-    /// The BLAKE3 digest of the transcript so far. Does **not** consume, matching
-    /// the sponge version, which reads `state` rather than draining `out`.
+    /// The BLAKE3 digest of the transcript so far. Does **not** consume.
     pub fn get_state(&mut self) -> Vec<F> {
         #[cfg(feature = "hash-count")]
         crate::hash_count::bump(&crate::hash_count::BLAKE3_COMPRESSIONS, 1);

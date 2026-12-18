@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include "cuda_utils.cuh"
+#include "gl64_t.cuh"
 #include "goldilocks_tooling.hpp"
 #include "goldilocks_trace_layout.cuh"
 

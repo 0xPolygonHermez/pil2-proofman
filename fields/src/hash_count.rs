@@ -1,21 +1,17 @@
-//! Hash invocation counters for verifier cost studies (`hash-count` feature): Poseidon
-//! permutations exactly, BLAKE3 compressions from the bytes hashed.
+//! Hash invocation counters for verifier cost studies (`hash-count` feature): BLAKE3 compressions
+//! from the bytes hashed.
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
-pub static POSEIDON1_PERMUTATIONS: AtomicU64 = AtomicU64::new(0);
-pub static POSEIDON2_PERMUTATIONS: AtomicU64 = AtomicU64::new(0);
 pub static BLAKE3_COMPRESSIONS: AtomicU64 = AtomicU64::new(0);
 
-/// `[poseidon1, poseidon2, blake3]` since the last reset.
-pub fn hash_counts() -> [u64; 3] {
-    [&POSEIDON1_PERMUTATIONS, &POSEIDON2_PERMUTATIONS, &BLAKE3_COMPRESSIONS].map(|c| c.load(Ordering::Relaxed))
+/// BLAKE3 compressions since the last reset.
+pub fn hash_counts() -> u64 {
+    BLAKE3_COMPRESSIONS.load(Ordering::Relaxed)
 }
 
 pub fn reset_hash_counts() {
-    for c in [&POSEIDON1_PERMUTATIONS, &POSEIDON2_PERMUTATIONS, &BLAKE3_COMPRESSIONS] {
-        c.store(0, Ordering::Relaxed);
-    }
+    BLAKE3_COMPRESSIONS.store(0, Ordering::Relaxed);
 }
 
 pub(crate) fn bump(counter: &AtomicU64, n: u64) {

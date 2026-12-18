@@ -1,8 +1,7 @@
 pragma circom 2.1.0;
 
 /*
-    values[key] for 2^nLevels values, key LSB-first. The includer (treeselector4.circom or
-    treeselector8.circom) brings TreeSelectorGate, a gate over 2^g values (g = treeSelectorGateBits()):
+    values[key] for 2^nLevels values, key LSB-first. The includer (treeselector4.circom) brings TreeSelectorGate, a gate over 2^g values (g = treeSelectorGateBits()):
     a tree of them takes g key bits per level, low bits first. A remainder of one bit is a linear select;
     of two bits (g = 3), one gate over four values padded with zeros.
 */

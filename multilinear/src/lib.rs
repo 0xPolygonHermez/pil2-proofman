@@ -1,7 +1,7 @@
 //! Multilinear STARK for one AIR instance: zerocheck (with univariate skip) and
 //! LogUp-GKR, reduced to one opening of the batched column `Φ`, proven
 //! with the WHIR polynomial commitment scheme over Goldilocks and its cubic
-//! extension, for the Poseidon1, Poseidon2 and blake3 families.
+//! extension, hashed with blake3.
 //!
 //! `README.md` is a tour of the code; `SPEC.md` pins the proof format and the
 //! transcript other provers and verifiers must follow.

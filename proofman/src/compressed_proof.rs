@@ -2,9 +2,7 @@
 
 use proofman_common::hash_family::{self, CommitmentHash, HashFamily};
 use proofman_common::{ProofmanError, ProofmanResult, StarkInfo};
-use proofman_fields::{
-    Blake3Transcript, Blake3_8, Goldilocks, Poseidon1_16, Poseidon1_8, Poseidon2_16, Poseidon2_8, Transcript,
-};
+use proofman_fields::{Blake3Transcript, Blake3_8, Goldilocks};
 use proofman_verifier::{expand_proof, is_multiproof, prune_proof, ProofLayout};
 
 fn refuse(reason: &str) -> ProofmanError {
@@ -28,8 +26,6 @@ type CodecFn = fn(&[u64], &[u64], &ProofLayout) -> Option<Vec<u64>>;
 /// `prune_proof` and `expand_proof` over the hashes the key's generated verifier uses
 /// (`hash_family::rust_hash_type` / `rust_transcript_type`): its commitment hash, else `family`'s.
 fn codec(family: HashFamily, stark_info: &StarkInfo) -> ProofmanResult<(CodecFn, CodecFn)> {
-    type P1 = Transcript<Goldilocks, Poseidon1_16>;
-    type P2 = Transcript<Goldilocks, Poseidon2_16>;
     type B3 = Blake3Transcript<Goldilocks>;
     let hash = stark_info.commitment_hash(family);
     let ss = &stark_info.stark_struct;
@@ -41,8 +37,6 @@ fn codec(family: HashFamily, stark_info: &StarkInfo) -> ProofmanResult<(CodecFn,
     }
     Ok(match hash {
         CommitmentHash::Blake3 => (prune_proof::<B3>, expand_proof::<Blake3_8, Blake3_8, B3>),
-        CommitmentHash::Poseidon1 => (prune_proof::<P1>, expand_proof::<Poseidon1_8, Poseidon1_8, P1>),
-        CommitmentHash::Poseidon2 => (prune_proof::<P2>, expand_proof::<Poseidon2_8, Poseidon2_8, P2>),
     })
 }
 

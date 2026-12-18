@@ -141,9 +141,9 @@ fn tree_indices<T: TranscriptLike<Goldilocks>>(
     let ldt_roots = split.data[3 + n_stage_trees];
     let tail = *split.data.last()?;
     let (round1, ldt_trees, replay): (Vec<u64>, Vec<Vec<u64>>, Replay) = match &layout.ldt {
-        LowDegreeLayout::Fri { steps, n_queries } => {
+        LowDegreeLayout::Fri { steps, n_queries, final_pol_bits } => {
             let n = steps.len();
-            let n_final = 1usize << steps[n - 1];
+            let n_final = 1usize << final_pol_bits;
             let fri = fri_transcript(
                 &mut t,
                 &split.roots(ldt_roots, n - 1),
@@ -484,7 +484,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proofman_fields::{Blake3Transcript, Blake3_8, Poseidon2_16};
+    use proofman_fields::{Blake3Transcript, Blake3_8};
 
     /// Every level of a full tree over `leaves` digests, leaves first.
     fn build<NH: Hash<Goldilocks>>(leaves: &[[Goldilocks; 4]], arity: usize) -> Vec<Vec<[Goldilocks; 4]>> {
@@ -579,12 +579,6 @@ mod tests {
         round_trip::<Blake3_8>(2, 10, &idx, 6);
     }
 
-    #[test]
-    fn arity_four_paths_round_trip() {
-        let idx = [5u64, 6, 63, 64, 1000, 4095, 2048, 5];
-        round_trip::<Poseidon2_16>(4, 12, &idx, 6);
-    }
-
     fn tiny_fri_layout() -> ProofLayout {
         ProofLayout {
             n_stages: 2,
@@ -594,7 +588,7 @@ mod tests {
             num_vals: vec![2, 2, 2],
             arity: 2,
             last_level_verification: 0,
-            ldt: LowDegreeLayout::Fri { steps: vec![6, 4, 2], n_queries: 3 },
+            ldt: LowDegreeLayout::Fri { steps: vec![6, 4, 2], n_queries: 3, final_pol_bits: 2 },
         }
     }
 

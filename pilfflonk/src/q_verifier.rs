@@ -125,7 +125,7 @@ fn check_operand(value: &Value, at: &str, written: &HashSet<u64>, shape: &QVerif
     };
     let field = |key: &str| operand.get(key);
     if as_count(field("dim")) != Some(1) {
-        return invalid!("qVerifier: {at} has dimension {}; over BN128 every operand has 1", show(field("dim")));
+        return invalid!("qVerifier: {at} has dimension {}; in pilfflonk every operand has 1", show(field("dim")));
     }
     let id = field("id");
     let index = |n: u64, what: &str, kind: &str| {
@@ -264,7 +264,7 @@ mod tests {
     /// The refusals of `qverifier.test.js`, with its reasons.
     #[test]
     fn it_refuses_what_the_verifier_refuses() {
-        let r = "21888242871839275222246405745257275088548364400416034343698204186575808495617";
+        let r = crate::field::R_DECIMAL;
         let refusals: Vec<(&str, Vec<Value>, &str)> = vec![
             ("no code", vec![], "no code"),
             ("an unknown op", vec![entry("div", 0, &[tmp(0), tmp(0)])], "op \"div\" is not add, sub, mul or copy"),

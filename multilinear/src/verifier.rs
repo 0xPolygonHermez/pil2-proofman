@@ -343,7 +343,7 @@ mod tests {
             univariate_skip_bits: 0,
             target_security_bits: 128,
             n_ood_samples: 1,
-            hash: crate::MlHashFamily::Poseidon2,
+            hash: crate::MlHashFamily::Blake3,
         }
     }
 

@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 
 use num_bigint::BigUint;
 use proofman_common::exec_format::ExecField;
-use proofman_fields::{Bn128, Goldilocks, PrimeField, PrimeField64, QuotientMap};
+use proofman_fields::{Bls12381, Bn128, Goldilocks, PrimeField, PrimeField64, QuotientMap};
 
 /// A prime field plonk2pil converts an r1cs over.
 ///
@@ -45,12 +45,14 @@ pub trait PlonkField: PrimeField + ExecField {
 pub enum R1csPrime {
     /// `2^64 − 2^32 + 1`, the STARK recursion's.
     Goldilocks,
-    /// The order of BN128's groups (circom's `bn128`), the final SNARK wrap's.
+    /// The order of BN128's groups (circom's `bn128`), a final SNARK wrap's.
     Bn128,
+    /// The order of BLS12-381's groups (circom's `bls12381`), a final SNARK wrap's.
+    Bls12381,
 }
 
 impl R1csPrime {
-    const ALL: [Self; 2] = [Self::Goldilocks, Self::Bn128];
+    const ALL: [Self; 3] = [Self::Goldilocks, Self::Bn128, Self::Bls12381];
 
     /// The prime an r1cs header spells as `prime`, if it is one of these.
     pub fn from_modulus_le(prime: &[u8]) -> Option<Self> {
@@ -62,6 +64,7 @@ impl R1csPrime {
         match self {
             Self::Goldilocks => modulus_le::<Goldilocks>(),
             Self::Bn128 => modulus_le::<Bn128>(),
+            Self::Bls12381 => modulus_le::<Bls12381>(),
         }
     }
 }
@@ -71,6 +74,7 @@ impl fmt::Display for R1csPrime {
         f.write_str(match self {
             Self::Goldilocks => "Goldilocks",
             Self::Bn128 => "BN128",
+            Self::Bls12381 => "BLS12-381",
         })
     }
 }
@@ -169,6 +173,24 @@ impl PlonkField for Bn128 {
     }
 }
 
+impl PlonkField for Bls12381 {
+    const PRIME: R1csPrime = R1csPrime::Bls12381;
+
+    /// The std's `Bls12381_k`.
+    const K: Self =
+        match Bls12381::from_decimal("3793952369011177517951424454785176000433849974408744014172535497121832470999") {
+            Some(k) => k,
+            None => panic!("Bls12381_k is an element of Fr"),
+        };
+
+    /// The std's `Bls12381_Gen`, which `Bls12381::W` is.
+    const ROOTS_OF_UNITY: &'static [Self] = &Bls12381::W;
+
+    fn from_canonical_le(bytes: &[u8]) -> Option<Self> {
+        Self::from_le_bytes(bytes.try_into().ok()?)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -213,6 +235,12 @@ mod tests {
         assert_eq!(vec![modulus::<Bn128>().to_string()], std_constant("bn128.pil", "Bn128_r"));
     }
 
+    #[test]
+    fn bls12_381_constants_are_the_stds() {
+        assert_matches_the_std::<Bls12381>("bls12381.pil", "Bls12381_k", "Bls12381_Gen");
+        assert_eq!(vec![modulus::<Bls12381>().to_string()], std_constant("bls12381.pil", "Bls12381_r"));
+    }
+
     /// `ROOTS_OF_UNITY[i]` has order exactly `2^i`, and `K` is outside every `<w>` the trace can
     /// use, which is what keeps the columns' cosets disjoint.
     fn assert_roots_and_k_are_sound<F: PlonkField>() {
@@ -230,6 +258,7 @@ mod tests {
     fn roots_and_k_are_sound() {
         assert_roots_and_k_are_sound::<Goldilocks>();
         assert_roots_and_k_are_sound::<Bn128>();
+        assert_roots_and_k_are_sound::<Bls12381>();
     }
 
     /// The headers circom writes: `n8` then the prime, little-endian.

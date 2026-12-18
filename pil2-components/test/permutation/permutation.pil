@@ -28,10 +28,24 @@ airtemplate Permutation2(const int N = 2**9) {
     permutation_proves(4, [c2, d2], sel, bus_type: PIOP_BUS_PROD);
 };
 
+// Degree-2 proves against degree-1 assumes on the product bus: at max degree 3 the std's im_low
+// chain mixes both intermediate kinds, where a stale intermediate used to be counted twice.
+airtemplate Permutation3(const int N = 2**6) {
+
+    col witness a[3], c[3], sel[3];
+
+    for (int i = 0; i < 3; i++) {
+        permutation_proves(5, [c[i]], sel[i], bus_type: PIOP_BUS_PROD);
+        permutation_assumes(5, [a[i]], bus_type: PIOP_BUS_PROD);
+    }
+};
+
 airgroup Permutation {
     Permutation1() alias `Permutation1_6`;
     Permutation1(N: 2**7) alias "Permutation1_7";
     Permutation1(N: 2**8) alias "Permutation1_8";
 
     Permutation2()  alias "Permutation2_6";
+
+    Permutation3()  alias "Permutation3_6";
 }

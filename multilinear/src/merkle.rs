@@ -88,8 +88,6 @@ impl MerkleTree {
         let num_nodes = tree_num_nodes(num_rows, arity);
         let mut nodes = vec![0u64; (num_nodes * DIGEST_CELLS as u64) as usize];
         let merkletree_c = match hash {
-            crate::pcs::MlHashFamily::Poseidon1 => proofman_starks_lib_c::poseidon1_merkletree_c,
-            crate::pcs::MlHashFamily::Poseidon2 => proofman_starks_lib_c::poseidon2_merkletree_c,
             crate::pcs::MlHashFamily::Blake3 => proofman_starks_lib_c::blake3_merkletree_c,
         };
         merkletree_c(nodes.as_mut_ptr(), input.as_ptr(), width as u64, num_rows, arity, 1);
@@ -185,7 +183,7 @@ fn tree_num_nodes(num_leaves: u64, arity: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proofman_fields::{partial_merkle_tree, verify_mt, Poseidon1_16, PrimeField64};
+    use proofman_fields::{partial_merkle_tree, verify_mt, Blake3_8, PrimeField64};
     use rand::{rng, RngExt};
 
     fn random_leaves(n: usize, len: usize) -> Vec<Vec<Goldilocks>> {
@@ -197,14 +195,14 @@ mod tests {
     fn root_matches_partial_merkle_tree() {
         for n in [1usize, 3, 4, 16, 21] {
             let leaves = random_leaves(n, 7);
-            let tree = MerkleTree::new::<Poseidon1_16>(&leaves, 4);
+            let tree = MerkleTree::new::<Blake3_8>(&leaves, 2);
 
             // partial_merkle_tree consumes leaf *digests*
             let mut digests = Vec::with_capacity(n * 4);
             for leaf in &leaves {
-                digests.extend_from_slice(&<Poseidon1_16 as Hash<Goldilocks>>::linear_hash(leaf));
+                digests.extend_from_slice(&<Blake3_8 as Hash<Goldilocks>>::linear_hash(leaf));
             }
-            let expected = partial_merkle_tree::<Goldilocks, Poseidon1_16>(&digests, n as u64, 4);
+            let expected = partial_merkle_tree::<Goldilocks, Blake3_8>(&digests, n as u64, 2);
             assert_eq!(tree.root(), expected, "n = {n}");
         }
     }
@@ -213,34 +211,18 @@ mod tests {
     fn paths_verify_with_verify_mt() {
         let n = 21;
         let leaves = random_leaves(n, 6);
-        let tree = MerkleTree::new::<Poseidon1_16>(&leaves, 4);
+        let tree = MerkleTree::new::<Blake3_8>(&leaves, 2);
         let root = tree.root();
         for idx in [0usize, 1, 5, 15, 20] {
             let mp = tree.path(idx as u64);
             assert!(
-                verify_mt::<Goldilocks, Poseidon1_16, Poseidon1_16>(
-                    &root,
-                    &[],
-                    &mp.concat(),
-                    idx as u64,
-                    &leaves[idx],
-                    4,
-                    0
-                ),
+                verify_mt::<Goldilocks, Blake3_8, Blake3_8>(&root, &[], &mp.concat(), idx as u64, &leaves[idx], 2, 0),
                 "path for leaf {idx} must verify"
             );
             // Wrong leaf data must fail
             let mut bad = leaves[idx].clone();
             bad[0] += Goldilocks::ONE;
-            assert!(!verify_mt::<Goldilocks, Poseidon1_16, Poseidon1_16>(
-                &root,
-                &[],
-                &mp.concat(),
-                idx as u64,
-                &bad,
-                4,
-                0
-            ));
+            assert!(!verify_mt::<Goldilocks, Blake3_8, Blake3_8>(&root, &[], &mp.concat(), idx as u64, &bad, 2, 0));
         }
     }
 }

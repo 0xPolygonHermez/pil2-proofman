@@ -47,9 +47,7 @@
 #include "stir_math.hpp"
 #include "proof_stark.hpp"
 #include "merkleTreeGL.hpp"
-#include "merkleTreeBN128.hpp"
 #include "transcriptGL.hpp"
-#include "transcriptBN128.hpp"
 
 // Parameters of one STIR execution, as recorded in the stark info's `StirStruct` plus the
 // solved security parameters.
@@ -65,7 +63,6 @@ struct StirParams
     // Commitment geometry, shared with the rest of the STARK.
     uint64_t merkleTreeArity;
     uint64_t lastLevelVerification;
-    bool merkleTreeCustom;
     uint64_t transcriptArity;
 
     uint64_t M() const { return logFoldingFactors.size(); }
@@ -84,7 +81,6 @@ inline StirParams stirParamsFromStarkInfo(const StarkInfo &starkInfo)
     params.grindingBitsQueries = stir.grindingBitsQueries;
     params.merkleTreeArity = starkInfo.starkStruct.merkleTreeArity;
     params.lastLevelVerification = starkInfo.starkStruct.lastLevelVerification;
-    params.merkleTreeCustom = starkInfo.starkStruct.merkleTreeCustom;
     params.transcriptArity = starkInfo.starkStruct.transcriptArity;
     return params;
 }
@@ -93,8 +89,8 @@ template <typename ElementType>
 class STIR
 {
 public:
-    using MerkleTreeType = std::conditional_t<std::is_same<ElementType, Goldilocks::Element>::value, MerkleTreeGL, MerkleTreeBN128>;
-    using TranscriptType = std::conditional_t<std::is_same<ElementType, Goldilocks::Element>::value, TranscriptGL, TranscriptBN128>;
+    using MerkleTreeType = MerkleTreeGL;
+    using TranscriptType = TranscriptGL;
     using Grinding = std::function<void(uint64_t &nonce, const uint64_t *challenge, uint32_t grindingBits)>;
 
     // Verifier-side hooks, so this file stays independent of the hash family and of the STARK.
@@ -121,7 +117,7 @@ public:
     {
         StirProof<ElementType> proof;
         proof.init(params.numQueries, params.numOodSamples, params.logDegrees[params.M()], params.merkleTreeArity,
-                   params.lastLevelVerification, std::is_same<ElementType, Goldilocks::Element>::value ? HASH_SIZE : 1);
+                   params.lastLevelVerification, HASH_SIZE);
         return proof;
     }
 
@@ -189,7 +185,7 @@ void STIR<ElementType>::prove(StirProof<ElementType> &proof, const StirParams &p
     for (uint64_t i = 0; i < M; i++)
     {
         Domain Li = math.L(i);
-        trees[i] = new MerkleTreeType(params.merkleTreeArity, params.lastLevelVerification, params.merkleTreeCustom, Li.size() >> params.logFoldingFactors[i], math.k(i) * FIELD_EXTENSION, true, true);
+        trees[i] = new MerkleTreeType(params.merkleTreeArity, params.lastLevelVerification, Li.size() >> params.logFoldingFactors[i], math.k(i) * FIELD_EXTENSION, true, true);
     }
 
     // Sample the t_{i−1} shift queries of iteration i. As in FRI, a query is a uniform index of
@@ -208,7 +204,7 @@ void STIR<ElementType>::prove(StirProof<ElementType> &proof, const StirParams &p
         grinding(nonce, (const uint64_t *)&c[0], params.grindingBitsQueries[i - 1]);
         proof.nonces[i - 1] = nonce;
 
-        TranscriptType transcriptQueries(params.transcriptArity);
+        TranscriptType transcriptQueries;
         transcriptQueries.put(&c[0], FIELD_EXTENSION);
         transcriptQueries.put((Goldilocks::Element *)&nonce, 1);
 
@@ -303,7 +299,7 @@ void STIR<ElementType>::prove(StirProof<ElementType> &proof, const StirParams &p
     const std::vector<Goldilocks::Element> &p = prover.gHat_next();
     assert(p.size() == proof.finalPol.size());
     std::memcpy(proof.finalPol.data(), p.data(), p.size() * sizeof(Goldilocks::Element));
-    TranscriptType transcriptHash(params.transcriptArity);
+    TranscriptType transcriptHash;
     transcriptHash.put(proof.finalPol.data(), proof.finalPol.size());
     ElementType hash[HASH_SIZE];
     transcriptHash.getState(hash);
@@ -359,7 +355,7 @@ bool STIR<ElementType>::verify(const StirProof<ElementType> &proof, const StirPa
     Parameters math{shift(), params.logFoldingFactors, params.logDegrees, params.logDomainSizes};
     math.validate();
 
-    const uint64_t nFieldElements = std::is_same<ElementType, Goldilocks::Element>::value ? HASH_SIZE : 1;
+    const uint64_t nFieldElements = HASH_SIZE;
     const uint64_t dFinal = uint64_t(1) << params.logDegrees[M];
 
     // ctx[i] is iteration i's (G_i, Ans_i, r_comb^i): what turns an opened value of the committed
@@ -396,7 +392,7 @@ bool STIR<ElementType>::verify(const StirProof<ElementType> &proof, const StirPa
         uint64_t nonce = proof.nonces[i - 1];
         if (checkGrinding && !checkGrinding((const uint64_t *)&c[0], nonce, params.grindingBitsQueries[i - 1])) return false;
 
-        TranscriptType transcriptQueries(params.transcriptArity);
+        TranscriptType transcriptQueries;
         transcriptQueries.put(&c[0], FIELD_EXTENSION);
         transcriptQueries.put((Goldilocks::Element *)&nonce, 1);
         raw.assign(params.numQueries[i - 1], 0);
@@ -426,7 +422,7 @@ bool STIR<ElementType>::verify(const StirProof<ElementType> &proof, const StirPa
         std::vector<Goldilocks::Element> values(k * FIELD_EXTENSION);
         for (uint64_t e = 0; e < values.size(); e++) values[e] = mkp.v[e][0];
 
-        MerkleTreeType mt(params.merkleTreeArity, params.lastLevelVerification, params.merkleTreeCustom, nLeaves, k * FIELD_EXTENSION);
+        MerkleTreeType mt(params.merkleTreeArity, params.lastLevelVerification, nLeaves, k * FIELD_EXTENSION);
         std::vector<std::vector<ElementType>> siblings = mkp.mp;
         std::vector<ElementType> root = tree.root, level = tree.last_levels;
         if (level.empty()) level.resize(nFieldElements);   // unused when lastLevelVerification == 0
@@ -528,7 +524,7 @@ bool STIR<ElementType>::verify(const StirProof<ElementType> &proof, const StirPa
     // p in the clear, then the only explicit equality check of the whole protocol:
     //   Fold(f_{M−1}, k_{M−1}, r^fold_{M−1})(r_shift) = p(r_shift).
     if (proof.finalPol.size() != dFinal * FIELD_EXTENSION) return fail("wrong size for the final polynomial");
-    TranscriptType transcriptHash(params.transcriptArity);
+    TranscriptType transcriptHash;
     std::vector<Goldilocks::Element> copy(proof.finalPol.begin(), proof.finalPol.end());
     transcriptHash.put(copy.data(), copy.size());
     ElementType hash[HASH_SIZE];

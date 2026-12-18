@@ -139,7 +139,7 @@ verify_file() { # <out> <proving key>
 build
 
 # --- hashes: every air multilinear ---
-for hash in blake3 Poseidon2; do
+for hash in blake3; do
     c=hashes_ml_$hash
     run "$c.setup" setup_hashes main_gkr.pil $hash || continue
     expect_flags $c $HASHES/build Blake2b=True Blake3=True Sha2=True
@@ -148,10 +148,9 @@ for hash in blake3 Poseidon2; do
 done
 
 # --- fibonacci-square: all multilinear, mixed, univariate control ---
-for spec in "fib_ml:build_gkr.pil:Poseidon2:FibonacciSquare=True Module=True" \
-    "fib_mixed:build_mixed.pil:Poseidon2:FibonacciSquare=True Module=False" \
-    "fib_mixed_b3:build_mixed.pil:blake3:FibonacciSquare=True Module=False" \
-    "fib_uni:build.pil:Poseidon2:FibonacciSquare=False Module=False"; do
+for spec in "fib_ml:build_gkr.pil:blake3:FibonacciSquare=True Module=True" \
+    "fib_mixed:build_mixed.pil:blake3:FibonacciSquare=True Module=False" \
+    "fib_uni:build.pil:blake3:FibonacciSquare=False Module=False"; do
     IFS=: read -r c pil hash flags <<<"$spec"
     run "$c.setup" setup_fib "$pil" "$hash" || continue
     # shellcheck disable=SC2086
@@ -160,8 +159,8 @@ for spec in "fib_ml:build_gkr.pil:Poseidon2:FibonacciSquare=True Module=True" \
     run "$c.vc" fib_vc
 done
 
-# --- negatives, on the mixed Poseidon2 proof ---
-run "fib_mixed.neg.setup" setup_fib build_mixed.pil Poseidon2
+# --- negatives, on the mixed proof ---
+run "fib_mixed.neg.setup" setup_fib build_mixed.pil blake3
 GUARD="multilinear \(LogUp-GKR bus\)"
 expect_fail fib_mixed.neg.aggregation "$GUARD" fib_prove neg_agg -a
 expect_fail fib_mixed.neg.gpu "$GUARD" fib_prove neg_gpu --gpu

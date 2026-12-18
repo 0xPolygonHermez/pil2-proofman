@@ -112,7 +112,7 @@ verifies it on its own:
 3. It checks the global constraints over the airgroup values.
 
 `multilinear/e2e.sh` runs the end-to-end matrix from the repo root: hashes all
-multilinear (blake3, Poseidon2), and fibonacci-square all multilinear, mixed
+multilinear, and fibonacci-square all multilinear, mixed
 (`build_mixed.pil`: `Module` univariate) and univariate. Each case also runs
 `verify-proofs` on the file it wrote. It also runs the negative cases. These
 rebuild the CLI with the `proofman/ml-negtest` feature, which uses

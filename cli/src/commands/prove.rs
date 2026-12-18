@@ -156,13 +156,11 @@ impl ProveCmd {
         // it: loaded now, while they are idle, and proving after the vadcop_final.
         let snark_wrapper = match &self.proving_key_snark {
             Some(key) if wraps_a_proof => {
-                let (aux_trace, d_buffers, reload_fixed_pols_gpu) = proofman.get_preallocated_buffers();
+                let d_buffers = proofman.get_device_buffers_ptr();
                 Some(SnarkWrapper::<Goldilocks>::new_with_preallocated_buffers(
                     key,
                     self.verbose.into(),
-                    Some(aux_trace),
                     self.gpu.then_some(d_buffers),
-                    Some(reload_fixed_pols_gpu),
                     true,
                     self.gpu,
                 )?)

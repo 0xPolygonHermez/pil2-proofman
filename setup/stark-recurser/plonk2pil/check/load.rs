@@ -87,7 +87,9 @@ pub fn check_result<V: FixedValue>(
     let r1cs = crate::plonk2pil::r1cs::types::read_r1cs_from_bytes::<V::Field>(r1cs_bytes)?;
     let (cfg, opening) = match <V::Field as PlonkField>::PRIME {
         R1csPrime::Goldilocks => (FieldCfg::goldilocks(), Opening::Deep),
-        R1csPrime::Bn128 => (FieldCfg::bn128(), Opening::Shplonk),
+        prime @ (R1csPrime::Bn128 | R1csPrime::Bls12381) => {
+            (FieldCfg::prime(num_bigint::BigUint::from_bytes_le(&prime.modulus_le())), Opening::Shplonk)
+        }
     };
     let cs = pil_info::core::from_pilout::from_pilout(pilout, 0, 0, &cfg, opening)?;
     let exec = proofman_common::exec_format::ExecFile::<V::Field>::from_words(&res.exec)?;

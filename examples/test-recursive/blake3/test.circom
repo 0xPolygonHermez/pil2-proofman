@@ -65,7 +65,8 @@ function key_OPENING_EXPONENT(k) { return [-1, 0, 1, 2, 3]; }
 function key_nSteps(k) { return 5; }
 function key_stir(k) { return 0; }
 function key_stirM(k) { return 0; }
-function key_stirFinalBits(k) { return 0; }
+function key_finalPolBits(k) { return 6; }
+function key_finalPolCoefs(k) { return 0; }
 function key_STEPS(k) { return [23, 18, 14, 10, 6]; }
 function key_STIR_LOG_DOMAIN_SIZES(k) { return [0]; }
 function key_STIR_FOLDING_FACTORS(k) { return [0]; }

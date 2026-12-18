@@ -43,6 +43,7 @@ pub(crate) fn include_path(stark_dir: &Path, work_dir: &Path) -> Vec<PathBuf> {
     out
 }
 
+#[derive(Clone)]
 pub struct Toolchain {
     pub arch_list: Vec<u32>,
     /// `-gencode …` flags (one pair per arch + forward-PTX), used by both compile and link.
@@ -210,6 +211,14 @@ impl Toolchain {
         Ok(Toolchain { arch_list, gencode, compile_flags })
     }
 
+    /// This toolchain building pilfflonk's device headers for `curve`: its defines in place of BN254's.
+    pub fn with_curve(&self, curve: crate::field::Curve) -> Toolchain {
+        let mut tc = self.clone();
+        tc.compile_flags.retain(|f| f != "-DFEATURE_BN254");
+        tc.compile_flags.extend(curve.nvcc_defines().iter().map(|d| d.to_string()));
+        tc
+    }
+
     pub fn arch_summary(&self) -> String {
         self.arch_list.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(" ")
     }
@@ -297,7 +306,7 @@ mod tests {
         };
         let mut seen: HashSet<PathBuf> = HashSet::new();
         let mut missing: BTreeSet<String> = BTreeSet::new();
-        let mut stack: Vec<(Option<PathBuf>, String)> = [crate::emit::COMMON_CUH, crate::bn128::HEADER]
+        let mut stack: Vec<(Option<PathBuf>, String)> = [crate::emit::COMMON_CUH, crate::pilfflonk::HEADER]
             .iter()
             .flat_map(|t| quoted(t))
             .filter(|inc| inc != "gen_common.cuh")

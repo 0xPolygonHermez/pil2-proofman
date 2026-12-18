@@ -1,41 +1,9 @@
-//! Merkle-tree and linear-hash utilities, generic over the [`Hash`](crate::Hash)
-//! trait so they work with any Poseidon family (Poseidon1 / Poseidon2) at any width.
-//! Nothing here is Poseidon2-specific; the concrete hash is chosen by the caller via
-//! the `H` / `LH` / `NH` type parameters.
+//! Merkle-tree utilities, generic over the [`Hash`](crate::Hash) trait: the caller
+//! picks the concrete hash via the `H` / `LH` / `NH` type parameters.
 
 use alloc::vec;
 
 use crate::PrimeField64;
-
-/// Sponge-mode linear hash. The caller picks `H` (Poseidon1_12, Poseidon2_16, …);
-/// the function uses `H::RATE` and `H::CAPACITY` to drive the absorb loop. Returns
-/// the full state (`H::State` = `[F; H::WIDTH]`); the leaf digest is the first 4 cells.
-pub fn linear_hash_seq<F: PrimeField64, H: crate::Hash<F>>(input: &[F]) -> H::State {
-    assert!(H::WIDTH > 4);
-    assert!(H::RATE > 0, "linear_hash_seq requires RATE > 0 (H::RATE = {})", H::RATE);
-    let mut state: H::State = H::State::default();
-    let size = input.len();
-    let mut remaining = size;
-    while remaining > 0 {
-        let s = state.as_mut();
-        if remaining != size {
-            // Save current cells 0..4 (the digest / capacity carry).
-            let mut carry = [F::ZERO; 4];
-            carry.copy_from_slice(&s[..4]);
-            s[H::RATE..H::RATE + 4].copy_from_slice(&carry);
-        }
-        let n = if remaining < H::RATE { remaining } else { H::RATE };
-        for i in 0..(H::RATE - n) {
-            s[n + i] = F::ZERO;
-        }
-        for i in 0..n {
-            s[i] = input[size - remaining + i];
-        }
-        H::hash(&mut state);
-        remaining -= n;
-    }
-    state
-}
 
 /// Walks a merkle path and recomputes the root in-place. `H` is the internal
 /// merkle-node compression hash.
@@ -146,8 +114,7 @@ pub fn partial_merkle_tree<F: PrimeField64, H: crate::Hash<F>>(input: &[F], num_
 }
 
 /// Verifies a merkle path. `LH` is the leaf linear hash; `NH` is the internal
-/// merkle-node compression hash. Typical recurser configuration is
-/// (`Poseidon1_12`, `Poseidon2_16`).
+/// merkle-node compression hash.
 pub fn verify_mt<F, LH, NH>(
     root: &[F],
     last_level: &[F],
@@ -162,9 +129,6 @@ where
     LH: crate::Hash<F>,
     NH: crate::Hash<F>,
 {
-    // Through the trait, not `linear_hash_seq` directly: a family whose leaf digest is not a sponge
-    // absorb -- BLAKE3 -- overrides it, and calling the loop here would compute a digest its prover
-    // never produced.
     let leaf_hash = LH::linear_hash(v);
 
     let mut value: NH::State = NH::State::default();
@@ -192,17 +156,15 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{poseidon2_hash, Goldilocks, Poseidon2_16};
+    use crate::{Blake3_8, Goldilocks, Hash};
 
     #[test]
     fn partial_merkle_tree_single_parent_matches_full_compression() {
-        // 4 leaf digests of 4 cells each = 16 input cells; arity 4 → exactly one parent
-        // node whose hash is taken over ALL 16 child cells, so the root is the first 4
-        // cells of that hash. Regression guard for the per-node input width: it must
-        // read `arity * CAPACITY` (= 16) cells, not `RATE` (= 12).
-        let input: [Goldilocks; 16] = core::array::from_fn(|i| Goldilocks::new(i as u64 + 1));
-        let expected = poseidon2_hash::<Goldilocks, Poseidon2_16, 16>(&input);
-        let root = partial_merkle_tree::<Goldilocks, Poseidon2_16>(&input, 4, 4);
+        // 2 leaf digests, arity 2: the root is one node hash over ALL `arity * CAPACITY` (= 8) cells.
+        let input: [Goldilocks; 8] = core::array::from_fn(|i| Goldilocks::new(i as u64 + 1));
+        let mut expected = input;
+        <Blake3_8 as Hash<Goldilocks>>::hash(&mut expected);
+        let root = partial_merkle_tree::<Goldilocks, Blake3_8>(&input, 2, 2);
         assert_eq!(root, [expected[0], expected[1], expected[2], expected[3]]);
     }
 }

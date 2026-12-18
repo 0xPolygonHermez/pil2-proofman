@@ -3,9 +3,7 @@
 
 use crate::hypercube::Ext;
 use crate::pcs::MlHashFamily;
-use proofman_fields::{
-    new_transcript, Blake3_8, Field, Goldilocks, Hash, Poseidon1_8, Poseidon2_8, PrimeField64, TranscriptDyn,
-};
+use proofman_fields::{new_transcript, Blake3_8, Field, Goldilocks, Hash, PrimeField64, TranscriptDyn};
 
 pub struct MlTranscript {
     inner: TranscriptDyn<Goldilocks>,
@@ -13,7 +11,7 @@ pub struct MlTranscript {
 }
 
 impl MlTranscript {
-    /// A transcript over the given hash family (Poseidon1/Poseidon2), matching
+    /// A transcript over the given hash family (blake3), matching
     /// the AIR's `MlParams::hash` so prover and verifier agree.
     pub fn new(hash: MlHashFamily) -> Self {
         Self { inner: new_transcript::<Goldilocks>(hash.id()), hash }
@@ -122,7 +120,7 @@ fn nonce_ok(c: &Ext, nonce: u64, bits: u32, hash: MlHashFamily) -> bool {
 }
 
 /// `H8([c₀, c₁, c₂, nonce, 0, …])[0] < 2^(64−bits)` with the family's width-8 hash
-/// (`Poseidon1_8` / `Poseidon2_8` / `Blake3_8`), as the univariate verifier checks it.
+/// (`Blake3_8`), as the univariate verifier checks it.
 fn pow_ok(c: &Ext, nonce: u64, bits: u32, hash: MlHashFamily) -> bool {
     fn check<H: Hash<Goldilocks>>(c: &Ext, nonce: u64, bits: u32) -> bool {
         let mut st = H::State::default();
@@ -135,8 +133,6 @@ fn pow_ok(c: &Ext, nonce: u64, bits: u32, hash: MlHashFamily) -> bool {
         st.as_ref()[0].as_canonical_u64() < 1u64 << (64 - bits)
     }
     match hash {
-        MlHashFamily::Poseidon1 => check::<Poseidon1_8>(c, nonce, bits),
-        MlHashFamily::Poseidon2 => check::<Poseidon2_8>(c, nonce, bits),
         MlHashFamily::Blake3 => check::<Blake3_8>(c, nonce, bits),
     }
 }
@@ -170,7 +166,7 @@ mod tests {
     fn grind_roundtrip_and_rejection() {
         let bits = 20; // a wrong nonce passes with 2^-20
         let seeded = || {
-            let mut t = MlTranscript::new(crate::MlHashFamily::Poseidon2);
+            let mut t = MlTranscript::new(crate::MlHashFamily::Blake3);
             t.absorb(&[Goldilocks::from_u64(42), Goldilocks::from_u64(7)]);
             t
         };
@@ -185,12 +181,12 @@ mod tests {
     /// `bits == 0` is a pure no-op: no nonce absorbed, transcript unchanged.
     #[test]
     fn grind_zero_bits_is_noop() {
-        let mut t0 = MlTranscript::new(crate::MlHashFamily::Poseidon2);
+        let mut t0 = MlTranscript::new(crate::MlHashFamily::Blake3);
         t0.absorb(&[Goldilocks::from_u64(1)]);
         assert_eq!(t0.grind(0), 0);
         let c0 = t0.challenge();
 
-        let mut t1 = MlTranscript::new(crate::MlHashFamily::Poseidon2);
+        let mut t1 = MlTranscript::new(crate::MlHashFamily::Blake3);
         t1.absorb(&[Goldilocks::from_u64(1)]);
         assert_eq!(c0, t1.challenge(), "grind(0) must not touch the transcript");
     }

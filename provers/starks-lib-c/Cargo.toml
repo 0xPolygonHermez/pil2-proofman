@@ -20,3 +20,6 @@ proofman-starks-src = { workspace = true }
 [features]
 default = []
 cpu-only = []
+# pilfflonk over BN254 instead of BLS12-381, for tests only: the C++ library is built with
+# PILFFLONK_CURVE=BN254.
+bn254 = []

@@ -34,6 +34,8 @@ pub enum DagField {
     Goldilocks,
     /// The BN128 scalar field, with no extension.
     Bn128,
+    /// The BLS12-381 scalar field, with no extension.
+    Bls12381,
 }
 
 impl DagField {
@@ -42,13 +44,14 @@ impl DagField {
         match self {
             DagField::Goldilocks => "gl",
             DagField::Bn128 => "bn128",
+            DagField::Bls12381 => "bls12381",
         }
     }
 
     pub fn ext_dim(self) -> usize {
         match self {
             DagField::Goldilocks => 3,
-            DagField::Bn128 => 1,
+            DagField::Bn128 | DagField::Bls12381 => 1,
         }
     }
 
@@ -57,6 +60,7 @@ impl DagField {
         match self {
             DagField::Goldilocks => "18446744069414584321",
             DagField::Bn128 => "21888242871839275222246405745257275088548364400416034343698204186575808495617",
+            DagField::Bls12381 => "52435875175126190479447740508185965837690552500527637822603658699938581184513",
         }
     }
 
@@ -670,6 +674,12 @@ mod tests {
         for (v, ok) in [(DagField::Bn128.modulus(), false), (BN_R_MINUS_ONE, true), ("9".repeat(76).as_str(), true)] {
             bn.nodes[0] = DagNode::Const { value: v.to_string() };
             assert_eq!(bn.validate(DagField::Bn128).is_ok(), ok, "{v}");
+        }
+        // BN128's r is an element of BLS12-381, whose r is out of range
+        bn.field = "bls12381".into();
+        for (v, ok) in [(DagField::Bn128.modulus(), true), (DagField::Bls12381.modulus(), false)] {
+            bn.nodes[0] = DagNode::Const { value: v.to_string() };
+            assert_eq!(bn.validate(DagField::Bls12381).is_ok(), ok, "{v}");
         }
     }
 

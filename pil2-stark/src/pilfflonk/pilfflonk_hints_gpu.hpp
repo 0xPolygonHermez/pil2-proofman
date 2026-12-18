@@ -4,7 +4,7 @@
 // The columns of the stages on a key on the GPU (pilfflonk/docs/performance.md#gpu) that are not the
 // witness's: the std's prover hints of a stage s >= 2 and the im pols of every stage, computed on the
 // device where the stage's commit reads them (InstanceGpu::commitStage), by the kernels of
-// pilfflonk_hints.cu, the PLONK GPU prover's running product (gpu_plonk_prefix_scan_multiply) and the
+// pilfflonk_hints.cu, the running product (pilfflonk_gpu_prefix_scan_multiply) and the
 // interpreter on the device (GpuAirKey::expressions). Only a library built with the GPU
 // (__USE_CUDA__) has it, in pilfflonk_hints_gpu.cpp.
 //

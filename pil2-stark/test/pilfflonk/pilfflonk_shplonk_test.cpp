@@ -33,8 +33,7 @@
 
 #include <nlohmann/json.hpp>
 
-#include "alt_bn128.hpp"
-#include "fft.hpp"
+#include "pilfflonk_curve.hpp"
 #include "pilfflonk_commit.hpp"
 #include "pilfflonk_shplonk_prover.hpp"
 #include "pilfflonk_srs.hpp"
@@ -45,7 +44,7 @@ namespace PilFflonkTest {
 
 namespace {
 
-using Engine = AltBn128::Engine;
+using Engine = PilFflonk::Curve::Engine;
 using FrElement = Engine::FrElement;
 using G1Point = Engine::G1Point;
 using G1PointAffine = Engine::G1PointAffine;
@@ -109,7 +108,7 @@ FrElement signedPower(const FrElement &base, int64_t s) {
     return inverse;
 }
 
-// 5^((r-1)/n), from r written out in the test: independent of the prover's, which starts from
+// ROOT_GENERATOR^((r-1)/n), from r written out in the test: independent of the prover's, which starts from
 // ffiasm's r - 1.
 FrElement rootOfUnity(uint64_t n) {
     mpz_t e;
@@ -119,7 +118,7 @@ FrElement rootOfUnity(uint64_t n) {
     mpz_sub_ui(e, e, 1);
     assert(mpz_divisible_ui_p(e, n));
     mpz_divexact_ui(e, e, n);
-    const FrElement w = power(fromUI(5), e);
+    const FrElement w = power(rootGenerator(), e);
     mpz_clear(e);
     return w;
 }
@@ -458,8 +457,7 @@ Result prove(const Case &c, uint64_t seed) {
     const FrElement xi = power(xiSeed, o.powerW);
     assert(equal(prover.xi(), xi));
     result.xi = xi;
-    FFT<Engine::Fr> fft(N);
-    const FrElement omegaN = fft.root(c.nBits, 1);
+    const FrElement omegaN = referenceRoot(c.nBits);
     assert(equal(omegaN, rootOfUnity(N)));
     const std::vector<Column> roots = rootsOf(c.nBits, o.powerW, xiSeed, c.shapes);
     for (uint64_t i = 0; i < nF; ++i) {
@@ -677,7 +675,7 @@ void writeFixture(const std::string &dir, const std::string &name, const Result 
     const Srs &srs = testSrs();
     nlohmann::json fixture;
     fixture["name"] = name;
-    fixture["curve"] = "bn128";
+    fixture["curve"] = PilFflonk::Curve::FIELD_NAME;
     fixture["protocol"] = "pilfflonk-shplonk";
     fixture["nBits"] = o.nBits;
     fixture["powerW"] = o.powerW;
@@ -867,8 +865,10 @@ void testRefusesArguments() {
         assert(prover.size() == 2);
     }
     expectRefused([](ShplonkOpening &o, Owned &) { o.polynomials.clear(); }, "ShplonkProver: no polynomials to open");
-    expectRefused([](ShplonkOpening &o, Owned &) { o.nBits = 29; }, "nBits = 29 exceeds 28");
-    expectRefused([](ShplonkOpening &o, Owned &) { o.nBits = UINT64_MAX; }, "exceeds 28");
+    constexpr uint64_t S = PilFflonk::Curve::TWO_ADICITY;
+    expectRefused([](ShplonkOpening &o, Owned &) { o.nBits = S + 1; },
+                  (nBitsAboveTwoAdicity("nBits") + exceedsTwoAdicity()).c_str());
+    expectRefused([](ShplonkOpening &o, Owned &) { o.nBits = UINT64_MAX; }, exceedsTwoAdicity().c_str());
     expectRefused([](ShplonkOpening &o, Owned &) { o.xiSeed = E.fr.zero(); }, "xiSeed is zero");
     expectRefused([](ShplonkOpening &o, Owned &) { o.powerW = 6; }, "powerW = 6 is not 3, the lcm of every k");
     expectRefused([](ShplonkOpening &o, Owned &) { o.powerW = 0; }, "powerW = 0 is not 3");
@@ -887,8 +887,13 @@ void testRefusesArguments() {
     expectRefused(
         [](ShplonkOpening &o, Owned &) { o.polynomials[0].components[1] = ShplonkComponent::elsewhere(19, 19); },
         "f_0: component 1 has degree 19 and 19 coefficients");
-    // k must divide r - 1 = 2^28·3^2·13·29·983·…: 5, 7 and 9·3 = 27 do not.
+    // k must divide r - 1: BN254's 2^28·3^2·13·29·983·… and BLS12-381's 2^32·3·11·19·… do not have
+    // 5, 7 and 27, or 9.
+#if defined(PILFFLONK_CURVE_BN254)
     for (uint64_t k : {5, 7, 27}) {
+#else
+    for (uint64_t k : {5, 7, 9}) {
+#endif
         expectRefused(
             [k](ShplonkOpening &o, Owned &) {
                 o.polynomials[0].components.resize(k, o.polynomials[0].components[0]);
@@ -896,14 +901,16 @@ void testRefusesArguments() {
             },
             ("f_0: k = " + std::to_string(k) + " does not divide r - 1").c_str());
     }
-    // kN within 2^28: k = 4 at N = 2^27 goes beyond it; k = 3 does not (it is odd).
+    // kN within 2^S: k = 4 at N = 2^(S-1) goes beyond it; k = 3 does not (it is odd).
     expectRefused(
         [](ShplonkOpening &o, Owned &) {
-            o.nBits = 27;
+            o.nBits = S - 1;
             o.polynomials[0].components.resize(4, o.polynomials[0].components[0]);
             o.powerW = 4;
         },
-        "f_0: kN = 4·2^27 goes beyond the 2-adicity 2^28 of r - 1");
+        ("f_0: kN = 4·2^" + std::to_string(S - 1) + " goes beyond the 2-adicity 2^" + std::to_string(S) +
+         " of r - 1")
+            .c_str());
     expectRefused([](ShplonkOpening &o, Owned &) { o.polynomials[1].offsets.clear(); }, "f_1 has no offsets");
     expectRefused([](ShplonkOpening &o, Owned &) { o.polynomials[0].offsets = {1, 1}; },
                   "f_0: two offsets are the same row modulo N = 16");

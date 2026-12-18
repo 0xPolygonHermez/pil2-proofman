@@ -18,10 +18,6 @@ template FinalSnark(nSha, nDefs, vkPos) {
     signal input publics[nPub];
     signal input proof[key_proofSize(0)];
 
-    component sV = StarkVerifierBN128(0);
-    sV.proof <== proof;
-    sV.publics <== publics;
-
     signal rootC[4];
     for (var i = 0; i < 4; i++) {
         rootC[i] <== publics[i];
@@ -35,6 +31,12 @@ template FinalSnark(nSha, nDefs, vkPos) {
             (1 - is_vadcop_final_proof) * (rootC[i] - publics[5 + vkPos + i]) === 0;
         }
     }
+    // On a thread of its own while Main hashes the publics: only the witness code changes. After
+    // Main's checks, so a failed one leaves no thread unjoined.
+    component sV = parallel StarkVerifierBN128(0);
+    sV.proof <== proof;
+    sV.publics <== publics;
+
     signal publicsProof[nProof];
     for (var i = 0; i < nProof; i++) {
         publicsProof[i] <== publics[i + 5];

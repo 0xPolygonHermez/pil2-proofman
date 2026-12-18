@@ -84,8 +84,7 @@ copy); `--packed` packs on the CPU too, and `--no-packed` turns it off either wa
 ### 7 All at once
 
 Steps 1-6 chained. This one builds in release throughout, so the same library serves both
-`verify-constraints` and the GPU prove; swap `--hash blake3` for `Poseidon1` or `Poseidon2` to set
-up a different family, and `--air Blake3` for `Sha2` or `Blake2b`.
+`verify-constraints` and the GPU prove; swap `--air Blake3` for `Sha2` or `Blake2b`.
 
 ```bash
 cargo run --release --bin proofman-setup -- compile-pil --pil ./examples/hashes/pil/main.pil \

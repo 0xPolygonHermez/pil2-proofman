@@ -71,8 +71,6 @@ pub enum ConstFill {
     None,
     /// `constFFT[i]` at `C[i % c_cols]` of row offset `i / c_cols`.
     Fft4,
-    /// The `PoseidonT(5)` round constants `K`, `POSEIDON` and the round kind.
-    PoseidonT,
     /// `RANGE_CHECK` and the chunk weights `2^(16k)` in `weights[k]`; the payload is the chunks.
     RangeCheck {
         weights: &'static str,

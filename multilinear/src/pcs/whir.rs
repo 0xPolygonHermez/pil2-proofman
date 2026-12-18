@@ -770,7 +770,7 @@ mod tests {
             univariate_skip_bits: 0,
             target_security_bits: 128,
             n_ood_samples: 1,
-            hash: MlHashFamily::Poseidon2,
+            hash: MlHashFamily::Blake3,
         }
     }
 
@@ -1009,43 +1009,42 @@ mod tests {
     #[test]
     fn opening_roundtrip_blake3_llv_grinding() {
         let n = 12;
-        for hash in [MlHashFamily::Blake3, MlHashFamily::Poseidon2] {
-            let p = MlParams {
-                hash,
-                last_level_verification: 3,
-                whir_fold_schedule: vec![4, 4, 2],
-                whir_query_schedule: vec![9, 5, 3],
-                grinding: crate::pcs::MlGrinding {
-                    batching: 0,
-                    // The tampered phases grind 20 bits, so a wrong nonce passes with ≤ 2^-20.
-                    folding: vec![vec![2, 0, 0, 1], vec![0, 3, 0, 0], vec![20, 1]],
-                    ood: vec![20, 2],
-                    queries: vec![20, 4, 2],
-                },
-                ..params(2, 8)
-            };
-            let stage_cols = vec![
-                (0..3).map(|_| random_col(1 << n)).collect::<Vec<_>>(),
-                (0..2).map(|_| random_col(1 << n)).collect::<Vec<_>>(),
-            ];
-            let s = setup(n, &stage_cols, &p);
-            let proof = open(n, &s, &p);
-            assert!(!proof.stage_last_levels[0].is_empty() && !proof.blocks[0].fold_last_level.is_empty());
-            verify(n, &s, &p, &proof, s.sigma).expect("must verify");
+        let hash = MlHashFamily::Blake3;
+        let p = MlParams {
+            hash,
+            last_level_verification: 3,
+            whir_fold_schedule: vec![4, 4, 2],
+            whir_query_schedule: vec![9, 5, 3],
+            grinding: crate::pcs::MlGrinding {
+                batching: 0,
+                // The tampered phases grind 20 bits, so a wrong nonce passes with ≤ 2^-20.
+                folding: vec![vec![2, 0, 0, 1], vec![0, 3, 0, 0], vec![20, 1]],
+                ood: vec![20, 2],
+                queries: vec![20, 4, 2],
+            },
+            ..params(2, 8)
+        };
+        let stage_cols = vec![
+            (0..3).map(|_| random_col(1 << n)).collect::<Vec<_>>(),
+            (0..2).map(|_| random_col(1 << n)).collect::<Vec<_>>(),
+        ];
+        let s = setup(n, &stage_cols, &p);
+        let proof = open(n, &s, &p);
+        assert!(!proof.stage_last_levels[0].is_empty() && !proof.blocks[0].fold_last_level.is_empty());
+        verify(n, &s, &p, &proof, s.sigma).expect("must verify");
 
-            let mut bad = proof.clone();
-            bad.stage_last_levels[1][0] += Goldilocks::ONE;
-            assert!(verify(n, &s, &p, &bad, s.sigma).is_err(), "{hash:?}: tampered last level must fail");
-            let mut bad = proof.clone();
-            bad.blocks[0].ood_nonce += 1;
-            assert!(verify(n, &s, &p, &bad, s.sigma).is_err(), "{hash:?}: wrong OOD nonce must fail");
-            let mut bad = proof.clone();
-            bad.blocks[2].folding_nonces[0] += 1;
-            assert!(verify(n, &s, &p, &bad, s.sigma).is_err(), "{hash:?}: wrong folding nonce must fail");
-            let mut bad = proof.clone();
-            bad.blocks[0].pow_nonce += 1;
-            assert!(verify(n, &s, &p, &bad, s.sigma).is_err(), "{hash:?}: wrong query nonce must fail");
-        }
+        let mut bad = proof.clone();
+        bad.stage_last_levels[1][0] += Goldilocks::ONE;
+        assert!(verify(n, &s, &p, &bad, s.sigma).is_err(), "{hash:?}: tampered last level must fail");
+        let mut bad = proof.clone();
+        bad.blocks[0].ood_nonce += 1;
+        assert!(verify(n, &s, &p, &bad, s.sigma).is_err(), "{hash:?}: wrong OOD nonce must fail");
+        let mut bad = proof.clone();
+        bad.blocks[2].folding_nonces[0] += 1;
+        assert!(verify(n, &s, &p, &bad, s.sigma).is_err(), "{hash:?}: wrong folding nonce must fail");
+        let mut bad = proof.clone();
+        bad.blocks[0].pow_nonce += 1;
+        assert!(verify(n, &s, &p, &bad, s.sigma).is_err(), "{hash:?}: wrong query nonce must fail");
     }
 
     /// Tampering a stage fibre breaks its Merkle path.

@@ -1,6 +1,6 @@
 //! The one plonk2pil generator: a declarative [`spec::AirLayout`] per (kind, hash family) from
 //! [`layouts`], applied by the one placer, [`place`], between the shared head and tail of
-//! [`finish`]. Over Goldilocks for the STARK recursion's airs, over BN128 for the SNARK wraps.
+//! [`finish`]. Over Goldilocks for the STARK recursion's airs, over pilfflonk's curve for the SNARK wraps.
 
 pub mod blocks;
 mod finish;
@@ -8,8 +8,6 @@ pub mod layouts;
 mod place;
 mod pil_str;
 pub mod spec;
-#[cfg(test)]
-mod wrap_tests;
 
 use anyhow::{bail, ensure, Result};
 use proofman_common::hash_family::{lookup_gate, recursive_bits_threshold, GateRole, HashFamily};
@@ -27,7 +25,7 @@ use spec::{AirLayout, Blocks, Gates, Param};
 pub use spec::SetupKind;
 
 /// Sets `r1cs` up as a `kind` of `opts.hash`: over Goldilocks a compressor or aggregation air, over
-/// BN128 the SNARK wrap.
+/// pilfflonk's curve the SNARK wrap.
 pub fn setup<F: PlonkField + QuotientMap<u64>>(
     r1cs: &R1csFile<F>,
     kind: SetupKind,
@@ -149,16 +147,15 @@ fn pil_params<F: PlonkField + QuotientMap<u64>>(
     layout.pil_params.iter().map(|&(name, p)| (name, value(p))).collect()
 }
 
-/// Refuses a Goldilocks r1cs with a gate of the BN128 wraps, `PoseidonT` or `Num2Bytes`: the STARK
-/// layouts would leave it unplaced.
+/// Refuses a Goldilocks r1cs with a gate of the SNARK wrap, `Num2Bytes`: the STARK layouts would
+/// leave it unplaced.
 pub fn refuse_bn128_gates<F>(r1cs: &R1csFile<F>) -> Result<()> {
-    let of_the_wrap = |name: &str| {
-        lookup_gate(name).is_some_and(|(role, _)| matches!(role, GateRole::PoseidonT | GateRole::RangeCheck))
-    };
+    let of_the_wrap = |name: &str| lookup_gate(name).is_some_and(|(role, _)| matches!(role, GateRole::RangeCheck));
     if let Some(gate) = r1cs.custom_gates.iter().find(|g| of_the_wrap(&g.template_name)) {
         bail!(
-            "plonk2pil: the r1cs is over Goldilocks and uses {}, a gate of the BN128 wraps, which are over BN128",
-            gate.template_name
+            "plonk2pil: the r1cs is over Goldilocks and uses {}, a gate of the SNARK wraps, which are over {}",
+            gate.template_name,
+            proofman_pilfflonk::curve::NAME
         );
     }
     Ok(())

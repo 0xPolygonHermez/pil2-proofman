@@ -17,7 +17,7 @@ proofman-setup <subcommand> [options]
 | [`setup-snark`](#setup-snark) | Final SNARK setup on top of `vadcop_final` | `provingKey/` from a prior `setup --recursive` | `recursivef`, `final` SNARK artifacts |
 | [`setup-recursive-test`](#setup-recursive-test) | Setup a single user-provided recursive circuit | a `.circom` file | per-circuit setup artifacts |
 | [`rebuild-witness-libs`](#rebuild-witness-libs) | Rebuild every witness `.so`/`.dylib` from a `provingKey/` directory | existing `provingKey/` | refreshed witness libraries in-place |
-| [`setup-pilfflonk`](../../pilfflonk/docs/README.md#setup-pilfflonk) | Set up a BN128 pilout for the pilfflonk backend (one AIR, one instance) | `.pilout` compiled over BN128, `.ptau` | pilfflonk `provingKey/` |
+| [`setup-pilfflonk`](../../pilfflonk/docs/README.md#setup-pilfflonk) | Set up a pilout over the curve's `Fr` for the pilfflonk backend (one AIR, one instance) | `.pilout` compiled over the curve's `Fr`, `.ptau` | pilfflonk `provingKey/` |
 | [`pilfflonk-solidity`](../../pilfflonk/docs/README.md#pilfflonk-solidity) | Write the Solidity verifier of an existing pilfflonk vkey | `pilfflonk.vkey.json` | `pilfflonk.verifier.sol` |
 
 ## `setup`
@@ -43,7 +43,7 @@ proofman-setup setup \
 | `-b, --build-dir` | Output directory; will contain `provingKey/`, `circom/`, `build/`, `pil/` |
 | `-u, --fixed-dir` | Directory with `.fixed` columns (optional; falls back to inline pilout values) |
 | `-s, --stark-structs` | `starkstructs.json` overriding default stark settings per AIR |
-| `--hash` | Hash family of the key: `blake3` (default), `Poseidon1` or `Poseidon2`. [`setup-snark`](#setup-snark) wraps a blake3 key in pilfflonk only |
+| `--hash` | Hash family of the key: `blake3` (the only one: Poseidon is no longer accepted since 1.5.0) |
 | `-r, --recursive` | Also run compressor → recursive1 → recursive2 → vadcop_final → vadcop_final_compressed |
 | `--recursive-jobs` | Parallel recursive1 air pipelines (env: `RECURSIVE_JOBS`, default 1). Sized by RAM |
 | `--setup-jobs` | Parallel AIRs for the non-recursive setup (env: `SETUP_JOBS`, default 1) |
@@ -120,23 +120,22 @@ proofman-setup setup-snark \
 |---|---|
 | `-b, --build-dir` | Build directory containing `provingKey/` from a prior `setup --recursive` |
 | `--powers-of-tau` | `.ptau` file consumed by the final SNARK's setup |
-| `--final-snark` | `pilfflonk` (default), `plonk` or `fflonk`. PLONK and FFLONK take a key of a poseidon family only (`setup --hash Poseidon1` or `Poseidon2`) |
+| `--final-snark` | `pilfflonk`, the only one (PLONK and FFLONK are no longer supported) |
 | `--publics-info` | Optional JSON describing the publics-hash layout |
 | `--only-recursive-final` | Stop after `recursivef`; skip the final SNARK step |
 
 Requires `vadcop_final/vadcop_final.{starkinfo,verifierinfo,verkey}.json` to
 already exist.
 
-The `recursivef`, in `provingKeySnark/recursivef/`, depends on the key's hash
-family. A poseidon key's is a BN128 STARK that `setup-snark` sets up, for any final
-SNARK. A blake3 key's, the default, is one more Goldilocks STARK after the
-vadcop_final, whose verifier only the pilfflonk wrap has:
+The `recursivef`, in `provingKeySnark/recursivef/`, is one more Goldilocks STARK
+after the vadcop_final, whose verifier only the pilfflonk wrap has:
 `setup-snark` reuses it if there is one, and otherwise sets it up first, as
 `setup-recursivef -b <build dir>` does with its defaults. Run `setup-recursivef`
 first for another geometry (`--blowup`, `--lanes`, `--grinding`, ...).
 
-With `pilfflonk`, the final circuit is laid out as a PIL2 AIR over BN128 by
-plonk2pil, compiled with `--field bn128` (by a pil2-compiler that has `--field`, as
+With `pilfflonk`, the final circuit is laid out as a PIL2 AIR over the curve's `Fr`
+(BLS12-381's, or BN254's on a `bn254` build) by plonk2pil, compiled with
+`--field bls12381` or `--field bn128` (by a pil2-compiler that has `--field`, as
 this crate's does, see
 [pilfflonk/docs/README.md](../../pilfflonk/docs/README.md#compile-pil)), and set
 up with `setup-pilfflonk`'s steps at the wrap family's knobs (plonk2pil's
@@ -145,9 +144,8 @@ gets the circuit's witness calculator and `.exec`, the pilfflonk `provingKey/`
 and the Solidity verifiers. The ptau needs at least as many powers `[τ^i]₁` as
 the layout's largest degree, which the setup logs with the SRS it writes
 (`pilfflonk.srs.bin`). fibonacci-square's wrap is an AIR of `N = 2^19` rows
-either way: its blake3 key's needs 15,204,438 powers (the official ptau of power
-23), and its Poseidon2 key's 6,815,756, `13·N + 12` with range checks (power
-22). `proofman-cli prove-snark` and `verify-snark` prove and verify with that key
+and needs 16,777,311 powers: a ptau of power 24 or more over the build's curve (the official
+one of `pilfflonk/tests/download-ptau.sh`). `proofman-cli prove-snark` and `verify-snark` prove and verify with that key
 ([pilfflonk/docs/README.md](../../pilfflonk/docs/README.md#prove-snark-and-verify-snark)).
 
 ## `setup-recursive-test`
@@ -260,7 +258,7 @@ that resolve relative to the repo or the executable's parent directories.
 | `GOLDILOCKS_SRC_DIR` | `pil2-stark/src/goldilocks/src` | Goldilocks C++ sources copied into the witness build |
 | `RECURSIVE_JOBS` | `1` | Parallelism for recursive1 air pipelines |
 | `SETUP_JOBS` | `1` | Parallelism for non-recursive AIR setup |
-| `PIL2C_EXEC` | `pil2com` from `node_modules/.bin`, or on `PATH` | The pil2-compiler's `pil.js`. Compiling over BN128 (`compile-pil --field bn128`, `setup-snark` with pilfflonk, its default) needs one that has `--field`, as the branch `develop-0.15.0` that `package.json` pins does ([pilfflonk/docs/README.md](../../pilfflonk/docs/README.md#compile-pil)) |
+| `PIL2C_EXEC` | `pil2com` from `node_modules/.bin`, or on `PATH` | The pil2-compiler's `pil.js`. Compiling over a curve's `Fr` (`compile-pil --field bls12381`, `setup-snark` with pilfflonk, its default) needs one that has `--field` and knows the curve: `package.json` pins pil2-compiler's `feature/generic-field` (its PR #116, until it merges), which does ([pilfflonk/docs/README.md](../../pilfflonk/docs/README.md#compile-pil)) |
 | `REBUILD_JOBS` | `1` | Parallelism for `rebuild-witness-libs` circom compiles |
 
 Path resolution checks (in order): the env var, the path relative to CWD, then

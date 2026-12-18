@@ -10,7 +10,7 @@
 #include <cstdint>
 #include <cuda_runtime.h>
 #include "blake3_core.hpp"
-#include "poseidon_gpu_common.cuh"  // Layout enum + dynamic-shared `scratchpad`
+#include "goldilocks_trace_layout.cuh"  // Layout enum
 
 #include "grinding_launch.hpp"
 

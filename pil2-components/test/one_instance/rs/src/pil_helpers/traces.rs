@@ -16,7 +16,7 @@ use std::fmt;
 #[allow(dead_code)]
 type FieldExtension<F> = [F; 3];
 
-pub const PILOUT_HASH: &str = "65b915e123ed5c05bef2dda662d5077d6d3f4b32de4234dd3edbf3f4d70e350e";
+pub const PILOUT_HASH: &str = "a4a9d02a5f29bb8a09cf2894bc64360a46245d25634eaec51176a4d883de47ec";
 
 //AIRGROUP CONSTANTS
 

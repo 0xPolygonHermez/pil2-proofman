@@ -11,7 +11,6 @@
 #include <cstdint>
 #include "gate_bands.hpp"
 #include "gate_bands_blake3_cpu.hpp"
-#include "gate_bands_poseidon_cpu.hpp"
 #include "goldilocks_base_field.hpp"
 
 namespace gate_bands {
@@ -47,7 +46,6 @@ inline ExpandResult expand_gate_bands(Goldilocks::Element *trace, const uint64_t
 
     switch (family_of_bands(b, nBands)) {
         case Family::None: break;
-        case Family::Poseidon: poseidon_cpu::expand_all(trace, nCols, nRows, b, nBands, view.aux, res); break;
         case Family::Blake3:   blake3_cpu::expand_all(trace, nCols, nRows, b, nBands, view.aux, res);   break;
         case Family::Mixed:    res.status = ExpandStatus::MixedFamilies; break;
     }

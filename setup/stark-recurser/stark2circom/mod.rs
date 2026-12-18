@@ -1,11 +1,13 @@
 //! The circom (and Solidity) generators of the recursion: [`circuit_templates`], the circuits
 //! (recursivef, recursive1/2, compressor, vadcop_final, final), and `circom_verifier`, the
-//! per-air STARK verifier (GL and BN128).
+//! per-air STARK verifier (GL, and BN128 over a blake3 GL STARK).
 
 /// Compiles and runs the emitted BLAKE3 circom against the reference `blake3`
 /// crate. Skips when circom or a C++ toolchain is unavailable.
 #[cfg(test)]
 mod blake3_equiv_tests;
+#[cfg(test)]
+mod sha256_plonk_tests;
 
 /// Circuit-level generators.
 pub mod circuit_templates;

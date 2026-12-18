@@ -168,7 +168,7 @@ pub fn compressed_final_settings(
     low_degree_test: Option<LowDegreeTestKind>,
     n_bits: usize,
 ) -> Result<StarkStruct> {
-    // STIR: Fibonacci blake3 249,359 B against 274,719 FRI, Poseidon2 201,826 against 254,826.
+    // STIR: Fibonacci blake3 249,359 B against 274,719 FRI.
     let ldt = low_degree_test.unwrap_or(LowDegreeTestKind::Stir);
     let blowup = hf::compressed_final_blowup_factor(family);
     // A pinned schedule applies only at the air size and blowup it was measured at.
@@ -191,9 +191,8 @@ pub fn compressed_final_settings(
         .filter(|(measured, _)| pinned(*measured));
     let settings = StarkSettings {
         initial_blowup_factor: Some(blowup),
-        initial_folding_factor: Some(if family.is_blake3() { 4 } else { 3 }),
+        initial_folding_factor: Some(4),
         grinding_bits: Some(hf::compressed_final_grinding_bits(family)),
-        merkle_tree_arity: (!family.is_blake3()).then_some(2),
         // a multiproof shares the tree tops already
         last_level_verification: Some(0),
         // final_degree is a log degree here; the helper gives the terminal FRI domain.
@@ -214,9 +213,8 @@ pub fn compressed_final_settings(
 
 pub fn steps_for_compressed_final(cfg: &CompressedFinalCfg) -> Vec<Step> {
     let (family, ldt) = (cfg.family, cfg.low_degree_test);
-    // blake3 follows the blowup, as vadcop_final does; poseidon keeps the packer default.
-    let max_deg =
-        family.is_blake3().then(|| hf::max_constraint_degree_for_blowup(hf::compressed_final_blowup_factor(family)));
+    // Follows the blowup, as vadcop_final does.
+    let max_deg = Some(hf::max_constraint_degree_for_blowup(hf::compressed_final_blowup_factor(family)));
     let opts =
         plonk_opts("VadcopFinalCompressed".into(), family, max_deg, hf::compressed_final_blake3_lanes(family), None);
     let settings = Step::Custom {
@@ -271,7 +269,7 @@ pub fn steps_for_vadcop_final(cfg: &VadcopFinalCfg) -> Vec<Step> {
 /// The STARK verifying one vadcop_final proof. The final SNARK back-end runs after it, outside the list.
 pub fn steps_for_recursivef(cfg: &RecursivefCfg) -> Vec<Step> {
     // blake3's follows its blowup, as the compressed final's does.
-    let max_deg = cfg.blowup.filter(|_| cfg.family.is_blake3()).map(hf::max_constraint_degree_for_blowup);
+    let max_deg = cfg.blowup.map(hf::max_constraint_degree_for_blowup);
     let opts = plonk_opts("Recursivef".into(), cfg.family, max_deg, cfg.blake3_lanes, None);
     let verifier = gl_verifier(cfg.family, true, false, false);
     let mut s = vec![
@@ -399,7 +397,7 @@ mod tests {
             blake3_lanes: None,
             min_n_bits: None,
         };
-        let compressed = CompressedFinalCfg { family: HashFamily::Poseidon2, low_degree_test: None };
+        let compressed = CompressedFinalCfg { family: HashFamily::Blake3, low_degree_test: None };
         let rec_tail = "witness_lib fixed:plonk compile_pil check_plonk";
         let mut cases = vec![
             ("basic user", steps_for_basic(&BasicCfg { user_fixed: true }), "fixed:user tail:00 const_tree:0".into()),

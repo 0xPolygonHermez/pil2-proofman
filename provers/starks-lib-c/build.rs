@@ -24,6 +24,8 @@ fn main() {
     // Determine if GPU support should be used:
     // - If cpu-only feature is set, always use CPU
     // - Otherwise, auto-detect CUDA availability
+    // The pairing curve of pilfflonk (pil2-stark/src/pilfflonk/pilfflonk_curve_select.hpp).
+    let curve = if cfg!(feature = "bn254") { "BN254" } else { "BLS12_381" };
     let use_gpu = if cfg!(feature = "cpu-only") {
         println!("cargo:warning=[BUILD INFO] STARKS compiled with CPU-only support (feature enabled)");
         false
@@ -58,7 +60,10 @@ fn main() {
         sync_tree(&vendored, &dst);
         dst.canonicalize().unwrap_or(dst)
     };
-    let library_folder = if use_gpu { pil2_stark_path.join("lib-gpu") } else { pil2_stark_path.join("lib") };
+    // As the Makefile's LIB_DIR and LIB_DIR_GPU: every curve has its own.
+    let curve_suffix = format!("-{}", curve.to_lowercase());
+    let curve_arg = format!("PILFFLONK_CURVE={curve}");
+    let library_folder = pil2_stark_path.join(format!("{}{curve_suffix}", if use_gpu { "lib-gpu" } else { "lib" }));
     let library_name = if use_gpu { "starksgpu" } else { "starks" };
     let lib_file = library_folder.join(format!("lib{library_name}.a"));
 
@@ -112,10 +117,10 @@ fn main() {
         // Variant-scoped: a full `make clean` would delete the other variant's
         // build dirs, which may belong to a build that just finished or
         // (without the lock) one still in flight.
-        run_command("make", &[if use_gpu { "clean_gpu" } else { "clean_cpu" }], &pil2_stark_path);
+        run_command("make", &[if use_gpu { "clean_gpu" } else { "clean_cpu" }, &curve_arg], &pil2_stark_path);
     }
     eprintln!("Running make -j {target}...");
-    run_command("make", &["-j", target], &pil2_stark_path);
+    run_command("make", &["-j", target, &curve_arg], &pil2_stark_path);
 
     // Write the stamp after make succeeds (make creates the output directory).
     if let Some(content) = &current_makefile {
@@ -215,7 +220,11 @@ fn run_command(cmd: &str, args: &[&str], dir: &Path) {
 fn find_tracked_files(dir: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     if let Some(name) = dir.file_name().and_then(|n| n.to_str()) {
-        if matches!(name, "build" | "build-gpu" | "build_gpu" | "lib" | "lib-gpu" | ".vscode" | ".git") {
+        // The per-curve directories: build-bls12_381, lib-gpu-bn254, ...
+        let output = ["build", "lib"]
+            .iter()
+            .any(|p| name == *p || name.starts_with(&format!("{p}-")) || name.starts_with(&format!("{p}_")));
+        if output || matches!(name, ".vscode" | ".git") {
             return files;
         }
     }

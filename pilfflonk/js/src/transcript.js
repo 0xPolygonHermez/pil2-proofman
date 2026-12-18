@@ -3,15 +3,15 @@
 // pil2-stark/src/pilfflonk/pilfflonk_transcript.cpp), written after snarkjs'
 // src/Keccak256Transcript.js, which is the same transcript on the verifier side of the existing
 // FFLONK:
-// - addScalar: an element of Fr as 32 bytes, big-endian, canonical;
-// - addPolCommitment: a G1 point as x‖y, affine, each coordinate 32 bytes big-endian;
+// - addScalar: an element of Fr as its bytes (Fr.n8), big-endian, canonical;
+// - addPolCommitment: a G1 point as x‖y, affine, each coordinate its bytes (Fq's n8) big-endian;
 // - getChallenge: keccak256 of everything added since the last reset, mod r;
 // - squeeze: getChallenge, then reset() and addScalar(challenge), as FflonkProver does between
 //   rounds (fflonk_prover.c.hpp:849-851).
 //
 // addPolCommitment refuses, with a PilFflonkInputError, the points the C++ transcript refuses: the
 // point at infinity, which Keccak256Transcript does not encode as x‖y, and a point with a
-// coordinate below 2^192, which ffiasm does not write as 32 big-endian bytes. The prover never
+// coordinate whose top 64-bit word is 0, which ffiasm does not write in full. The prover never
 // absorbs either, so no proof it makes has one where the transcript absorbs a point.
 
 import { Scalar } from "ffjavascript";
@@ -19,9 +19,7 @@ import { keccak_256 } from "@noble/hashes/sha3";
 
 import { PilFflonkInputError } from "./elements.js";
 
-const FR_BYTES = 32;
-const FQ_BYTES = 32;
-// The big-endian bytes of a coordinate below 2^192: its first 8.
+// The big-endian bytes of a coordinate's top 64-bit word: its first 8.
 const SHORT_BYTES = 8;
 
 function isShortCoordinate(bytes, offset) {
@@ -49,7 +47,7 @@ export class Keccak256Transcript {
         if (!(scalar instanceof Uint8Array) || scalar.byteLength !== this.Fr.n8) {
             throw new TypeError("Keccak256Transcript: a scalar must be an element of curve.Fr");
         }
-        const bytes = new Uint8Array(FR_BYTES);
+        const bytes = new Uint8Array(this.Fr.n8);
         this.Fr.toRprBE(bytes, 0, scalar);
         this.data.push(bytes);
     }
@@ -57,6 +55,7 @@ export class Keccak256Transcript {
     addPolCommitment(point) {
         const G1 = this.G1;
         const size = point instanceof Uint8Array ? point.byteLength : 0;
+        const FQ_BYTES = G1.F.n8;
         if (size !== 2 * FQ_BYTES && size !== 3 * FQ_BYTES) {
             throw new TypeError("Keccak256Transcript: a commitment must be a point of curve.G1");
         }
@@ -72,7 +71,7 @@ export class Keccak256Transcript {
         G1.toRprUncompressed(bytes, 0, point);
         if (isShortCoordinate(bytes, 0) || isShortCoordinate(bytes, FQ_BYTES)) {
             throw new PilFflonkInputError(
-                "Keccak256Transcript: a point with a coordinate below 2^192 is never absorbed " +
+                "Keccak256Transcript: a point with a coordinate whose top 64-bit word is 0 is never absorbed " +
                     "(pilfflonk/docs/protocol.md#transcript)",
             );
         }

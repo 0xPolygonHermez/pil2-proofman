@@ -1,11 +1,11 @@
 //! The Connection's witness library (pilfflonk/docs/README.md#fixtures), loaded as a dynamic
 //! library: its witness is the generator's (`pilfflonk/tests/data/connection.rs`) byte for byte;
 //! its rows are the stage-1 columns of the keys of the fixture on either bus, in their order; and
-//! `src/pil_helpers` is what pil-helpers writes for the fixture's BN128 pilouts.
+//! `src/<curve>/pil_helpers` is what pil-helpers writes for the fixture's pilouts over the curve's `Fr`.
 //!
 //! The library is this crate's, `libpilfflonk_connection.so`, which Cargo builds for its tests. A
 //! test cannot link it (a Rust `dylib` would bring a second `std`), so it includes the rows of
-//! `src/pil_helpers`, which the library is built from, to look at their layout.
+//! `src/<curve>/pil_helpers`, which the library is built from, to look at their layout.
 //!
 //! Pilouts are not versioned: the `#[ignore]` tests compile the fixture with the compiler `PIL2C_EXEC`
 //! names, which must have `--field`:
@@ -18,7 +18,8 @@
 #[path = "../../../../data/connection.rs"]
 mod connection;
 #[allow(unused_imports)]
-#[path = "../src/pil_helpers/mod.rs"]
+#[cfg_attr(feature = "bn254", path = "../src/bn254/pil_helpers/mod.rs")]
+#[cfg_attr(not(feature = "bn254"), path = "../src/bls12_381/pil_helpers/mod.rs")]
 mod pil_helpers;
 #[path = "../../../../data/ptau.rs"]
 mod ptau;
@@ -33,7 +34,7 @@ use std::process::Command;
 use pilfflonk_setup::command::{DEFAULT_EXTRA_MULS, DEFAULT_MAX_CONSTRAINT_DEGREE, DEFAULT_MAX_Q_DEGREE, PROVING_KEY_DIR};
 use pilfflonk_setup::{run_setup_pilfflonk, SetupPilfflonkOptions};
 use proofman_cli::commands::pil_helpers::PilHelpersCmd;
-use proofman_fields::Bn128;
+use proofman_pilfflonk::curve::Fr;
 use proofman_pilfflonk::{
     check, compute_witness, load_witness_library, AirInstanceRef, AirShape, CheckOptions, PilfflonkInfo, ProvingKey,
     WitnessShape,
@@ -44,6 +45,9 @@ use pil_helpers::{ConnectionTrace, ConnectionTraceRow};
 
 /// The fixture's size: `N = 2^10`, as pil-fflonk's `connection_main.pil`.
 const N_BITS: u64 = 10;
+
+/// The directory of `src` whose `pil_helpers` the library is built from.
+const CURVE_DIR: &str = if cfg!(feature = "bn254") { "bn254" } else { "bls12_381" };
 
 /// A fresh directory for the test under the target's temporary directory, removed when dropped.
 struct TestDir(PathBuf);
@@ -118,7 +122,7 @@ fn the_library_refuses_a_key_of_another_program() {
 // On the compiled fixture (needs PIL2C_EXEC)
 // ---------------------------------------------------------------------------------------------
 
-/// Compiles the fixture on `bus` (`sum` or `prod`) over BN128 with `PIL2C_EXEC` to
+/// Compiles the fixture on `bus` (`sum` or `prod`) over the curve's `Fr` with `PIL2C_EXEC` to
 /// `dir/connection.pilout`, as `src/lib.rs` says: the pilout's name, `connection`, is the stem of its
 /// file, whatever the bus.
 fn compile(dir: &TestDir, bus: &str) -> PathBuf {
@@ -128,7 +132,7 @@ fn compile(dir: &TestDir, bus: &str) -> PathBuf {
     let out = Command::new(compiler)
         .current_dir(repo_root())
         .arg(format!("pilfflonk/tests/fixtures/connection/connection_{bus}.pil"))
-        .args(["-I", "pil2-components/lib/std/pil", "--field", "bn128", "-o"])
+        .args(["-I", "pil2-components/lib/std/pil", "--field", proofman_pilfflonk::curve::FIELD_NAME, "-o"])
         .arg(&pilout)
         .output()
         .expect("PIL2C_EXEC runs");
@@ -136,12 +140,12 @@ fn compile(dir: &TestDir, bus: &str) -> PathBuf {
     pilout
 }
 
-/// `src/pil_helpers` is what pil-helpers writes for the sum bus's pilout, and for the product bus's
+/// `src/<curve>/pil_helpers` is what pil-helpers writes for the sum bus's pilout, and for the product bus's
 /// but for `PILOUT_HASH`: the two have the same rows.
 #[test]
 #[ignore = "needs PIL2C_EXEC"]
 fn the_pil_helpers_are_those_pil_helpers_writes() {
-    let versioned = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/pil_helpers");
+    let versioned = Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(CURVE_DIR).join("pil_helpers");
     for bus in ["sum", "prod"] {
         let dir = TestDir::new(&format!("pil_helpers_{bus}"));
         let pilout = compile(&dir, bus);
@@ -170,10 +174,10 @@ fn stage1_columns(info: &PilfflonkInfo) -> Vec<(String, usize)> {
         .collect()
 }
 
-/// The fields of the row, each with its column: its offset in the row, in `Bn128` values.
+/// The fields of the row, each with its column: its offset in the row, in `Fr` values.
 macro_rules! row_columns {
     ($row:ty: $($field:ident),*) => {
-        vec![$((stringify!($field).to_string(), offset_of!($row, $field) / size_of::<Bn128>())),*]
+        vec![$((stringify!($field).to_string(), offset_of!($row, $field) / size_of::<Fr>())),*]
     };
 }
 
@@ -183,7 +187,7 @@ macro_rules! row_columns {
 #[test]
 #[ignore = "needs PIL2C_EXEC"]
 fn the_rows_are_the_stage_1_columns_of_the_keys() {
-    type Row = ConnectionTraceRow<Bn128>;
+    type Row = ConnectionTraceRow<Fr>;
     for bus in ["sum", "prod"] {
         let dir = TestDir::new(&format!("keys_{bus}"));
         let opts = SetupPilfflonkOptions {
@@ -202,8 +206,8 @@ fn the_rows_are_the_stage_1_columns_of_the_keys() {
         let info = pk.air(AirInstanceRef { airgroup_id: 0, air_id: 0 }).unwrap();
 
         assert_eq!(row_columns!(Row: a, b, c), stage1_columns(info), "{bus}");
-        assert_eq!(ConnectionTrace::<Bn128>::ROW_SIZE, stage1_columns(info).len(), "{bus}");
-        assert_eq!(size_of::<Row>(), ConnectionTrace::<Bn128>::ROW_SIZE * size_of::<Bn128>(), "{bus}: no padding");
+        assert_eq!(ConnectionTrace::<Fr>::ROW_SIZE, stage1_columns(info).len(), "{bus}");
+        assert_eq!(size_of::<Row>(), ConnectionTrace::<Fr>::ROW_SIZE * size_of::<Fr>(), "{bus}: no padding");
         let shape = pk.witness_shape().unwrap();
         assert_eq!(shape, connection_shape(), "{bus}");
 

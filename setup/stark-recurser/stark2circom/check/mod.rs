@@ -37,7 +37,7 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, ensure, Context, Result};
 use num_bigint::BigUint;
 use proofman_common::StarkInfo;
-use proofman_fields::{Bn128, Goldilocks, PrimeField, PrimeField64, QuotientMap};
+use proofman_fields::{Goldilocks, PrimeField, PrimeField64, QuotientMap};
 
 use crate::plonk2pil::field::PlonkField;
 use crate::plonk2pil::r1cs::types::R1csFile;
@@ -217,8 +217,10 @@ fn check_key(
             let program = program(&includes, &blocks) + &key_data;
             let inputs = air.random_bn128_inputs(&mut rng)?;
             let main = bn128_main(&program, &inputs);
-            let compiled = witness::compile(circom, dir, "eval", &main, "bn128", Backend::Wasm)?;
-            let r1cs = compiled.r1cs::<Bn128>()?;
+            // over the final SNARK's field, as the final circuit is compiled
+            let compiled =
+                witness::compile(circom, dir, "eval", &main, proofman_pilfflonk::curve::FIELD_NAME, Backend::Wasm)?;
+            let r1cs = compiled.r1cs::<proofman_pilfflonk::curve::Fr>()?;
             for round in 0..ROUNDS {
                 let inputs = if round == 0 { inputs.clone() } else { air.random_bn128_inputs(&mut rng)? };
                 let w = holding_witness(&compiled, &r1cs, &inputs, round)?;

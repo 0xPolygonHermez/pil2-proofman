@@ -50,12 +50,11 @@
 #include "cuda_utils.cuh"
 #include "cuda_utils.hpp"
 #include "goldilocks_tooling.cuh"
-#include "poseidon2_goldilocks.cuh"
+#include "goldilocks_trace_layout.cuh"
 #include "ntt_goldilocks.cuh"
 #include "ntt_lde_helper.cuh"
 #include "goldilocks_cubic_extension.cuh"
 #include "omp.h"
-#include "poseidon2_goldilocks.hpp"
 #include <atomic>
 #include <map>
 #include <mutex>

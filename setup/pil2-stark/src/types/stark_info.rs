@@ -226,7 +226,6 @@ impl StarkInfo {
             last_level_verification: cs.last_level_verification as usize,
             merkle_tree_arity: cs.merkle_tree_arity as usize,
             transcript_arity: cs.transcript_arity as usize,
-            merkle_tree_custom: cs.merkle_tree_custom,
             verification_hash_type: cs.verification_hash_type.clone(),
             commitment_hash: cs.commitment_hash,
             low_degree_test,

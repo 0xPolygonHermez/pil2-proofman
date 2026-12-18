@@ -554,7 +554,7 @@ mod tests {
                 })
             })
             .unwrap_or_else(|| panic!("{air_name} in pilout"));
-        let ss = generate_stark_struct(&StarkSettings::default(), n_bits, HashFamily::Poseidon2);
+        let ss = generate_stark_struct(&StarkSettings::default(), n_bits, HashFamily::Blake3);
         let setup = if multilinear { multilinear_setup } else { stark_setup };
         let r = setup(&pilout, ag, ai, &ss, &Default::default(), &KeyIdentity::default()).unwrap();
         if multilinear {
@@ -624,22 +624,19 @@ mod tests {
     fn ml_params_query_schedule_follows_the_fold_schedule() {
         let settings = StarkSettings { initial_blowup_factor: Some(2), ..Default::default() };
         let ir = compile_air("simple.pil", "SimpleLeft", true);
-        for (hash, family) in
-            [(MlHashFamily::Poseidon2, HashFamily::Poseidon2), (MlHashFamily::Blake3, HashFamily::Blake3)]
-        {
-            for n_bits in [3u32, 8, 21, 22] {
-                let ss = generate_stark_struct(&settings, n_bits as usize, family);
-                let ir = AirIr { n_bits, ..ir.clone() };
-                let p = ml_params(&ss, &ir, hash).unwrap();
-                assert_eq!(p.log_blowup, ss.n_bits_ext - ss.n_bits, "the AIR's configured blowup");
-                assert_eq!(p.whir_query_schedule.len(), p.whir_fold_schedule.len());
-                assert_eq!(p.whir_fold_schedule.iter().sum::<usize>() + p.log_final_poly_len, n_bits as usize);
-                assert!(p.log_final_poly_len <= ML_FINAL_VARS);
-                assert!(p.whir_query_schedule.windows(2).all(|w| w[0] >= w[1]), "{:?}", p.whir_query_schedule);
-                assert_eq!(p.grinding.queries.len(), p.whir_fold_schedule.len());
-                assert_eq!(p.univariate_skip_bits, ML_SKIP_BITS.min(n_bits as usize));
-                assert!(ml_piop_security_bits(&ir, p.univariate_skip_bits) > 150.0);
-            }
+        let (hash, family) = (MlHashFamily::Blake3, HashFamily::Blake3);
+        for n_bits in [3u32, 8, 21, 22] {
+            let ss = generate_stark_struct(&settings, n_bits as usize, family);
+            let ir = AirIr { n_bits, ..ir.clone() };
+            let p = ml_params(&ss, &ir, hash).unwrap();
+            assert_eq!(p.log_blowup, ss.n_bits_ext - ss.n_bits, "the AIR's configured blowup");
+            assert_eq!(p.whir_query_schedule.len(), p.whir_fold_schedule.len());
+            assert_eq!(p.whir_fold_schedule.iter().sum::<usize>() + p.log_final_poly_len, n_bits as usize);
+            assert!(p.log_final_poly_len <= ML_FINAL_VARS);
+            assert!(p.whir_query_schedule.windows(2).all(|w| w[0] >= w[1]), "{:?}", p.whir_query_schedule);
+            assert_eq!(p.grinding.queries.len(), p.whir_fold_schedule.len());
+            assert_eq!(p.univariate_skip_bits, ML_SKIP_BITS.min(n_bits as usize));
+            assert!(ml_piop_security_bits(&ir, p.univariate_skip_bits) > 150.0);
         }
         assert_eq!(ml_fold_schedule(22, 4), vec![4, 4, 4, 4]);
         assert_eq!(ml_fold_schedule(21, 4), vec![4, 4, 4, 3]);

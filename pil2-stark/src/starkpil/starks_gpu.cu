@@ -1103,7 +1103,7 @@ __global__ void moduleQueries(uint64_t* d_queriesL0, uint64_t nQueries, uint64_t
 void proveLeafQueries_gpu(gl64_t *d_buff, const gl64_t *treeSrc, const gl64_t *treeNodes, uint64_t width, uint64_t height,
                           const uint64_t *d_idx, uint64_t nQueries, uint64_t arity, uint64_t lastLevel, cudaStream_t stream) {
     // Same expression as writeProof's sibling count.
-    uint64_t buffSize = width + merkleProofLevels(log2(height), arity, lastLevel, false) * (arity - 1) * HASH_SIZE;
+    uint64_t buffSize = width + merkleProofLevels(log2(height), arity, lastLevel) * (arity - 1) * HASH_SIZE;
     dim3 nThreads(32, 32);
     dim3 nBlocks((width + nThreads.x - 1) / nThreads.x, (nQueries + nThreads.y - 1) / nThreads.y);
     getTreeTracePols<<<nBlocks, nThreads, 0, stream>>>((gl64_t *)treeSrc, width, (uint64_t *)d_idx, nQueries, d_buff, buffSize);
@@ -1285,7 +1285,7 @@ void setProof(SetupCtx &setupCtx, Goldilocks::Element *h_aux_trace, Goldilocks::
         CHECKCUDAERR(cudaMemcpyAsync(&proof_buffer_pinned[initialOffset], h_aux_trace + sl.proof, sl.proofSize * sizeof(Goldilocks::Element), cudaMemcpyDeviceToHost, stream));
         initialOffset += sl.proofSize;
     } else {
-        uint64_t finalPolDegree = 1 << setupCtx.starkInfo.starkStruct.logDomainSizes[setupCtx.starkInfo.starkStruct.logDomainSizes.size() - 1];
+        uint64_t finalPolDegree = setupCtx.starkInfo.starkStruct.friFinalPolSize();
         Goldilocks::Element *d_fri_pol = h_aux_trace + setupCtx.starkInfo.mapOffsets[std::make_pair("f", true)];
         CHECKCUDAERR(cudaMemcpyAsync(&proof_buffer_pinned[initialOffset], d_fri_pol, finalPolDegree * FIELD_EXTENSION * sizeof(Goldilocks::Element), cudaMemcpyDeviceToHost, stream));
         initialOffset += finalPolDegree * FIELD_EXTENSION;
@@ -1338,11 +1338,11 @@ void writeProof(SetupCtx &setupCtx, Goldilocks::Element *proof_buffer_pinned, ui
     Goldilocks::Element *airgroupValues = evals + starkInfo.evMap.size() * FIELD_EXTENSION;
     Goldilocks::Element *airValues = airgroupValues + starkInfo.airgroupValuesSize;
     // FRI only: logDomainSizes is empty under STIR.
-    uint64_t finalPolDegree = stirLdt ? 0 : 1 << starkInfo.starkStruct.logDomainSizes.back();
+    uint64_t finalPolDegree = stirLdt ? 0 : starkInfo.starkStruct.friFinalPolSize();
     Goldilocks::Element *finalPol = airValues + starkInfo.airValuesSize;
     Goldilocks::Element *nonce = finalPol + finalPolDegree * FIELD_EXTENSION;
 
-    uint64_t nSiblings = merkleProofLevels(starkInfo.starkStruct.nBitsExt, arity, lastLevelVerification, false);
+    uint64_t nSiblings = merkleProofLevels(starkInfo.starkStruct.nBitsExt, arity, lastLevelVerification);
     uint64_t siblingWords = nSiblings * (arity - 1) * HASH_SIZE;
 
     // Address of query `q` in tree `tree` within the query openings block.
@@ -1413,7 +1413,7 @@ void writeProof(SetupCtx &setupCtx, Goldilocks::Element *proof_buffer_pinned, ui
         for (uint64_t i = 0; i < M; ++i) emit(friHeadersBase + i * treeHeaderStride, HASH_SIZE);
         for (uint64_t i = 0; i < M; ++i) {
             uint64_t width = (1ULL << sx.foldingFactors[i]) * FIELD_EXTENSION;
-            uint64_t sib = merkleProofLevels(sx.logDomainSizes[i] - sx.foldingFactors[i], arity, lastLevelVerification, false) * (arity - 1) * HASH_SIZE;
+            uint64_t sib = merkleProofLevels(sx.logDomainSizes[i] - sx.foldingFactors[i], arity, lastLevelVerification) * (arity - 1) * HASH_SIZE;
             const Goldilocks::Element *qb = queries + (nTrees + i) * nQueries * starkInfo.maxProofBuffSize;
             for (uint64_t q = 0; q < sx.numQueries[i]; ++q) emit(qb + q * (width + sib), width);
             for (uint64_t q = 0; q < sx.numQueries[i]; ++q) emit(qb + q * (width + sib) + width, sib);
@@ -1431,7 +1431,7 @@ void writeProof(SetupCtx &setupCtx, Goldilocks::Element *proof_buffer_pinned, ui
         for (uint64_t step = 1; step < starkInfo.starkStruct.logDomainSizes.size(); ++step) {
             uint64_t stepIndex = step - 1;
             uint64_t width = (1ULL << (starkInfo.starkStruct.logDomainSizes[step - 1] - starkInfo.starkStruct.logDomainSizes[step])) * FIELD_EXTENSION;
-            uint64_t stepSiblings = merkleProofLevels(starkInfo.starkStruct.logDomainSizes[step], arity, lastLevelVerification, false);
+            uint64_t stepSiblings = merkleProofLevels(starkInfo.starkStruct.logDomainSizes[step], arity, lastLevelVerification);
             uint64_t stepSiblingWords = stepSiblings * (arity - 1) * HASH_SIZE;
             uint64_t buffSize = width + stepSiblingWords;
             Goldilocks::Element *queriesFRI = queries + (nTrees + stepIndex) * nQueries * starkInfo.maxProofBuffSize;
@@ -1452,6 +1452,42 @@ void writeProof(SetupCtx &setupCtx, Goldilocks::Element *proof_buffer_pinned, ui
     if(!proofFile.empty()) {
         json2file(pointer2json(proof_buffer, setupCtx.starkInfo), proofFile);
     }
+}
+
+// FRI's final polynomial, from its 2^nBits values over the final domain to its first nCoefs
+// coefficients over that domain's subgroup (the INTT, as FRI::finalPolCoefficients), in place at
+// the start of `pol`. One block: each thread computes coefficients into shared memory, then they
+// overwrite the values.
+__global__ void friFinalPolCoefsKernel(gl64_t *pol, uint64_t n, uint64_t nCoefs, Goldilocks::Element wInv, Goldilocks::Element nInv) {
+    extern __shared__ gl64_t coefs_shared[];
+    for (uint64_t k = threadIdx.x; k < nCoefs; k += blockDim.x) {
+        gl64_t step = gl64_t(wInv.fe) ^ (uint32_t)k;
+        gl64_t x(uint64_t(1));
+        gl64_t acc[FIELD_EXTENSION] = {gl64_t(uint64_t(0)), gl64_t(uint64_t(0)), gl64_t(uint64_t(0))};
+        for (uint64_t j = 0; j < n; j++) {
+            for (uint64_t e = 0; e < FIELD_EXTENSION; e++) {
+                acc[e] = acc[e] + pol[j * FIELD_EXTENSION + e] * x;
+            }
+            x = x * step;
+        }
+        for (uint64_t e = 0; e < FIELD_EXTENSION; e++) {
+            coefs_shared[k * FIELD_EXTENSION + e] = acc[e] * gl64_t(nInv.fe);
+        }
+    }
+    __syncthreads();
+    for (uint64_t i = threadIdx.x; i < nCoefs * FIELD_EXTENSION; i += blockDim.x) {
+        pol[i] = coefs_shared[i];
+    }
+}
+
+void friFinalPolCoefficientsGPU(gl64_t *pol, uint64_t nBits, uint64_t nCoefs, cudaStream_t stream) {
+    uint64_t n = uint64_t(1) << nBits;
+    // A naive INTT of nCoefs rows in one block's shared memory: StarkInfo::load bounds both.
+    assert(nCoefs <= n && nCoefs <= 1024 && n <= (uint64_t(1) << 16));
+    Goldilocks::Element wInv = Goldilocks::inv(Goldilocks::w(nBits));
+    Goldilocks::Element nInv = Goldilocks::inv(Goldilocks::fromU64(n));
+    friFinalPolCoefsKernel<<<1, 256, nCoefs * FIELD_EXTENSION * sizeof(gl64_t), stream>>>(pol, n, nCoefs, wInv, nInv);
+    CHECKCUDAERR(cudaGetLastError());
 }
 
 void calculateHash(TranscriptGL_GPU *d_transcript, Goldilocks::Element* hash, SetupCtx &setupCtx, Goldilocks::Element* buffer, uint64_t nElements, cudaStream_t stream) {

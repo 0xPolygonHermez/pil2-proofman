@@ -22,15 +22,13 @@ pub struct StarkStruct {
     pub n_bits_ext: u64,
     #[serde(rename = "verificationHashType")]
     pub verification_hash_type: String,
-    /// The hash the key commits with; absent on BN128 keys and on keys older than the field.
+    /// The hash the key commits with; absent on keys older than the field.
     #[serde(default, rename = "commitmentHash")]
     pub commitment_hash: Option<CommitmentHash>,
     #[serde(rename = "merkleTreeArity")]
     pub merkle_tree_arity: u64,
     #[serde(rename = "transcriptArity")]
     pub transcript_arity: u64,
-    #[serde(rename = "merkleTreeCustom")]
-    pub merkle_tree_custom: bool,
     #[serde(default, rename = "lastLevelVerification")]
     pub last_level_verification: u64,
     #[serde(default, rename = "splitLinearHash")]
@@ -110,6 +108,18 @@ pub struct FriStruct {
     /// Grinding (proof-of-work) budget in bits on the query-phase challenge.
     #[serde(default, rename = "grindingBitsQueries")]
     pub grinding_bits_queries: u64,
+    /// The proof carries `f_M` as its `2^logDegrees.last()` coefficients (the recursivef's), not
+    /// its `2^logDomainSizes.last()` values.
+    #[serde(default, rename = "finalPolCoefs")]
+    pub final_pol_coefs: bool,
+}
+
+impl FriStruct {
+    /// log₂ of what the proof carries of `f_M`: its coefficients or its values.
+    pub fn final_pol_bits(&self) -> u64 {
+        let bits = if self.final_pol_coefs { &self.log_degrees } else { &self.log_domain_sizes };
+        bits.last().copied().unwrap_or(0)
+    }
 }
 
 /// Marker that identifies a STIR stark struct (`"lowDegreeTest": "STIR"`).
@@ -374,9 +384,11 @@ impl StarkInfo {
                 arity: ss.merkle_tree_arity,
                 last_level_verification: ss.last_level_verification,
             }),
-            LowDegreeTest::Fri(fri) => {
-                LowDegreeLayout::Fri { steps: fri.log_domain_sizes.clone(), n_queries: fri.num_queries }
-            }
+            LowDegreeTest::Fri(fri) => LowDegreeLayout::Fri {
+                steps: fri.log_domain_sizes.clone(),
+                n_queries: fri.num_queries,
+                final_pol_bits: fri.final_pol_bits(),
+            },
         };
         ProofLayout {
             n_stages: self.n_stages,
@@ -397,7 +409,7 @@ impl StarkInfo {
 mod tests {
     use super::*;
 
-    const COMMON: &str = r#""nBits": 17, "merkleTreeArity": 2, "transcriptArity": 2, "merkleTreeCustom": true,
+    const COMMON: &str = r#""nBits": 17, "merkleTreeArity": 2, "transcriptArity": 2,
         "lastLevelVerification": 4, "nBitsExt": 19, "verificationHashType": "GL""#;
 
     /// A FRI stark struct is what it always was: flat `steps` + `nQueries`, no marker.

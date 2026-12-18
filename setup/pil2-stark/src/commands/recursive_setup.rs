@@ -418,7 +418,7 @@ mod tests {
             recursive_jobs: 1,
             setup_jobs: 1,
             stats_output_path: None,
-            hash: proofman_common::hash_family::HashFamily::Poseidon2,
+            hash: proofman_common::hash_family::HashFamily::Blake3,
             agg_arity: 3,
             recursive_n_bits: None,
             compressed_final: true,
@@ -447,7 +447,7 @@ mod tests {
         std::fs::create_dir_all(&pk_dir).unwrap();
         let ginfo = build_dir.join("provingKey");
         std::fs::write(ginfo.join("pilout.globalInfo.json"),
-            r#"{"name":"zisk","nPublics":68,"numProofValues":[8],"proofValuesMap":[],"publicsMap":[],"airGroupsInfo":[{"airGroupId":0,"nAirs":35}],"aggTypes":[[]],"hash":"Poseidon2"}"#
+            r#"{"name":"zisk","nPublics":68,"numProofValues":[8],"proofValuesMap":[],"publicsMap":[],"airGroupsInfo":[{"airGroupId":0,"nAirs":35}],"aggTypes":[[]],"hash":"blake3"}"#
         ).unwrap();
         std::fs::write(ginfo.join("pilout.globalConstraints.json"), r#"{"hints":[]}"#).unwrap();
         std::fs::write(pk_dir.join("Dma.starkinfo.json"), r#"{"nStages":2}"#).unwrap();
@@ -478,7 +478,7 @@ mod tests {
         let build_dir = tmp.join("build");
         let pk_dir = build_dir.join("provingKey");
         std::fs::create_dir_all(&pk_dir).unwrap();
-        std::fs::write(pk_dir.join("pilout.globalInfo.json"), r#"{"name":"test","nPublics":0,"hash":"Poseidon2"}"#)
+        std::fs::write(pk_dir.join("pilout.globalInfo.json"), r#"{"name":"test","nPublics":0,"hash":"blake3"}"#)
             .unwrap();
         std::fs::write(pk_dir.join("pilout.globalConstraints.json"), r#"{"hints":[]}"#).unwrap();
 

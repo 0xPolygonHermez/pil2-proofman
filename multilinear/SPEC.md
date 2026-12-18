@@ -24,7 +24,7 @@ the environment at prove time.
 | `grinding` | from the same solver: `batching`, `folding[block][round]`, `ood[block]`, `queries[block]` | |
 | `last_level_verification` | the AIR's univariate `lastLevelVerification` | stark struct |
 | `univariate_skip_bits` | `min(3, n)` | `ML_SKIP_BITS` |
-| `hash` | the proving key's family: `Poseidon1`, `Poseidon2` or `blake3` | |
+| `hash` | `blake3` (the only family since 1.6.0) | |
 | `n_ood_samples` | `1` (the runtime implements exactly one) | |
 
 The schedule comes from a cost study of the recursive verifier: blake3
@@ -43,12 +43,14 @@ The setup refuses an AIR unless both of these reach 128 bits:
 
 ## 2. Hash family
 
-| | Poseidon1 / Poseidon2 | blake3 |
-|---|---|---|
-| Transcript | `fields::Transcript` (arity-4 sponge) | `Blake3Transcript` |
-| Merkle arity | 4 (node = permutation of width 16) | 2 (node = one compression of 8 words) |
-| Leaf hash | `linear_hash` of the leaf's elements, in order | `hash_le64` of the leaf's elements |
-| Grinding hash | `Poseidon{1,2}_8` | `Blake3_8` |
+blake3 only.
+
+| | |
+|---|---|
+| Transcript | `Blake3Transcript` |
+| Merkle arity | 2 (node = one compression of 8 words) |
+| Leaf hash | `hash_le64` of the leaf's elements |
+| Grinding hash | `Blake3_8` |
 
 The trees have the same layout as the univariate trees: per-level zero padding
 up to the arity, and `merkletree` for building and `verify_mt` for checking.

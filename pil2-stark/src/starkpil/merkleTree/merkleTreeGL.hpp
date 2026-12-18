@@ -5,10 +5,7 @@
 #include <cstdlib>
 #include "goldilocks_base_field.hpp"
 #include "starks_api_internal.hpp"
-#include "poseidon_goldilocks.hpp"
-#include "poseidon2_goldilocks.hpp"
 #include "blake3_goldilocks.hpp"
-#include "merkle_hash_cpu.hpp"
 #include "goldilocks_tooling.hpp"
 #include "zklog.hpp"
 #include <math.h>
@@ -21,8 +18,8 @@ private:
 
 public:
     MerkleTreeGL(){};
-    MerkleTreeGL(uint64_t _arity, uint64_t _last_level_verification, bool custom, Goldilocks::Element *tree, uint64_t height, uint64_t width);
-    MerkleTreeGL(uint64_t _arity, uint64_t _last_level_verification, bool custom, uint64_t _height, uint64_t _width, bool allocateSource = false, bool allocateNodes = false);
+    MerkleTreeGL(uint64_t _arity, uint64_t _last_level_verification, Goldilocks::Element *tree, uint64_t height, uint64_t width);
+    MerkleTreeGL(uint64_t _arity, uint64_t _last_level_verification, uint64_t _height, uint64_t _width, bool allocateSource = false, bool allocateNodes = false);
     ~MerkleTreeGL();
 
     uint64_t numNodes;
@@ -37,7 +34,6 @@ public:
 
     uint64_t arity;
     uint64_t last_level_verification;
-    bool custom;
 
     bool isSourceAllocated = false;
     bool isNodesAllocated = false;
@@ -92,10 +88,12 @@ public:
             numNodesLevel = (numNodesLevel + (arity - 1)) / arity;
         }
         Goldilocks::Element computedRoot[nFieldElements];
-        Goldilocks::Element *out = computedRoot;  // a lambda cannot capture the VLA itself
-        withCpuMerkleHash(arity, "MerkleTreeGL::verifyMerkleRoot", [&](auto *h) {
-            std::remove_pointer_t<decltype(h)>::merkletreeReduce(out, level, numNodesLevel, arity);
-        });
+        switch (get_hash_family()) {
+        case HashFamily::Blake3:
+            Blake3Goldilocks::merkletreeReduce(computedRoot, (Goldilocks::Element *)level, numNodesLevel, arity);
+            break;
+        default: unsupportedHashFamily("MerkleTreeGL::verifyMerkleRoot");
+        }
 
         for (uint64_t i = 0; i < nFieldElements; ++i) {
             if (Goldilocks::toU64(computedRoot[i]) != Goldilocks::toU64(root[i])) {

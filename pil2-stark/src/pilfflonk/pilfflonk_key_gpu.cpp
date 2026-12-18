@@ -1,6 +1,6 @@
 // The device side of a ProvingKey on the GPU (pilfflonk_key_gpu.hpp): compiled into the GPU library
 // only (the Makefile's %_gpu.cpp rule), with g++. It calls the kernels of pilfflonk_kernels.cu and
-// the PLONK GPU prover's helpers (rapidsnark/plonk_prover.cu) through their C linkage.
+// the CUDA runtime's helpers (pilfflonk_device.cu) through their C linkage.
 #include "pilfflonk_key_gpu.hpp"
 
 #include <omp.h>
@@ -20,6 +20,7 @@
 #include "pilfflonk_opening_gpu.hpp"
 #include "pilfflonk_proving_key.hpp"
 #include "pilfflonk_wrap_exec.hpp"
+#include "../bn128/src/msm/msm_window.hpp"
 #include "thread_utils.hpp"
 #include "timer.hpp"
 
@@ -27,15 +28,16 @@ namespace PilFflonk {
 
 namespace {
 
-using Engine = AltBn128::Engine;
+using Engine = Curve::Engine;
 
 // Each half of the Staging's pinned buffer.
 constexpr uint64_t STAGING_HALF_BYTES = uint64_t(32) << 20;
 // sppark's cudaMallocAsync goes through the device's default pool, which grows in steps of 32 MiB.
 constexpr uint64_t POOL_GRANULE_BYTES = uint64_t(32) << 20;
-// sppark's MSM: the bits of a BN128 scalar, and a bucket of its xyzz_t<fp_t>::mem_t.
-constexpr uint64_t SCALAR_BITS = 254;
-constexpr uint64_t BUCKET_BYTES = 4 * sizeof(FrElement);
+// sppark's MSM: the bits of a scalar (its fr_t::nbits), and a bucket of its xyzz_t<fp_t>::mem_t,
+// four coordinates.
+constexpr uint64_t SCALAR_BITS = Curve::FR_BITS;
+constexpr uint64_t BUCKET_BYTES = 4 * sizeof(Engine::F1Element);
 
 uint64_t aligned(uint64_t bytes) { return (bytes + 255) & ~uint64_t(255); }
 
@@ -44,13 +46,18 @@ uint64_t aligned(uint64_t bytes) { return (bytes + 255) & ~uint64_t(255); }
 // is 8 to 32 bytes).
 constexpr uint64_t PARALLEL_COPY_BYTES = uint64_t(1) << 20;
 
-void hostCopy(void *dst, const void *src, uint64_t bytes) {
+// `threads` 0 is every OpenMP thread.
+void hostCopy(void *dst, const void *src, uint64_t bytes, uint64_t threads = 0) {
     if (bytes < PARALLEL_COPY_BYTES) {
         std::memcpy(dst, src, bytes);
     } else {
-        ThreadUtils::parcpy(dst, src, bytes, omp_get_max_threads());
+        ThreadUtils::parcpy(dst, src, bytes, threads != 0 ? threads : omp_get_max_threads());
     }
 }
+
+// The restore's host copy runs beside the wrap's circom witness, which every thread taken by it
+// slowed by ~100 ms; the copy is bound by the device link, which a few threads keep fed.
+constexpr uint64_t RESTORE_COPY_THREADS = 4;
 
 uint64_t log2Floor(uint64_t x) {
     uint64_t bits = 0;
@@ -145,34 +152,34 @@ PoolScope::~PoolScope() { activePool = previous; }
 
 DeviceBuffer::DeviceBuffer(uint64_t _bytes) : bytes(_bytes) {
     if (bytes > 0 && activePool != nullptr) {
-        const uint64_t at = (activePool->bottom + POOL_ALIGN - 1) / POOL_ALIGN * POOL_ALIGN;
-        if (at > activePool->top || activePool->top - at < bytes) {
+        const uint64_t at = bytes > activePool->top ? 0 : (activePool->top - bytes) / POOL_ALIGN * POOL_ALIGN;
+        if (bytes > activePool->top || at < activePool->bottom) {
             throw std::invalid_argument("DeviceBuffer: the key's device buffer has " +
-                                        std::to_string(activePool->top - std::min(at, activePool->top)) +
+                                        std::to_string(activePool->top - std::min(activePool->bottom, activePool->top)) +
                                         " bytes left, and it needs " + std::to_string(bytes));
         }
         memory = activePool->base + at;
-        activePool->bottom = at + bytes;
+        activePool->top = at;
         view = true;
     } else if (bytes > 0) {
         const DeviceScope device;
         void *allocated = nullptr;
-        gpu_plonk_cuda_malloc(&allocated, bytes);
+        pilfflonk_cuda_malloc(&allocated, bytes);
         memory = static_cast<uint8_t *>(allocated);
     }
 }
 
 DeviceBuffer DeviceBuffer::arenaOf(DevicePool &pool, uint64_t bytes) {
-    const uint64_t at = bytes > pool.size ? 0 : (pool.size - bytes) / POOL_ALIGN * POOL_ALIGN;
-    if (bytes > pool.size || at < pool.bottom) {
+    const uint64_t end = (bytes + POOL_ALIGN - 1) / POOL_ALIGN * POOL_ALIGN;
+    if (end > pool.top) {
         throw std::invalid_argument("DeviceBuffer: the key's device buffer of " + std::to_string(pool.size) +
                                     " bytes cannot hold an arena of " + std::to_string(bytes) + " beside the " +
-                                    std::to_string(pool.bottom) + " the key holds");
+                                    std::to_string(pool.size - pool.top) + " the key holds");
     }
-    pool.top = std::min(pool.top, at);
+    pool.bottom = std::max(pool.bottom, end);
     DeviceBuffer view;
-    view.memory = pool.base + at;
-    view.bytes = pool.size - at;
+    view.memory = pool.base;
+    view.bytes = end;
     view.view = true;
     return view;
 }
@@ -182,7 +189,7 @@ DeviceBuffer::~DeviceBuffer() { release(); }
 void DeviceBuffer::release() {
     if (memory != nullptr && !view) {
         const DeviceScope device;
-        gpu_plonk_cuda_free(memory);
+        pilfflonk_cuda_free(memory);
     }
 }
 
@@ -202,8 +209,8 @@ DeviceBuffer &DeviceBuffer::operator=(DeviceBuffer &&other) noexcept {
 
 Staging::Staging(uint64_t halfBytes, CopyVolume &volume) : half(halfBytes), copies(volume) {
     const DeviceScope device;
-    gpu_plonk_cuda_malloc_pinned_buffer(&pinned, 2 * half);
-    stream = gpu_plonk_create_cuda_stream_nonblocking();
+    pilfflonk_cuda_malloc_pinned(&pinned, 2 * half);
+    stream = pilfflonk_cuda_stream_create();
     ready = pilfflonk_gpu_event_create();
     done[0] = pilfflonk_gpu_event_create();
     done[1] = pilfflonk_gpu_event_create();
@@ -211,12 +218,12 @@ Staging::Staging(uint64_t halfBytes, CopyVolume &volume) : half(halfBytes), copi
 
 Staging::~Staging() {
     const DeviceScope device;
-    gpu_plonk_sync_cuda_stream(stream);
+    pilfflonk_cuda_stream_sync(stream);
     pilfflonk_gpu_event_destroy(done[1]);
     pilfflonk_gpu_event_destroy(done[0]);
     pilfflonk_gpu_event_destroy(ready);
-    gpu_plonk_destroy_cuda_stream(stream);
-    gpu_plonk_free_pinned_buffer(pinned);
+    pilfflonk_cuda_stream_destroy(stream);
+    pilfflonk_cuda_free_pinned(pinned);
 }
 
 void Staging::afterDefaultStream() {
@@ -224,10 +231,20 @@ void Staging::afterDefaultStream() {
     pilfflonk_gpu_stream_wait_event(stream, ready);
 }
 
-void Staging::toDevice(void *dst, const void *src, uint64_t bytes) {
-    toDeviceFrom(dst, bytes, [src](uint8_t *half, uint64_t at, uint64_t n) {
-        hostCopy(half, static_cast<const uint8_t *>(src) + at, n);
+void Staging::toDevice(void *dst, const void *src, uint64_t bytes, uint64_t threads) {
+    toDeviceFrom(dst, bytes, [src, threads](uint8_t *half, uint64_t at, uint64_t n) {
+        hostCopy(half, static_cast<const uint8_t *>(src) + at, n, threads);
     });
+}
+
+uint64_t Staging::sum(const void *src, uint64_t bytes, uint64_t *word) {
+    afterDefaultStream();
+    pilfflonk_gpu_image_sum(word, src, bytes / sizeof(uint64_t), stream);
+    pilfflonk_gpu_memcpy_d2h_async(pinned, word, sizeof(uint64_t), stream);
+    pilfflonk_cuda_stream_sync(stream);
+    uint64_t found = 0;
+    std::memcpy(&found, pinned, sizeof(found));
+    return found;
 }
 
 void Staging::toDeviceFrom(void *dst, uint64_t bytes, const Fill &fill) {
@@ -244,12 +261,12 @@ void Staging::toDeviceFrom(void *dst, uint64_t bytes, const Fill &fill) {
             // The half's previous copy is done before it is written again.
             pilfflonk_gpu_event_sync(done[h]);
             fill(halves[h], at, n);
-            gpu_plonk_memcpy_h2d_async(static_cast<uint8_t *>(dst) + at, halves[h], n, stream);
+            pilfflonk_cuda_memcpy_h2d_async(static_cast<uint8_t *>(dst) + at, halves[h], n, stream);
             pilfflonk_gpu_event_record(done[h], stream);
         }
     } catch (...) {
         // The queued copies are done before the caller unwinds and frees `dst`.
-        gpu_plonk_sync_cuda_stream(stream);
+        pilfflonk_cuda_stream_sync(stream);
         throw;
     }
     // The stream is in order: the last copy's event is every copy's.
@@ -378,8 +395,8 @@ uint64_t spparkMsmBytes(uint64_t n, uint32_t multiprocessors) {
     if (n == 0) {
         return 0;
     }
-    // msm_t(nullptr, n): the window, the buckets and their histogram.
-    const uint64_t rounded = (n + 31) & ~uint64_t(31);
+    // msm_t(nullptr, msm_window_points(n)): the window, the buckets and their histogram.
+    const uint64_t rounded = (msm_window_points(n) + 31) & ~uint64_t(31);
     uint64_t wbits = 10;
     if (rounded > 192) {
         wbits = std::max<uint64_t>(10, std::min<uint64_t>(log2Floor(rounded + rounded / 2) - 8, 18));
@@ -493,7 +510,7 @@ std::unique_ptr<Poly> mirrorPolynomial(FrElement *coefs, uint64_t length, uint64
 // ---------------------------------------------------------------------------------------------
 
 uint64_t GpuKey::powersAndTablesBytes(uint64_t nG1) {
-    return nG1 * sizeof(G1PointAffine) + (shiftBlocks(nG1) + 256) * sizeof(FrElement) + 2 * sizeof(uint64_t);
+    return nG1 * sizeof(G1PointAffine) + (shiftBlocks(nG1) + 256) * sizeof(FrElement) + 3 * sizeof(uint64_t);
 }
 
 GpuKey::GpuKey(const Srs &srs, GpuKeyOptions _options, const SrsPowersFile *powersFile) : options(_options) {
@@ -506,6 +523,11 @@ GpuKey::GpuKey(const Srs &srs, GpuKeyOptions _options, const SrsPowersFile *powe
         pool = DevicePool{static_cast<uint8_t *>(options.arena), options.arenaBytes, 0, options.arenaBytes};
     }
     const PoolScope pooled(devicePool());
+    // First, so that the image (imageEnd) leaves out what proofs and its checksum write.
+    scratch = DeviceBuffer(2 * sizeof(uint64_t));
+    count = reinterpret_cast<uint64_t *>(scratch.data());
+    sumWord = count + 1;
+    imageEnd = pool.top;
     smCount = pilfflonk_gpu_multiprocessors();
     const uint64_t n = srs.nG1();
     const uint64_t nBlocks = shiftBlocks(n);
@@ -514,7 +536,7 @@ GpuKey::GpuKey(const Srs &srs, GpuKeyOptions _options, const SrsPowersFile *powe
     requireDeviceMemory("the SRS's " + std::to_string(n) + " powers [τ^i]₁ and the tables of the MSMs' shift", bytes,
                         available());
     transfers = std::make_unique<Staging>(STAGING_HALF_BYTES, volume);
-    // Through the pinned halves of the Staging, as the PLONK GPU prover's d_ptau from registered memory.
+    // Through the pinned halves of the Staging.
     if (options.exclusive) {
         powersMemory = DeviceBuffer(powersBytes);
     }
@@ -529,13 +551,12 @@ GpuKey::GpuKey(const Srs &srs, GpuKeyOptions _options, const SrsPowersFile *powe
     powers = std::make_unique<Gpu>(
         n, [&](void *dst, uint64_t size) { transfers->toDeviceFrom(dst, size, read); }, powersMemory.data());
     srsSerial = srs.serial();
-    tables = DeviceBuffer(bytes - powersBytes);
+    tables = DeviceBuffer(bytes - powersBytes - 2 * sizeof(uint64_t));
     hBlocks = tables.data();
     hPowers = tables.data() + nBlocks * sizeof(FrElement);
     zeroOffset = reinterpret_cast<uint64_t *>(tables.data() + (nBlocks + 256) * sizeof(FrElement));
-    count = zeroOffset + 1;
-    gpu_plonk_precompute_omega_tables_async(tables.data(), tables.data() + nBlocks * sizeof(FrElement),
-                                            &msmShiftRatio(), 256, static_cast<uint32_t>(nBlocks), nullptr);
+    pilfflonk_gpu_power_tables_async(tables.data(), tables.data() + nBlocks * sizeof(FrElement),
+                                     &msmShiftRatio(), 256, static_cast<uint32_t>(nBlocks), nullptr);
     pilfflonk_gpu_memset_zero(zeroOffset, sizeof(uint64_t));
     held = bytes;
 }
@@ -550,9 +571,11 @@ void GpuKey::snapshot() const {
     std::unique_lock<std::mutex> guard(leaseLock);
     leaseFree.wait(guard, [this] { return !leased; });
     const DeviceScope device;
-    gpu_plonk_cuda_device_sync();
+    pilfflonk_cuda_device_sync();
     image.reset();
-    imageBytes = pool.bottom;
+    // Where the key's buffers are now: what a later allocation of the pool would move is not the image.
+    imageStart = pool.top;
+    imageBytes = imageEnd - imageStart;
     TimerStart(PILFFLONK_GPU_SNAPSHOT);
     // Not on huge pages: faulted in after a proof, they compact memory synchronously (THP's defrag),
     // which took 27-58 s for 4.3 GB. The staging's copy faults the 4 KB pages in on every thread.
@@ -561,7 +584,10 @@ void GpuKey::snapshot() const {
         throw std::bad_alloc();
     }
     image.reset(static_cast<uint8_t *>(bytes));
-    transfers->toHost(image.get(), pool.base, imageBytes);
+    transfers->toHost(image.get(), pool.base + imageStart, imageBytes);
+    if (imageBytes % sizeof(uint64_t) == 0) {
+        imageSum = transfers->sum(pool.base + imageStart, imageBytes, sumWord);
+    }
     TimerStopAndLog(PILFFLONK_GPU_SNAPSHOT);
     zklog.trace("pilfflonk: a copy of the key's " + std::to_string(imageBytes) + " bytes in its buffer");
 }
@@ -579,9 +605,14 @@ void GpuKey::restore() const {
     }
     leaseFree.wait(guard, [this] { return !leased; });
     const DeviceScope device;
+    // The checksum is of whole words.
+    if (imageBytes % sizeof(uint64_t) == 0 && transfers->sum(pool.base + imageStart, imageBytes, sumWord) == imageSum) {
+        zklog.trace("pilfflonk: the key's device memory holds its image");
+        return;
+    }
     TimerStart(PILFFLONK_GPU_RESTORE);
-    transfers->toDevice(pool.base, image.get(), imageBytes);
-    gpu_plonk_cuda_device_sync();
+    transfers->toDevice(pool.base + imageStart, image.get(), imageBytes, RESTORE_COPY_THREADS);
+    pilfflonk_cuda_device_sync();
     TimerStopAndLog(PILFFLONK_GPU_RESTORE);
 }
 
@@ -618,7 +649,7 @@ uint64_t GpuKey::msmPart(uint64_t n) const {
     // The previous MSM's scratch is back in the device's pool only after a synchronisation.
     {
         const DeviceScope device;
-        gpu_plonk_cuda_device_sync();
+        pilfflonk_cuda_device_sync();
     }
     // What reserve saw free may since have gone to lazily loaded kernels or CUDA graphs.
     const uint64_t free = options.exclusive ? gpuFreeBytes() : available();
@@ -683,7 +714,7 @@ void GpuKey::reserve(const std::string &air, const GpuBudget &budget) {
 
 void GpuKey::copyToHost(void *dst, const void *src, uint64_t bytes) const {
     const DeviceScope device;
-    gpu_plonk_memcpy_d2h(dst, src, bytes);
+    pilfflonk_cuda_memcpy_d2h(dst, src, bytes);
     volume.addToHost(bytes);
 }
 
@@ -713,7 +744,7 @@ G1Point GpuKey::commit(const void *base, const uint64_t *offsets, uint64_t k, ui
         if (E.g1.isZero(part) && !allZero(scalars, length)) {
             throw std::runtime_error("GpuKey::commit: the GPU's MSM of " + std::to_string(length) +
                                      " points gave the point at infinity for shifted scalars that are not all zero: "
-                                     "msm_bn128_gpu_dev_ptr failed (or τ is a root of the shifted polynomial)");
+                                     "curve_msm_gpu_dev_ptr failed (or τ is a root of the shifted polynomial)");
         }
         E.g1.add(shifted, shifted, part);
     }
@@ -737,14 +768,14 @@ GpuKey::Lease::Lease(const GpuKey &key, const char *function) : owner(key) {
     // A shared buffer's earlier user may still be writing it.
     if (owner.arenaGiven() || owner.options.exclusive) {
         const DeviceScope device;
-        gpu_plonk_cuda_device_sync();
+        pilfflonk_cuda_device_sync();
     }
 }
 
 GpuKey::Lease::~Lease() {
     if (owner.arenaGiven() || owner.options.exclusive) {
         const DeviceScope device;
-        gpu_plonk_cuda_device_sync();
+        pilfflonk_cuda_device_sync();
     }
     {
         const std::lock_guard<std::mutex> guard(owner.leaseLock);
@@ -774,6 +805,13 @@ GpuAirKey::GpuAirKey(GpuKey &_key, const AirKey &_air) : key(_key), air(_air), l
     const PilfflonkInfo &info = air.info();
     const uint64_t N = air.n();
     checkSrsFits(air, key.nPowers());
+    // The extended domain is the largest NTT of a proof (transformOnDevice), and sppark's NTT is
+    // compiled for a domain below the curve's 2-adicity.
+    if (air.degrees().nBitsExt > curve_ntt_gpu_max_lg_n()) {
+        throw std::invalid_argument(air.name() + ": the extended domain has 2^" +
+                                    std::to_string(air.degrees().nBitsExt) + " points, and the GPU's NTT at most 2^" +
+                                    std::to_string(curve_ntt_gpu_max_lg_n()));
+    }
     const GpuBudget budget = gpuBudget(air, key.multiprocessors());
     key.reserve(air.name(), budget);
 
@@ -857,7 +895,7 @@ void GpuAirKey::loadFixedFrom(const Staging::Fill &fill) {
         staging.toHost(fixedCounts.data(), counts, nConstants * sizeof(uint64_t));
         TimerStopAndLog(PILFFLONK_FIXED_UPLOAD);
     }
-    gpu_plonk_cuda_device_sync();
+    pilfflonk_cuda_device_sync();
     loadScratch = DeviceBuffer();
     fixedLoaded = true;
 }
@@ -913,10 +951,10 @@ void GpuAirKey::setExec(const pilfflonk_exec_static &exec) {
         *targets[i] = at;
         at += aligned256(sizes[i]);
     }
-    // As the PLONK GPU prover: the factors in Montgomery form, the witness in normal form.
+    // As pilfflonk_gpu_calculate_additions takes them: the factors in Montgomery form, the witness in normal form.
     pilfflonk_gpu_to_montgomery(const_cast<uint8_t *>(execOn.f1), exec.n_adds);
     pilfflonk_gpu_to_montgomery(const_cast<uint8_t *>(execOn.f2), exec.n_adds);
-    gpu_plonk_cuda_device_sync();
+    pilfflonk_cuda_device_sync();
     execOn.nWires = exec.n_wires;
     execOn.nAdds = exec.n_adds;
     execOn.nLevels = exec.n_levels;
