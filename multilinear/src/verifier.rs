@@ -87,11 +87,21 @@ pub fn verify_air(
     if proof.custom_roots.len() != ir.custom_commits.len() {
         return Err(MlError::Malformed("custom commit root count mismatch".into()));
     }
+    // A custom root is fixed by its publics, as univariate (`stark_verify.hpp`).
+    for (cc, root) in ir.custom_commits.iter().zip(&proof.custom_roots) {
+        if cc.publics.iter().zip(root).any(|(&i, r)| publics.get(i as usize) != Some(r)) {
+            return Err(MlError::Malformed(format!("custom commit '{}' root differs from its publics", cc.name)));
+        }
+    }
     if proof.air_values.len() != ir.airvalue_stages.len()
         || proof.airgroup_values.len() != ir.airgroupvalue_stages.len()
         || proof.proof_values.len() != ir.proofvalue_stages.len()
     {
         return Err(MlError::Malformed("value vector shape mismatch".into()));
+    }
+    // Stage-1 air values are base field; contributions bind only coordinate 0.
+    if proof.air_values.iter().zip(&ir.airvalue_stages).any(|(v, &st)| st <= 1 && *v != Ext::from_base(v.value[0])) {
+        return Err(MlError::Malformed("stage-1 air value outside the base field".into()));
     }
     if let Some(expected) = expected_proof_values {
         if proof.proof_values != expected {
@@ -454,6 +464,45 @@ mod tests {
         assert_eq!(enc(&reused), enc(&inline), "reused proof differs from inline proof");
         verify_air(&ir, &MlConstraints::from_ir(&ir), &reused, &publics, None, MlSeed::SelfContained, None)
             .expect("reused proof must verify");
+    }
+
+    /// A custom commit's root must equal the publics it names, as univariate.
+    #[test]
+    fn custom_root_bound_to_publics() {
+        use crate::pcs::{MlPcs, Pcs};
+        let n_bits = 5;
+        let mut ir = fib_ir(n_bits, test_params());
+        ir.custom_commits = vec![crate::MlCustomCommit { name: "rom".into(), n_cols: 1, publics: [2, 3, 4, 5] }];
+        ir.n_publics = 6;
+        let (witness, consts, mut publics) = fib_trace(n_bits);
+        let rom: Vec<Goldilocks> = (0..1u64 << n_bits).map(Goldilocks::new).collect();
+        let root = Pcs::commitment_root(&Pcs::commit(&[rom.as_slice()], &ir.params));
+        publics.extend(root);
+        let cons = MlConstraints::from_ir(&ir);
+        // Global: the seed doesn't absorb the publics, so only the binding can catch it
+        let seed = MlSeed::Global(Ext::from_base(Goldilocks::TWO));
+        let proof =
+            prove_air(&ir, &witness, &consts, None, &[vec![rom]], None, &publics, seed, &[], &[], &[]).expect("prove");
+        verify_air(&ir, &cons, &proof, &publics, None, seed, None).expect("verify");
+        publics[4] += Goldilocks::ONE;
+        assert!(verify_air(&ir, &cons, &proof, &publics, None, seed, None).is_err());
+    }
+
+    /// Contributions bind only coordinate 0 of a stage-1 air value; the rest must be zero.
+    #[test]
+    fn stage1_air_value_outside_base_field_rejected() {
+        let n_bits = 5;
+        let mut ir = fib_ir(n_bits, test_params());
+        ir.airvalue_stages = vec![1];
+        let (witness, consts, publics) = fib_trace(n_bits);
+        let seed = MlSeed::Global(Ext::from_base(Goldilocks::TWO));
+        let cons = MlConstraints::from_ir(&ir);
+        let av = [Ext::from_base(Goldilocks::TWO)];
+        let mut proof =
+            prove_air(&ir, &witness, &consts, None, &[], None, &publics, seed, &av, &[], &[]).expect("prove");
+        verify_air(&ir, &cons, &proof, &publics, None, seed, None).expect("verify");
+        proof.air_values[0].value[1] = Goldilocks::ONE;
+        assert!(verify_air(&ir, &cons, &proof, &publics, None, seed, None).is_err());
     }
 
     #[test]

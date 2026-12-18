@@ -98,6 +98,8 @@ pub struct MlCustomCommit {
     pub name: String,
     /// Stage-0 base columns of this commit.
     pub n_cols: u32,
+    /// The publics carrying this commit's root, one per root word (as univariate).
+    pub publics: [u32; 4],
 }
 
 /// One fraction `num/den` contributed to the LogUp bus by every row (or, for

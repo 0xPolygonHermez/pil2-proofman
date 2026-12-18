@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use proofman_fields::{Field, Goldilocks, PrimeField64};
-use proofman_common::{load_const_pols, ProofmanError, ProofmanResult, Setup};
+use proofman_common::{load_const_pols, PolMap, ProofmanError, ProofmanResult, Setup};
 use proofman_multilinear::{AirIr, MlConstraints, MlPcs, Pcs, PcsCommitment};
 
 /// Cache of loaded `.mlinfo.bin` artifacts and their verifiers' constraints, keyed by (airgroup_id, air_id).
@@ -54,13 +54,30 @@ impl AirIrCache {
                 path.display()
             )));
         }
-        let ir = Arc::new(
-            AirIr::load(&path)
-                .map_err(|e| ProofmanError::InvalidParameters(format!("loading {}: {e}", path.display())))?,
-        );
+        let bad = |e: String| ProofmanError::InvalidParameters(format!("{}: {e}", path.display()));
+        let ir = Arc::new(AirIr::load(&path).map_err(|e| bad(format!("loading: {e}")))?);
+        check_ir_matches_starkinfo(&setup.stark_info, &ir).map_err(|e| bad(format!("{e} (regenerate the setup)")))?;
         self.cache.lock().unwrap().insert(key, ir.clone());
         Ok(ir)
     }
+}
+
+/// What proofman reads by the starkinfo and the ML proof by the IR: value stages and custom commits.
+fn check_ir_matches_starkinfo(si: &proofman_common::StarkInfo, ir: &AirIr) -> Result<(), String> {
+    let stages = |m: Option<&[PolMap]>| m.unwrap_or(&[]).iter().map(|v| v.stage as u8).collect::<Vec<_>>();
+    if stages(si.airvalues_map.as_deref()) != ir.airvalue_stages
+        || stages(si.airgroupvalues_map.as_deref()) != ir.airgroupvalue_stages
+    {
+        return Err("air/airgroup values differ from the starkinfo".into());
+    }
+    let same_commits = si.custom_commits.len() == ir.custom_commits.len()
+        && si.custom_commits.iter().zip(&ir.custom_commits).all(|(s, c)| {
+            s.name == c.name && s.public_values.iter().map(|p| p.idx).eq(c.publics.iter().map(|&i| i as u64))
+        });
+    if !same_commits {
+        return Err("custom commits differ from the starkinfo".into());
+    }
+    Ok(())
 }
 
 /// `<AIR>.mlverifier.json` resolved against the air's starkinfo, its columns in the proof's global column order.
@@ -425,6 +442,29 @@ pub fn ml_stage1_root<F: PrimeField64>(
     Ok(Pcs::commitment_root(&Pcs::commit(&refs, &ir.params)).map(|v| v.as_canonical_u64()))
 }
 
+fn ml_custom_data<F: PrimeField64>(
+    pctx: &proofman_common::ProofCtx<F>,
+    setup: &Setup<F>,
+    ir: &AirIr,
+    cache: &MlSetupCache<F>,
+) -> ProofmanResult<Arc<CustomData>> {
+    let paths: Vec<PathBuf> = (ir.custom_commits.iter())
+        .map(|cc| pctx.get_custom_commits_fixed_buffer(&cc.name, true))
+        .collect::<ProofmanResult<_>>()?;
+    cache.custom_data((setup.airgroup_id, setup.air_id), ir, &paths)
+}
+
+/// A multilinear air's custom-commit roots (its own PCS's, not the file header's univariate ones).
+pub fn ml_custom_roots<F: PrimeField64>(
+    pctx: &proofman_common::ProofCtx<F>,
+    setup: &Setup<F>,
+    cache: &MlSetupCache<F>,
+) -> ProofmanResult<Vec<[u64; 4]>> {
+    let ir = cache.ir(setup)?;
+    let custom = ml_custom_data(pctx, setup, &ir, cache)?;
+    Ok(custom.commitments.iter().map(|m| Pcs::commitment_root(m).map(|v| v.as_canonical_u64())).collect())
+}
+
 /// What every instance of an AIR proves against: fixed and custom columns with their commitments,
 /// the publics, the proof values and the seed.
 struct MlAirInputs {
@@ -458,12 +498,7 @@ fn ml_air_inputs<F: PrimeField64>(
     }
     let consts = cache.const_columns(setup, ir)?;
     let const_matrix = if ir.n_const_cols == 0 { None } else { Some(cache.const_matrix(setup, ir)?) };
-    let custom_paths: Vec<PathBuf> = ir
-        .custom_commits
-        .iter()
-        .map(|cc| pctx.get_custom_commits_fixed_buffer(&cc.name, true))
-        .collect::<ProofmanResult<_>>()?;
-    let custom = cache.custom_data((setup.airgroup_id, setup.air_id), ir, &custom_paths)?;
+    let custom = ml_custom_data(pctx, setup, ir, cache)?;
     Ok(MlAirInputs {
         consts,
         const_matrix,

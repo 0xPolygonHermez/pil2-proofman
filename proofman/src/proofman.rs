@@ -2238,7 +2238,7 @@ where
         let _ = self.exec()?;
 
         // Each custom commit's tree root is a public input; without this they stay zero.
-        Self::set_publics_custom_commits(&self.sctx, &self.pctx)?;
+        Self::set_publics_custom_commits(&self.sctx, &self.pctx, &self.ml.cache)?;
 
         // Resolve the requested AIR by name over the planned instances of this process.
         let instances = self.pctx.dctx_get_process_instances();
@@ -3606,7 +3606,7 @@ where
 
             let summary_info = self.exec()?;
 
-            Self::set_publics_custom_commits(&self.sctx, &self.pctx)?;
+            Self::set_publics_custom_commits(&self.sctx, &self.pctx, &self.ml.cache)?;
 
             // Phase B is per job. A cluster worker never runs VadcopFinal, the only other point
             // that hands the basic stream back, so the previous job can leave the aliases open:
@@ -6908,19 +6908,28 @@ where
         Ok(())
     }
 
-    fn set_publics_custom_commits(sctx: &SetupCtx<F>, pctx: &ProofCtx<F>) -> ProofmanResult<()> {
+    fn set_publics_custom_commits(
+        sctx: &SetupCtx<F>,
+        pctx: &ProofCtx<F>,
+        ml: &crate::MlSetupCache<F>,
+    ) -> ProofmanResult<()> {
         tracing::debug!("Initializing publics custom_commits");
         for (airgroup_id, airs) in pctx.global_info.airs.iter().enumerate() {
             for (air_id, _) in airs.iter().enumerate() {
                 let setup = sctx.get_setup(airgroup_id, air_id)?;
-                for custom_commit in &setup.stark_info.custom_commits {
+                // a multilinear air commits with its own PCS: the file header holds the univariate root
+                let ml_roots =
+                    if setup.stark_info.multilinear { Some(crate::ml_custom_roots(pctx, setup, ml)?) } else { None };
+                for (c, custom_commit) in setup.stark_info.custom_commits.iter().enumerate() {
                     if custom_commit.stage_widths[0] > 0 {
                         let root_bytes = pctx.get_custom_commit_root(&custom_commit.name)?;
 
                         for (idx, p) in custom_commit.public_values.iter().enumerate() {
                             let public_id = p.idx as usize;
-                            let byte_range = idx * 8..(idx + 1) * 8;
-                            let value = u64::from_le_bytes(root_bytes[byte_range].try_into()?);
+                            let value = match &ml_roots {
+                                Some(roots) => roots[c][idx],
+                                None => u64::from_le_bytes(root_bytes[idx * 8..(idx + 1) * 8].try_into()?),
+                            };
                             pctx.set_public_value(value, public_id);
                         }
                     }

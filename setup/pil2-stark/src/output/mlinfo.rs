@@ -330,8 +330,10 @@ pub fn build_air_ir(
         if cc.stage_widths.iter().skip(1).any(|&w| w > 0) {
             bail!("custom commit '{}' has columns beyond stage 0 (unsupported)", cc.name);
         }
-        custom_commits
-            .push(MlCustomCommit { name: cc.name.clone(), n_cols: cc.stage_widths.first().copied().unwrap_or(0) });
+        let publics = <[u32; 4]>::try_from(cc.public_values.as_slice())
+            .map_err(|_| anyhow!("custom commit '{}' needs 4 root publics", cc.name))?;
+        let n_cols = cc.stage_widths.first().copied().unwrap_or(0);
+        custom_commits.push(MlCustomCommit { name: cc.name.clone(), n_cols, publics });
     }
     let stages = |v: &[pil_info::core::ir::NamedValue]| v.iter().map(|x| x.stage as u8).collect::<Vec<u8>>();
 
