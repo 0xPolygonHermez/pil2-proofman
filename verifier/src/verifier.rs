@@ -466,20 +466,8 @@ where
     challenges[..prefix.len()].copy_from_slice(&prefix);
     challenges[prefix.len()..last_challenge_index].copy_from_slice(&fri.folds);
     challenges[last_challenge_index] = fri.query;
-    // Proof-of-work grinding hash. Uses its own fixed-width hash (e.g. Blake3_8 for
-    // blake3), independent of the transcript/Merkle widths. The input `[c0, c1, c2, nonce]` is written into a zero-padded state
-    // of the grinding hash's width and permuted in place; the check reads cell 0.
-    let mut pow_state = <GrindingHash as Hash<Goldilocks>>::State::default();
-    {
-        let state = pow_state.as_mut();
-        state[0] = fri.query.value[0];
-        state[1] = fri.query.value[1];
-        state[2] = fri.query.value[2];
-        state[3] = nonce;
-    }
-    <GrindingHash as Hash<Goldilocks>>::hash(&mut pow_state);
-    // At 0 bits every nonce passes (and the shift below would overflow).
-    if verifier_info.pow_bits > 0 && pow_state.as_ref()[0].as_canonical_u64() >= 1 << (64 - verifier_info.pow_bits) {
+    // The grinding hash has its own fixed width (e.g. Blake3_8), independent of the transcript/Merkle ones.
+    if !proofman_fields::grinding_ok::<Goldilocks, GrindingHash>(&fri.query.value, nonce, verifier_info.pow_bits) {
         v_error!("Proof of work verification failed");
         return false;
     }

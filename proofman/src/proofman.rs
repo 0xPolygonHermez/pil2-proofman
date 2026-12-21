@@ -6862,14 +6862,14 @@ where
             .stark_info
             .airgroupvalues_map
             .as_ref()
-            .map(|map| map.iter().map(|entry| if entry.stage == 1 { 1 } else { 3 }).sum::<usize>())
+            .map(|map| proofman_common::packed_len(map.iter().map(|entry| entry.stage)))
             .unwrap_or(0);
 
         let n_air_values = setup
             .stark_info
             .airvalues_map
             .as_ref()
-            .map(|map| map.iter().map(|entry| if entry.stage == 1 { 1 } else { 3 }).sum::<usize>())
+            .map(|map| proofman_common::packed_len(map.iter().map(|entry| entry.stage)))
             .unwrap_or(0);
 
         if n_air_values > 0 && air_instance.airvalues.is_empty() {
@@ -7235,15 +7235,12 @@ where
         // rootC alone does not name the air: airs with equal fixed columns share it.
         values_hash[2 * n_field_elements] = F::from_u64(circuit_type);
 
-        let airvalues_map = setup.stark_info.airvalues_map.as_ref().unwrap();
-        let mut p = 0;
-        let mut count = 0;
-        for air_value in airvalues_map {
-            if air_value.stage == 1 {
-                values_hash[n_header + count] = air_values[p];
-                count += 1;
-                p += 1;
-            }
+        let airvalues_map = setup.stark_info.airvalues_map.as_deref().unwrap_or(&[]);
+        let words = proofman_common::packed_values(air_values.as_slice(), airvalues_map.iter().map(|v| v.stage))
+            .ok_or_else(|| ProofmanError::ProofmanError("air value buffer shorter than its map".into()))?;
+        let stage1 = airvalues_map.iter().zip(words).filter(|(v, _)| v.stage == 1).map(|(_, w)| w[0]);
+        for (dst, v) in values_hash[n_header..].iter_mut().zip(stage1) {
+            *dst = v;
         }
 
         *values_contributions[instance_id].lock().unwrap() = values_hash;

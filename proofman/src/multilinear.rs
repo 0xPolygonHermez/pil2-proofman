@@ -345,31 +345,17 @@ pub fn ml_challenges<F: PrimeField64>(
         .collect()
 }
 
-/// Reassemble air values, whose buffer layout depends on the value's stage:
-/// stage-1 values occupy one slot, stage ≥ 2 values three.
+/// A packed value buffer (air, airgroup or proof values; see [`proofman_common::packed_values`]) as extension
+/// elements, a stage-1 value zero-padded.
 pub fn ext_values_by_stage<F: PrimeField64>(
     vals: &[F],
     stages: &[u8],
 ) -> ProofmanResult<Vec<proofman_multilinear::Ext>> {
-    let mut out = Vec::with_capacity(stages.len());
-    let mut off = 0usize;
-    for &st in stages {
-        let dim = if st <= 1 { 1 } else { 3 };
-        if vals.len() < off + dim {
-            return Err(ProofmanError::InvalidParameters(format!(
-                "air value buffer too small: {} < {}",
-                vals.len(),
-                off + dim
-            )));
-        }
-        let mut coords = [Goldilocks::ZERO; 3];
-        for (k, c) in coords.iter_mut().enumerate().take(dim) {
-            *c = Goldilocks::new(vals[off + k].as_canonical_u64());
-        }
-        out.push(proofman_multilinear::Ext::from_array(&coords));
-        off += dim;
-    }
-    Ok(out)
+    let words = proofman_common::packed_values(vals, stages.iter().map(|&st| st as u64)).ok_or_else(|| {
+        ProofmanError::InvalidParameters(format!("value buffer of {} words is shorter than its map", vals.len()))
+    })?;
+    let coord = |w: &[F], k: usize| w.get(k).map_or(Goldilocks::ZERO, |v| Goldilocks::new(v.as_canonical_u64()));
+    Ok(words.iter().map(|w| proofman_multilinear::Ext::from_array(&[coord(w, 0), coord(w, 1), coord(w, 2)])).collect())
 }
 
 /// The multilinear side of `prove` (CPU): the per-AIR setup cache, a rayon pool of its own (the

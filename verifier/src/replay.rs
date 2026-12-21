@@ -36,10 +36,7 @@ fn flatten(e3s: &[E3]) -> Vec<Goldilocks> {
 /// The query challenge, and the indices it and `nonce` draw.
 fn draw_queries<T: TranscriptLike<Goldilocks>>(t: &mut T, nonce: Goldilocks, n: u64, n_bits: u64) -> (E3, Vec<u64>) {
     let c = squeeze(t);
-    let mut tq = T::new_transcript();
-    tq.put(&c.value);
-    tq.put(&[nonce]);
-    (c, tq.get_permutations(n, n_bits))
+    (c, proofman_fields::query_positions::<Goldilocks, T>(&c.value, nonce, n, n_bits))
 }
 
 /// The shared prefix of a 2-stage AIR: verkey, publics, root1/root2/rootQ, evals; challenges 0 … 5.

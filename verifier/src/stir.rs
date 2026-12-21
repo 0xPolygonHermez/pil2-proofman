@@ -468,31 +468,17 @@ fn domain_contains(shift: Goldilocks, log_size: u64, x: E3) -> bool {
     y.exp_power_of_2(log_size as usize) == Goldilocks::ONE
 }
 
-/// The proof-of-work check of a query message: permute [c₀, c₁, c₂, nonce, 0, …] with the
-/// fixed-width grinding hash and require the first output limb below 2^{64−bits}.
-fn check_grinding<GrindingHash: Hash<Goldilocks>>(challenge: &E3, nonce: u64, bits: u64) -> bool {
-    if bits == 0 {
-        return true;
-    }
-    let mut pow_state = <GrindingHash as Hash<Goldilocks>>::State::default();
-    {
-        let state = pow_state.as_mut();
-        state[0] = challenge.value[0];
-        state[1] = challenge.value[1];
-        state[2] = challenge.value[2];
-        state[3] = Goldilocks::new(nonce);
-    }
-    <GrindingHash as Hash<Goldilocks>>::hash(&mut pow_state);
-    pow_state.as_ref()[0].as_canonical_u64() < 1u64 << (64 - bits)
-}
-
 // ---------------------------------------------------------------------------------------------
 // The STIR argument (`STIR::verify`)
 // ---------------------------------------------------------------------------------------------
 
 /// Whether `nonce` grinds iteration i's query message (the prover's `sampleShiftQueries`).
 fn check_query_grinding<GrindingHash: Hash<Goldilocks>>(params: &StirParams, i: usize, query: &E3, nonce: u64) -> bool {
-    if !check_grinding::<GrindingHash>(query, nonce, params.grinding_bits_queries[i - 1]) {
+    if !proofman_fields::grinding_ok::<Goldilocks, GrindingHash>(
+        &query.value,
+        Goldilocks::new(nonce),
+        params.grinding_bits_queries[i - 1],
+    ) {
         v_error!("Invalid grinding in STIR iteration {}", i);
         return false;
     }

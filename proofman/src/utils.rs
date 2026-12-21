@@ -1124,19 +1124,12 @@ pub fn add_publics_circom<F: PrimeField64>(
 
     let proof_values = pctx.proof_values.values.read().unwrap();
     let proof_values_map = pctx.global_info.proof_values_map.as_ref().unwrap();
-    let mut p = 0;
-    for (idx, proof_value_map) in proof_values_map.iter().enumerate() {
-        if proof_value_map.stage == 1 {
-            proof[init_index + pctx.global_info.n_publics + 3 * idx] = proof_values[p].as_canonical_u64();
-            proof[init_index + pctx.global_info.n_publics + 3 * idx + 1] = 0;
-            proof[init_index + pctx.global_info.n_publics + 3 * idx + 2] = 0;
-            p += 1;
-        } else {
-            proof[init_index + pctx.global_info.n_publics + 3 * idx] = proof_values[p].as_canonical_u64();
-            proof[init_index + pctx.global_info.n_publics + 3 * idx + 1] = proof_values[p + 1].as_canonical_u64();
-            proof[init_index + pctx.global_info.n_publics + 3 * idx + 2] = proof_values[p + 2].as_canonical_u64();
-            p += 3;
-        }
+    let words = proofman_common::packed_values(proof_values.as_slice(), proof_values_map.iter().map(|v| v.stage))
+        .expect("proof values sized by their map");
+    // three words per value, a stage-1 one zero-padded
+    let out = &mut proof[init_index + pctx.global_info.n_publics..];
+    for (slot, w) in out.chunks_mut(3).zip(words) {
+        slot.iter_mut().enumerate().for_each(|(e, x)| *x = w.get(e).map_or(0, |v| v.as_canonical_u64()));
     }
 
     let global_challenge = pctx.global_challenge.values.read().unwrap();

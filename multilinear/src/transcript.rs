@@ -3,7 +3,10 @@
 
 use crate::hypercube::Ext;
 use crate::pcs::MlHashFamily;
-use proofman_fields::{new_transcript, Blake3_8, Field, Goldilocks, Hash, PrimeField64, TranscriptDyn};
+use proofman_fields::{
+    grinding_ok, new_transcript, query_positions, Blake3Transcript, Blake3_8, Field, Goldilocks, PrimeField64,
+    TranscriptDyn,
+};
 
 pub struct MlTranscript {
     inner: TranscriptDyn<Goldilocks>,
@@ -43,11 +46,6 @@ impl MlTranscript {
 
     pub fn challenges(&mut self, n: usize) -> Vec<Ext> {
         (0..n).map(|_| self.challenge()).collect()
-    }
-
-    /// Derive `n` query indices of `n_bits` bits each.
-    pub fn query_indices(&mut self, n: u64, n_bits: u64) -> Vec<u64> {
-        self.inner.get_permutations(n, n_bits)
     }
 
     /// Proof-of-work before a challenge (univariate convention): squeeze `c`,
@@ -96,10 +94,12 @@ impl MlTranscript {
     }
 
     fn positions_from(&self, c: &Ext, nonce: u64, n: u64, n_bits: u64) -> Vec<u64> {
-        let mut tq = MlTranscript::new(self.hash);
-        tq.absorb_ext(c);
-        tq.absorb(&[Goldilocks::from_u64(nonce)]);
-        tq.query_indices(n, n_bits)
+        let nonce = Goldilocks::from_u64(nonce);
+        match self.hash {
+            MlHashFamily::Blake3 => {
+                query_positions::<Goldilocks, Blake3Transcript<Goldilocks>>(&c.value, nonce, n, n_bits)
+            }
+        }
     }
 }
 
@@ -119,21 +119,10 @@ fn nonce_ok(c: &Ext, nonce: u64, bits: u32, hash: MlHashFamily) -> bool {
     }
 }
 
-/// `H8([c₀, c₁, c₂, nonce, 0, …])[0] < 2^(64−bits)` with the family's width-8 hash
-/// (`Blake3_8`), as the univariate verifier checks it.
+/// The univariate grinding check ([`grinding_ok`]) with the family's width-8 hash.
 fn pow_ok(c: &Ext, nonce: u64, bits: u32, hash: MlHashFamily) -> bool {
-    fn check<H: Hash<Goldilocks>>(c: &Ext, nonce: u64, bits: u32) -> bool {
-        let mut st = H::State::default();
-        {
-            let s = st.as_mut();
-            s[..3].copy_from_slice(&c.value);
-            s[3] = Goldilocks::new(nonce);
-        }
-        H::hash(&mut st);
-        st.as_ref()[0].as_canonical_u64() < 1u64 << (64 - bits)
-    }
     match hash {
-        MlHashFamily::Blake3 => check::<Blake3_8>(c, nonce, bits),
+        MlHashFamily::Blake3 => grinding_ok::<Goldilocks, Blake3_8>(&c.value, Goldilocks::new(nonce), bits as u64),
     }
 }
 

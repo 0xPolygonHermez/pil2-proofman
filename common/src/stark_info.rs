@@ -196,6 +196,33 @@ impl OpType {
     }
 }
 
+/// Words a value of `stage` takes in a packed value buffer (air, airgroup or proof values): 1 in stage 1
+/// (base field), else 3.
+pub fn value_words(stage: u64) -> usize {
+    if stage <= 1 {
+        1
+    } else {
+        3
+    }
+}
+
+/// Length of a packed value buffer whose values have `stages`.
+pub fn packed_len(stages: impl IntoIterator<Item = u64>) -> usize {
+    stages.into_iter().map(value_words).sum()
+}
+
+/// Each value's words in a packed buffer whose values have `stages`, in order; `None` if `buf` is short.
+pub fn packed_values<F>(buf: &[F], stages: impl IntoIterator<Item = u64>) -> Option<Vec<&[F]>> {
+    let mut off = 0;
+    (stages.into_iter())
+        .map(|st| {
+            let w = buf.get(off..off + value_words(st))?;
+            off += w.len();
+            Some(w)
+        })
+        .collect()
+}
+
 #[derive(Default, Debug, Clone, Deserialize)]
 pub struct PolMap {
     pub name: String,
@@ -439,6 +466,16 @@ mod tests {
         "lastLevelVerification": 4, "nBitsExt": 19, "verificationHashType": "GL""#;
 
     /// A FRI stark struct is what it always was: flat `steps` + `nQueries`, no marker.
+    /// A value takes 1 word in stage 1 and 3 otherwise, whatever the order of the stages.
+    #[test]
+    fn packed_values_follow_each_stage() {
+        let buf = [10, 11, 12, 20, 30, 31, 32];
+        assert_eq!(packed_len([2, 1, 2]), 7);
+        let w = packed_values(&buf, [2, 1, 2]).unwrap();
+        assert_eq!(w, vec![&[10, 11, 12][..], &[20][..], &[30, 31, 32][..]]);
+        assert!(packed_values(&buf[..6], [2, 1, 2]).is_none());
+    }
+
     #[test]
     fn fri_stark_struct_deserializes_into_the_fri_variant() {
         let json = format!(

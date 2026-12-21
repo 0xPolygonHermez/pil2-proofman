@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use crate::{plan_stream_layout, StreamClass, StreamLayout};
 use crate::{plan_buffer, BufferPlan, BufferPlanInput, CacheInput, CONST_CACHE_SLOTS_PLAN_MAX};
-use crate::{CancellationInfo, CancellationInfoExt};
+use crate::{packed_len, packed_values, CancellationInfo, CancellationInfoExt};
 use crate::{GpuWitnessAir, GpuWitnessAirs, MpiCtx, ProofmanError};
 use borsh::{BorshDeserialize, BorshSerialize};
 use std::fs::File;
@@ -488,7 +488,7 @@ impl<F: PrimeField64> ProofCtx<F> {
         let n_proof_values = global_info
             .proof_values_map
             .as_ref()
-            .map(|map| map.iter().map(|entry| if entry.stage == 1 { 1 } else { 3 }).sum())
+            .map(|map| packed_len(map.iter().map(|entry| entry.stage)))
             .unwrap_or(0);
         let n_challenges = global_info.n_challenges.iter().sum::<usize>();
 
@@ -1305,29 +1305,9 @@ impl<F: PrimeField64> ProofCtx<F> {
 
     pub fn get_proof_values_by_stage(&self, stage: u32) -> Vec<F> {
         let proof_vals = self.proof_values.values.read().unwrap();
-
-        let mut values = Vec::new();
-        let mut p = 0;
-        for proof_value in self.global_info.proof_values_map.as_ref().unwrap() {
-            if proof_value.stage > stage as u64 {
-                break;
-            }
-            if proof_value.stage == 1 {
-                if stage == 1 {
-                    values.push(proof_vals[p]);
-                }
-                p += 1;
-            } else {
-                if proof_value.stage == stage as u64 {
-                    values.push(proof_vals[p]);
-                    values.push(proof_vals[p + 1]);
-                    values.push(proof_vals[p + 2]);
-                }
-                p += 3;
-            }
-        }
-
-        values
+        let map = self.global_info.proof_values_map.as_deref().unwrap_or(&[]);
+        let words = packed_values(&proof_vals, map.iter().map(|v| v.stage)).expect("proof values sized by their map");
+        (map.iter().zip(words)).filter(|(v, _)| v.stage == stage as u64).flat_map(|(_, w)| w.iter().copied()).collect()
     }
 
     pub fn get_publics_ptr(&self) -> *mut u8 {
@@ -1396,15 +1376,12 @@ impl<F: PrimeField64> ProofCtx<F> {
 
     pub fn get_instance_air_values(&self, instance_id: usize, airvalues_map: &[PolMap]) -> ProofmanResult<Vec<u64>> {
         let air_values = self.air_instances[instance_id].read().unwrap().get_air_values();
-
-        let mut result = Vec::new();
-        for (p, air_value) in airvalues_map.iter().enumerate() {
-            if air_value.stage == 1 {
-                result.push(air_values[p].as_canonical_u64());
-            }
-        }
-
-        Ok(result)
+        let words = packed_values(&air_values, airvalues_map.iter().map(|v| v.stage))
+            .ok_or_else(|| ProofmanError::ProofmanError("air value buffer shorter than its map".into()))?;
+        Ok((airvalues_map.iter().zip(words))
+            .filter(|(v, _)| v.stage == 1)
+            .map(|(_, w)| w[0].as_canonical_u64())
+            .collect())
     }
 
     pub fn get_air_instance_air_values(
