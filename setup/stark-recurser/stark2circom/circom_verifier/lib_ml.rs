@@ -4,7 +4,7 @@
 
 use anyhow::{anyhow, Result};
 use proofman_verifier::multilinear::{
-    block_query_counts, challenge_ids_for_stage, fold_schedule, gkr_steps, MlProofLayout, MlVerifierKey,
+    block_query_counts, challenge_ids_for_stage, fold_schedule, gkr_steps, KernelSpec, MlProofLayout, MlVerifierKey,
 };
 
 use super::lib_params::{a, n, Val};
@@ -21,6 +21,12 @@ pub(crate) const ML_FIELDS: &[&str] = &[
     "degree",
     "nCols",
     "nClaims",
+    // The opening kernels (a rotation's shift mod 2^nBits, or a corner's row) and each claim's column and kernel.
+    "nKernels",
+    "KERNEL_ROT",
+    "KERNEL_SHIFT",
+    "CLAIM_COL",
+    "CLAIM_KERNEL",
     "nMatrices",
     "MATRIX_COLS",
     "nCustom",
@@ -94,6 +100,11 @@ pub(crate) fn ml_fields(vk: &MlVerifierKey, layout: &MlProofLayout) -> Result<Ve
     let consts = (vk.n_const_cols > 0).then_some(vk.n_const_cols as usize);
     let matrix_cols: Vec<usize> =
         committed.chain(consts).chain(vk.custom_commits.iter().map(|c| c.n_cols as usize)).collect();
+    let kernels = vk.kernels();
+    let shift = |k: &KernelSpec| match *k {
+        KernelSpec::Rot(s) => (s as i64).rem_euclid(1 << nb) as u64,
+        KernelSpec::Point(row) => row,
+    };
     let fold_bits: Vec<u32> =
         ks.iter().enumerate().flat_map(|(b, &k)| (0..k).map(move |r| params.grinding.folding(b, r))).collect();
 
@@ -107,6 +118,11 @@ pub(crate) fn ml_fields(vk: &MlVerifierKey, layout: &MlProofLayout) -> Result<Ve
         ("degree", n(vk.degree)),
         ("nCols", n(vk.total_cols())),
         ("nClaims", n(vk.claims.len())),
+        ("nKernels", n(kernels.len())),
+        ("KERNEL_ROT", a(&kernels.iter().map(|k| u8::from(matches!(k, KernelSpec::Rot(_)))).collect::<Vec<_>>())),
+        ("KERNEL_SHIFT", a(&kernels.iter().map(shift).collect::<Vec<_>>())),
+        ("CLAIM_COL", a(&vk.claims.iter().map(|c| c.0).collect::<Vec<_>>())),
+        ("CLAIM_KERNEL", a(&vk.claims.iter().map(|c| c.1).collect::<Vec<_>>())),
         ("nMatrices", n(matrix_cols.len())),
         ("MATRIX_COLS", a(&matrix_cols)),
         ("nCustom", n(vk.custom_commits.len())),

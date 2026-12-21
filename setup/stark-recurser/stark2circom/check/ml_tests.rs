@@ -10,8 +10,8 @@ use proofman_common::{load_ml_key, GlobalInfo, ProofType, StarkInfo};
 use proofman_fields::{Field, Goldilocks, PrimeField64};
 use proofman_verifier::multilinear::{
     block_query_bits, boolean_point, challenge_ids_for_stage, check_bus_phase, eq_eval, fold_schedule, gruen_round,
-    interpolate_at, layer_f, mle_eval, ml_transcript, pow_eval, split_claims, verifier_sumcheck_round, Ext, Grind,
-    MlGrinding, MlProof, MlSeed, MlVerifierKey, PowSite,
+    interpolate_at, lagrange_d, layer_f, mle_eval, ml_transcript, pow_eval, rot_kernel_eval, skip_kernel_eval,
+    split_claims, verifier_sumcheck_round, Ext, Grind, MlGrinding, MlProof, MlSeed, MlVerifierKey, PowSite,
 };
 
 use super::basic_values_tests::{env_basic_proofs, BasicProof};
@@ -357,6 +357,32 @@ fn ml_sumcheck_matches_native() {
     assert!(c.witness::<Goldilocks>(&input(wrong, 0), "off").is_ok(), "a disabled skip round checks nothing");
 }
 
+/// `EvalPol(n)` is Horner for every n ≤ 13, also n ≡ 1 mod 4 (the top gate takes its fifth coefficient) and n = 1.
+#[test]
+fn evalpol_matches_horner() {
+    let Some(exec) = circom_exec() else { return };
+    const N: usize = 13;
+    let outs: String = (1..=N).map(|n| format!("  signal output o{n}[3] <== Head({n})(pol, x);\n")).collect();
+    let main = format!(
+        "pragma circom 2.1.0;\npragma custom_templates;\ninclude \"evalpol.circom\";\n\
+         template Head(n) {{\n  signal input pol[{N}][3];\n  signal input x[3];\n  signal output out[3];\n  \
+         component e = EvalPol(n);\n  for (var i = 0; i < n; i++) {{ e.pol[i] <== pol[i]; }}\n  e.x <== x;\n  \
+         out <== e.out;\n}}\ntemplate Main() {{\n  signal input pol[{N}][3];\n  signal input x[3];\n{outs}}}\n\
+         component main = Main();\n"
+    );
+    let dir = Scratch::new("evalpol");
+    let c = compile(&Circom { exec: &exec, libs: &gl_libs() }, &dir.0, "ep", &main, "goldilocks", Backend::Wasm)
+        .unwrap_or_else(|e| panic!("{e:#}"));
+    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    let (pol, x) = (rng.exts(N), rng.ext());
+    let input = serde_json::json!({ "pol": ext_json(&pol), "x": ext_json(&[x])[0] }).to_string();
+    let w: Vec<Goldilocks> = c.witness(&input, "ok").unwrap();
+    for n in 1..=N {
+        let got = Ext::from_array(&std::array::from_fn::<_, 3, _>(|e| w[c.wire(&format!("o{n}[{e}]")).unwrap()]));
+        assert_eq!(got, pol[..n].iter().rev().fold(Ext::ZERO, |acc, &p| acc * x + p), "n = {n}");
+    }
+}
+
 /// `MlLayerF`, `MlSplitClaims` (2 and 4 children) and `MlNonZero` against the native functions.
 #[test]
 fn ml_gkr_pieces_match_native() {
@@ -465,4 +491,111 @@ fn ml_gkr_matches_native() {
         eprintln!("[{ag}:{air}] GKR walk matches ({} terms, {} steps)", bus.n_terms, ch.bus.unwrap().steps.len());
     }
     assert!(n_bus > 0, "no multilinear air with a bus");
+}
+
+/// `MlRotKernel` (shifts 0, ±1, wrapping and long carries), `MlLagrangeD` (also on D, where it is a unit vector) and
+/// `MlSkipKernel` (l = 0, 2) against `rot_kernel_eval`, `lagrange_d` and `skip_kernel_eval`.
+#[test]
+fn ml_kernels_match_native() {
+    let Some(exec) = circom_exec() else { return };
+    const ROT: [i64; 7] = [0, 1, -1, 5, 16, 22, -9];
+    const SKIP: [i64; 5] = [0, 1, 5, -1, 13];
+    let mut body = String::new();
+    for (i, s) in ROT.iter().enumerate() {
+        body += &format!("  signal output rot{i}[3] <== MlRotKernel(5, {})(lam, z, lz);\n", s.rem_euclid(32));
+    }
+    for (i, s) in SKIP.iter().enumerate() {
+        body += &format!(
+            "  signal output sk{i}[3] <== MlSkipKernel(2, 3, {})(lag, eqT, lamX, zX, lzX);\n",
+            s.rem_euclid(32)
+        );
+        body += &format!(
+            "  signal output sk0_{i}[3] <== MlSkipKernel(0, 5, {})([[1, 0, 0]], [[1, 0, 0]], lam, z, lz);\n",
+            s.rem_euclid(32)
+        );
+    }
+    let main = format!(
+        "pragma circom 2.1.0;\npragma custom_templates;\ninclude \"verifier/ml/eq.circom\";\n\
+         include \"verifier/ml/kernels.circom\";\n\
+         template Main() {{\n  signal input lam[5][3]; signal input z[5][3]; signal input g[3]; signal input w[3];\n\
+           signal input lamX[3][3]; signal input zX[3][3]; signal input zP[2][3];\n\
+           signal output lag[4][3] <== MlLagrangeD(2)(g);\n  signal output lagW[8][3] <== MlLagrangeD(3)(w);\n\
+           signal eqT[4][3] <== MlEqTable(2)(zP);\n\
+           signal lz[5][3]; signal lzX[3][3];\n\
+           for (var j = 0; j < 5; j++) {{ lz[j] <== CMul()(lam[j], z[j]); }}\n\
+           for (var j = 0; j < 3; j++) {{ lzX[j] <== CMul()(lamX[j], zX[j]); }}\n{body}}}\ncomponent main = Main();\n"
+    );
+    let dir = Scratch::new("ml_kernels");
+    let c = compile(&Circom { exec: &exec, libs: &gl_libs() }, &dir.0, "k", &main, "goldilocks", Backend::Wasm)
+        .unwrap_or_else(|e| panic!("{e:#}"));
+    let mut rng = Rng(0x5851_f42d_4c95_7f2d);
+    let (lam, z, g, lam_x, z_x, z_p) = (rng.exts(5), rng.exts(5), rng.ext(), rng.exts(3), rng.exts(3), rng.exts(2));
+    // a root of unity of order 8: lagrange_d's unit-vector branch
+    let w8 = Ext::from_base(proofman_verifier::multilinear::d_subgroup(3)[5]);
+    let one = |x: Ext| ext_json(&[x])[0].clone();
+    let input = serde_json::json!({
+        "lam": ext_json(&lam), "z": ext_json(&z), "g": one(g), "w": one(w8),
+        "lamX": ext_json(&lam_x), "zX": ext_json(&z_x), "zP": ext_json(&z_p),
+    });
+    let w: Vec<Goldilocks> = c.witness(&input.to_string(), "k").unwrap();
+    let got = |name: String| {
+        Ext::from_array(&std::array::from_fn::<_, 3, _>(|e| w[c.wire(&format!("{name}[{e}]")).unwrap()]))
+    };
+    for (i, &s) in ROT.iter().enumerate() {
+        assert_eq!(got(format!("rot{i}")), rot_kernel_eval(s, &lam, &z), "rot s = {s}");
+    }
+    for (p, want) in lagrange_d(2, g).iter().enumerate() {
+        assert_eq!(got(format!("lag[{p}]")), *want, "lag[{p}]");
+    }
+    for (p, want) in lagrange_d(3, w8).iter().enumerate() {
+        assert_eq!(got(format!("lagW[{p}]")), *want, "lagW[{p}] on D");
+    }
+    let z_full: Vec<Ext> = z_p.iter().chain(&z_x).copied().collect();
+    for (i, &s) in SKIP.iter().enumerate() {
+        assert_eq!(got(format!("sk{i}")), skip_kernel_eval(2, s, g, &lam_x, &z_full), "skip l = 2, s = {s}");
+        assert_eq!(got(format!("sk0_{i}")), skip_kernel_eval(0, s, g, &lam, &z), "skip l = 0, s = {s}");
+    }
+}
+
+/// `MlReduction` behind `MlVerifierTranscript` on each multilinear air (grinding off): the real proof passes; a
+/// changed claim, round or column value is refused by the reduction's check.
+#[test]
+#[ignore = "needs PIL2_PROVING_KEY and PIL2_BASIC_PROOFS"]
+fn ml_reduction_matches_native() {
+    let Some(exec) = circom_exec() else { return };
+    let MlAirs { publics, gc, airs } = env_ml_airs();
+    let dir = Scratch::new("ml_reduction");
+    for (ag, air, vk, proof) in airs {
+        let (vk, proof) = regrind(&vk, &proof, gc, 0);
+        let main = format!(
+            "pragma circom 2.1.0;\npragma custom_templates;\ninclude \"hash/blake3/pow.circom\";\n\
+             include \"verifier/transcript_blake3.circom\";\ninclude \"verifier/ml/transcript.circom\";\n\
+             include \"verifier/ml/reduction.circom\";\n{}\
+             template Main() {{\n    signal input proof[key_proofSize(0)];\n    signal input publics[key_nPublics(0)];\n    \
+             signal input globalChallenge[3];\n    signal input enable;\n    enable * (enable - 1) === 0;\n    \
+             signal {{binary}} e <== enable;\n    component t = MlVerifierTranscript(0);\n    t.proof <== proof;\n    \
+             t.publics <== publics;\n    t.globalChallenge <== globalChallenge;\n    t.enable <== e;\n    \
+             component r = MlReduction(0);\n    r.proof <== proof;\n    r.gamma <== t.gamma;\n    r.u <== t.u;\n    \
+             r.skipGamma <== t.skipGamma;\n    r.lambdaX <== t.lambdaX;\n    r.enable <== e;\n}}\n\
+             component main = Main();\n",
+            key_functions(std::slice::from_ref(&KeyData::ml(&vk).unwrap())),
+        );
+        let stem = format!("red_{ag}_{air}");
+        let c = compile(&Circom { exec: &exec, libs: &gl_libs() }, &dir.0, &stem, &main, "goldilocks", Backend::Wasm)
+            .unwrap_or_else(|e| panic!("{stem}: {e:#}"));
+        c.witness::<Goldilocks>(&input(&proof.to_flat(&vk).unwrap(), &publics, gc), &stem)
+            .unwrap_or_else(|e| panic!("[{ag}:{air}] the real proof: {e:#}"));
+
+        let mut claim = proof.clone();
+        claim.claims[0] += Ext::ONE;
+        let mut round = proof.clone();
+        round.reduction_round_polys[0][1] += Ext::ONE;
+        let mut column = proof.clone();
+        column.column_evals[vk.claims[0].0] += Ext::ONE;
+        for (what, bad) in [("claim", claim), ("round", round), ("column value", column)] {
+            let bad = input(&bad.to_flat(&vk).unwrap(), &publics, gc);
+            assert!(c.witness::<Goldilocks>(&bad, "bad").is_err(), "[{ag}:{air}] a changed {what}");
+        }
+        eprintln!("[{ag}:{air}] reduction matches ({} claims, {} kernels)", vk.claims.len(), vk.kernels().len());
+    }
 }

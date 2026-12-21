@@ -23,6 +23,12 @@ template MlGkr(k) {
     var nRho = 0;
     var nMus = 0;
     for (var i = 0; i < nSteps; i++) {
+        // step i's point is step i − 1's mus ‖ rho
+        if (i == 0) {
+            assert(J[0] == 0);
+        } else {
+            assert(J[i] == J[i - 1] + A[i - 1]);
+        }
         nRho += J[i];
         nMus += A[i];
     }

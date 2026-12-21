@@ -2,6 +2,7 @@ pragma circom 2.1.0;
 pragma custom_templates;
 
 include "cmul.circom";
+include "cinv.circom";
 include "eq.circom";
 
 // x ≠ 0 when enabled: x times a hinted inverse is 1.
@@ -9,21 +10,7 @@ template MlNonZero() {
     signal input x[3];
     signal input {binary} enable;
 
-    var aa = x[0] * x[0];
-    var ac = x[0] * x[2];
-    var ba = x[1] * x[0];
-    var bb = x[1] * x[1];
-    var bc = x[1] * x[2];
-    var cc = x[2] * x[2];
-    var t = -aa * x[0] - 2 * aa * x[2] + 3 * bc * x[0] + ba * x[1] - ac * x[2] - bb * x[1] + bc * x[2] - cc * x[2];
-    var tinv = 0;
-    if (t != 0) {
-        tinv = 1 / t;
-    }
-    signal inv[3];
-    inv[0] <-- (-aa - 2 * ac + bc + bb - cc) * tinv;
-    inv[1] <-- (ba - cc) * tinv;
-    inv[2] <-- (-bb + ac + cc) * tinv;
+    signal inv[3] <-- CInvF(x);
     signal one[3] <== CMul()(x, inv);
     enable * (one[0] - 1) === 0;
     enable * one[1] === 0;
