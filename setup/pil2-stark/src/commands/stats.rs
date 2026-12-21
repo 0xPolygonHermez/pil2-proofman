@@ -227,7 +227,7 @@ fn ml_counts(
     let si = serde_json::from_str(&crate::output::json::to_json_string(&r.starkinfo)?)?;
     let (_, mut key) = ml_verifier(&r.cs, &r.im, &si)?;
     let hash = proofman_multilinear::MlHashFamily::from_id(hash.as_str())?;
-    key.params = ml_params(stark_struct, &key, ml_skip_bits(&ir), hash)?;
+    key.params = ml_params(stark_struct, &key, ml_skip_bits(&ir), hash)?.0;
     let leaves = proofman_multilinear::referenced_leaves(&ir).len() as u64;
     Ok((crate::verifier_hashes::ml_verifier_hashes(&key), key, leaves))
 }
@@ -269,7 +269,7 @@ fn ml_opening_counts(
         ss.n_bits += s as usize;
         ss.n_bits_ext += s as usize;
         let skip = crate::output::mlinfo::ml_skip_bits_for(leaves, st.n_bits as usize);
-        let Ok(params) = crate::output::mlinfo::ml_params(&ss, &st, skip, key.params.hash) else { continue };
+        let Ok((params, _)) = crate::output::mlinfo::ml_params(&ss, &st, skip, key.params.hash) else { continue };
         let c = ml_verifier_hashes_with(key, &MlOpening::Stacked { s, params });
         if best.as_ref().is_none_or(|(_, b)| c.total() < b.total()) {
             best = Some((s, c));
@@ -303,7 +303,14 @@ fn run_stats_proving_key(opts: &StatsOptions) -> Result<()> {
         for (air_id, air) in air_group.iter().enumerate() {
             let setup = sctx.get_setup(airgroup_id, air_id).map_err(|e| anyhow::anyhow!("{e:?}"))?;
             let geom = crate::verifier_hashes::geometry_from_stark_info(&setup.stark_info);
-            circuits.push((air.name.clone(), "basic".to_string(), geom, security_line(&setup.stark_info)));
+            let security = match setup.stark_info.multilinear {
+                true => ml_security_line(
+                    &setup.stark_info,
+                    &pctx.global_info.get_air_setup_path(airgroup_id, air_id, &ProofType::Basic),
+                ),
+                false => security_line(&setup.stark_info),
+            };
+            circuits.push((air.name.clone(), "basic".to_string(), geom, security));
         }
     }
 
@@ -412,6 +419,18 @@ fn run_stats_proving_key(opts: &StatsOptions) -> Result<()> {
     fs::write(&output_path, stats_lines.join("\n"))?;
     println!("Stats written to {}", output_path);
     Ok(())
+}
+
+/// [`security_line`] of a multilinear air (WHIR and the PIOP), from `<base>.mlverifier.json`.
+fn ml_security_line(si: &proofman_common::StarkInfo, base: &std::path::Path) -> String {
+    let path = format!("{}.mlverifier.json", base.display());
+    let report = fs::read_to_string(&path)
+        .map_err(anyhow::Error::from)
+        .and_then(|json| crate::output::mlinfo::report_built_ml(si, &json));
+    match report {
+        Ok(r) => format!("{} [{}, weakest {}]", r.summary(), r.config, r.weakest_phase),
+        Err(e) => format!("security: ERROR {path}: {e:#}"),
+    }
 }
 
 /// The exact security report of a built circuit: `security: BCHKS25 X bits`.

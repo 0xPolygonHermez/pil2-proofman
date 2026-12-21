@@ -255,7 +255,8 @@ pub fn whir_transcript(
             t.absorb_exts(&proof.final_poly);
             None
         };
-        // The first block queries the rows' domain, the others the previous fold's fibers.
+        // The first block queries the rows' domain, the others the previous fold's fibers. Block 1's points must be
+        // uniform (not its fibers): Φ is checked against the rows only at its point, so that entry must be uniform.
         let q_bits = if i == 1 { dom_bits } else { dom_bits - k };
         let site = PowSite::Queries { block: i };
         let (grind, queries) = t.replay_grind_queries(

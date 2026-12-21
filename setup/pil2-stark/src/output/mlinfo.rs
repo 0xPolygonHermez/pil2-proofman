@@ -10,7 +10,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::Path;
 
-use anyhow::{anyhow, bail, ensure, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use pil_info::core::im::{im_column_id, ImChoice};
 use pil_info::core::dag::build::build_dag_with;
 use pil_info::core::ir::{
@@ -401,10 +401,13 @@ pub fn write_ml_artifacts(ctx: &mut PipelineCtx, hash: MlHashFamily) -> Result<(
         .map_err(|e| anyhow!("{label}: the multilinear prover cannot take it: {e}"))?;
     let (mut verifier, mut key) =
         ml_verifier(&sys.cs, &sys.im, &ctx.pil_info()?.0).map_err(|e| anyhow!("{label}: {e}"))?;
-    key.params = ml_params(ss, &key, ml_skip_bits(&ir), hash)?;
+    let gap;
+    (key.params, gap) = ml_params(ss, &key, ml_skip_bits(&ir), hash)?;
     ir.params = key.params.clone();
     ensure!(ir.shape == key.shape, "{label}: the prover's IR and the starkinfo describe different AIRs");
     verifier["params"] = serde_json::to_value(&key.params)?;
+    // What `stats` re-checks the key under, as a univariate starkinfo's `security`.
+    verifier["security"] = serde_json::json!({ "regime": "JBR", "proximityGap": gap });
     let info_path = ctx.file("mlinfo.bin");
     ir.save(&info_path).map_err(|e| anyhow!("writing {}: {e}", info_path.display()))?;
     fs::write(ctx.file("mlverifier.json"), serde_json::to_string(&verifier)?)?;
@@ -458,56 +461,65 @@ pub fn ml_fold_schedule(n_bits: usize, k1: usize) -> Vec<usize> {
     ks
 }
 
-/// Soundness bits of the multilinear PIOP around the PCS: the zerocheck (α batching,
-/// the eq(r,·) zero test, its rounds, fused with the LogUp-GKR input layer), the GKR walk, and
-/// the opening reduction (γ batching + its rounds). Schwartz–Zippel over the cubic
-/// extension; the column batching δ is the WHIR solver's.
-pub fn ml_piop_security_bits(key: &MlVerifierKey, skip_bits: usize) -> f64 {
-    let field = security::goldilocks_safe_extension_field_size();
-    let n = key.n_bits as f64;
-    let d = key.degree as f64;
-    let l = skip_bits.min(key.n_bits as usize);
+/// The Schwartz–Zippel degrees of the multilinear PIOP around the PCS, summed (its error is this over |F|): the
+/// zerocheck (α batching, the eq(r,·) zero test, its rounds, fused with the LogUp-GKR input layer), the GKR walk,
+/// and the opening reduction (γ batching + its rounds). The column batching δ is WHIR's.
+pub fn ml_piop_degree(key: &MlVerifierKey, skip_bits: usize) -> u64 {
+    let (n, d) = (key.n_bits as u64, key.degree as u64);
+    let l = skip_bits.min(key.n_bits as usize) as u64;
     let cons = &key.constraints;
-    let every_row = (0..cons.layout().n_constraints).filter(|&t| cons.boundary(t) == Boundary::EveryRow).count() as f64;
-    let mut err = every_row + n;
-    err += if l > 0 { d * ((1u64 << l) - 1) as f64 + (n - l as f64) * (d + 1.0) } else { n * (d + 1.0) };
+    let every_row = (0..cons.layout().n_constraints).filter(|&t| cons.boundary(t) == Boundary::EveryRow).count() as u64;
+    let mut deg = every_row + n;
+    deg += if l > 0 { d * ((1 << l) - 1) + (n - l) * (d + 1) } else { n * (d + 1) };
     if let Some(bus) = &key.bus() {
-        let terms = (bus.n_terms.max(1)).next_power_of_two().trailing_zeros() as f64;
+        let terms = (bus.n_terms.max(1)).next_power_of_two().trailing_zeros() as u64;
         // Step (j, a): λ, j rounds of degree 2^a + 1 (eq included), a μ's; then the input layer's term weights and β.
         let steps = proofman_multilinear::gkr_steps((n + terms) as usize);
-        err += steps.iter().map(|&(j, a)| 1.0 + (j * ((1 << a) + 1) + a) as f64).sum::<f64>();
-        err += bus.n_terms as f64 + 1.0;
+        deg += steps.iter().map(|&(j, a)| 1 + (j * ((1 << a) + 1) + a) as u64).sum::<u64>();
+        deg += bus.n_terms as u64 + 1;
     }
-    let claims = key.claims.len() as f64;
-    err += claims + 2.0 * n;
-    -(err / field).log2()
+    deg + key.claims.len() as u64 + 2 * n
+}
+
+/// The PIOP degree of `key` under `params`.
+fn piop_of(key: &MlVerifierKey, params: &MlParams) -> u64 {
+    ml_piop_degree(key, params.univariate_skip_bits)
+}
+
+/// The exact security report of a built multilinear air: its starkinfo and `<AIR>.mlverifier.json`.
+pub fn report_built_ml(si: &proofman_common::StarkInfo, mlverifier: &str) -> Result<security::check::SecurityReport> {
+    let key = proofman_common::load_ml_key(si, mlverifier)?;
+    let v: serde_json::Value = serde_json::from_str(mlverifier)?;
+    let gap = v["security"]["proximityGap"].as_f64().context("no security.proximityGap: regenerate the setup")?;
+    let (n, batch) = (key.n_bits as usize, key.total_cols().max(1) as u64);
+    Ok(security::check::ml::report_ml(&key.params, n, batch, gap, piop_of(&key, &key.params))?)
 }
 
 /// The AIR's multilinear parameters, with the `k₁` (1..=`ML_FOLD_BITS`) whose proof the
-/// recursive verifier hashes least; ties go to the larger `k₁`.
+/// recursive verifier hashes least (ties go to the larger `k₁`), and the JBR gap they were checked under.
 pub(crate) fn ml_params(
     stark_struct: &StarkStruct,
     key: &MlVerifierKey,
     skip_bits: usize,
     hash: MlHashFamily,
-) -> Result<MlParams> {
-    let mut best: Option<(u64, MlParams)> = None;
+) -> Result<(MlParams, f64)> {
+    let mut best: Option<(u64, MlParams, f64)> = None;
     let mut last_err = None;
     let mut probe = key.clone();
     for k1 in (1..=ML_FOLD_BITS.min(key.n_bits as usize).max(1)).rev() {
         match ml_params_with(stark_struct, key, skip_bits, hash, k1) {
-            Ok(params) => {
+            Ok((params, gap)) => {
                 probe.params = params;
                 let hashes = crate::verifier_hashes::ml_verifier_hashes(&probe).total();
-                if best.as_ref().is_none_or(|(h, _)| hashes < *h) {
-                    best = Some((hashes, probe.params.clone()));
+                if best.as_ref().is_none_or(|(h, ..)| hashes < *h) {
+                    best = Some((hashes, probe.params.clone(), gap));
                 }
             }
             Err(e) => last_err = Some(e),
         }
     }
     match (best, last_err) {
-        (Some((_, params)), _) => Ok(params),
+        (Some((_, params, gap)), _) => Ok((params, gap)),
         (None, Some(e)) => Err(e),
         (None, None) => unreachable!("at least one k1 is tried"),
     }
@@ -520,7 +532,7 @@ fn ml_params_with(
     skip_bits: usize,
     hash: MlHashFamily,
     k1: usize,
-) -> Result<MlParams> {
+) -> Result<(MlParams, f64)> {
     const TARGET_SECURITY_BITS: usize = 128;
     const N_OOD_SAMPLES: usize = 1;
     let n_bits = key.n_bits as usize;
@@ -560,12 +572,6 @@ fn ml_params_with(
         "solver requires {:?} OOD samples but the runtime draws exactly {N_OOD_SAMPLES} per block",
         solved.num_ood_samples,
     );
-    let pcs_bits = security::pcs::Pcs::total_security_bits(&whir) as usize;
-    ensure!(
-        pcs_bits >= TARGET_SECURITY_BITS,
-        "WHIR soundness {pcs_bits} < {TARGET_SECURITY_BITS} bits (n_bits {n_bits})"
-    );
-
     let query_schedule: Vec<usize> = solved.num_queries.iter().map(|&t| t as usize).collect();
     let params = MlParams {
         log_blowup,
@@ -585,10 +591,12 @@ fn ml_params_with(
         n_ood_samples: N_OOD_SAMPLES,
         hash,
     };
-    let piop_bits = ml_piop_security_bits(key, params.univariate_skip_bits);
-    ensure!(piop_bits >= TARGET_SECURITY_BITS as f64, "multilinear PIOP soundness {piop_bits:.1} < 128 bits");
-    tracing::debug!("WHIR {pcs_bits} bits, PIOP {piop_bits:.1} bits, {:?}", params);
-    Ok(params)
+    let gap = whir.proximity_gap();
+    let report =
+        security::check::ml::check_ml(&params, n_bits, total_cols.max(1) as u64, gap, piop_of(key, &params))
+            .map_err(|e| anyhow::anyhow!("multilinear key fails the exact security check (n_bits {n_bits}): {e}"))?;
+    tracing::debug!("{} at {}, {:?}", report.summary(), report.weakest_phase, params);
+    Ok((params, gap))
 }
 
 /// Commit the fixed columns to `out_path`; returns the root, `[0; 4]` without fixed columns.
@@ -871,7 +879,7 @@ mod tests {
             let ss = generate_stark_struct(&settings, n_bits as usize, family);
             let (mut ir, mut key) = (ir.clone(), key.clone());
             (ir.n_bits, key.n_bits) = (n_bits, n_bits);
-            let p = ml_params(&ss, &key, ml_skip_bits(&ir), hash).unwrap();
+            let p = ml_params(&ss, &key, ml_skip_bits(&ir), hash).unwrap().0;
             assert_eq!(p.log_blowup, ss.n_bits_ext - ss.n_bits, "the AIR's configured blowup");
             assert_eq!(p.whir_query_schedule.len(), p.whir_fold_schedule.len());
             assert_eq!(p.whir_fold_schedule.iter().sum::<usize>() + p.log_final_poly_len, n_bits as usize);
@@ -879,7 +887,7 @@ mod tests {
             assert!(p.whir_query_schedule.windows(2).all(|w| w[0] >= w[1]), "{:?}", p.whir_query_schedule);
             assert_eq!(p.grinding.queries.len(), p.whir_fold_schedule.len());
             assert_eq!(p.univariate_skip_bits, ml_skip_bits(&ir));
-            assert!(ml_piop_security_bits(&key, p.univariate_skip_bits) > 150.0);
+            assert!(ml_piop_degree(&key, p.univariate_skip_bits) < 1 << 40, "the PIOP keeps 150 bits");
         }
         assert_eq!(ml_fold_schedule(22, 4), vec![4, 4, 4, 4]);
         assert_eq!(ml_fold_schedule(21, 4), vec![4, 4, 4, 3]);
@@ -901,9 +909,9 @@ mod tests {
                 probe.params = p;
                 crate::verifier_hashes::ml_verifier_hashes(&probe).total()
             };
-            let picked = ml_params(&ss, &key, skip, MlHashFamily::Blake3).unwrap();
+            let picked = ml_params(&ss, &key, skip, MlHashFamily::Blake3).unwrap().0;
             let best = (1..=ML_FOLD_BITS)
-                .map(|k1| cost(ml_params_with(&ss, &key, skip, MlHashFamily::Blake3, k1).unwrap()))
+                .map(|k1| cost(ml_params_with(&ss, &key, skip, MlHashFamily::Blake3, k1).unwrap().0))
                 .min()
                 .unwrap();
             assert_eq!(cost(picked), best);

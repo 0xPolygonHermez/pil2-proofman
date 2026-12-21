@@ -2,9 +2,11 @@
 //! grinding) is untrusted and may use floats; this re-derives the bits in exact arithmetic,
 //! rounding against the prover, from the schedule the verifier will run.
 //!
-//! Only query-message grinding is credited, as the protocol only grinds there.
+//! FRI/STIR credit only query-message grinding, as the protocol only grinds there; multilinear keys are
+//! checked by [`ml`].
 
 pub mod exact;
+pub mod ml;
 pub mod schedule;
 
 use super::pcs::LowDegreeTest;
@@ -113,15 +115,15 @@ fn phases(p: &Params, regime: &ExactRegime) -> Result<Vec<(String, Rational)>, S
 
 /// Re-derive the bits of validated `params` under `regime`. Report only: nothing is gated here.
 fn report_params(params: &Params, regime: &ExactRegime) -> Result<SecurityReport, SecurityError> {
-    let phases = phases(params, regime)?;
+    let config = format!("{}/{}", if params.stir { "STIR" } else { "FRI" }, regime.name());
+    summarize(config, phases(params, regime)?)
+}
+
+/// The report of `phases` (a query phase always among them): their minimum.
+fn summarize(config: String, phases: Vec<(String, Rational)>) -> Result<SecurityReport, SecurityError> {
     let (weakest_phase, bits) = phases.into_iter().min_by(|a, b| a.1.cmp(&b.1)).expect("a query phase always exists");
     let min_bits_floor = bits.floor_u32().ok_or_else(|| SecurityError::Gap(format!("{bits} bits past u32")))?;
-    Ok(SecurityReport {
-        config: format!("{}/{}", if params.stir { "STIR" } else { "FRI" }, regime.name()),
-        bchks25_bits: bits,
-        min_bits_floor,
-        weakest_phase,
-    })
+    Ok(SecurityReport { config, bchks25_bits: bits, min_bits_floor, weakest_phase })
 }
 
 /// Out-of-range counts saturate, which `schedule::validate` refuses.
@@ -248,7 +250,11 @@ pub fn check_low_degree_test(
     ldt: &LowDegreeTest,
     batch_size: u64,
 ) -> Result<SecurityReport, SecurityError> {
-    let report = report_low_degree_test(ss, ldt, batch_size)?;
+    gate(report_low_degree_test(ss, ldt, batch_size)?)
+}
+
+/// `report` if it reaches [`TARGET_BITS`].
+fn gate(report: SecurityReport) -> Result<SecurityReport, SecurityError> {
     if report.bchks25_bits >= Rational::int(TARGET_BITS as i64) {
         Ok(report)
     } else {
