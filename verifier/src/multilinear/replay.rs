@@ -10,8 +10,8 @@ use proofman_fields::{Field, Goldilocks};
 use crate::common::global_seed;
 
 use super::{
-    block_query_counts, bus_layout, digest, fold_schedule, gkr_steps, Ext, FractionalSumcheckProof, Grind, MlError,
-    MlParams, MlProof, MlSeed, MlShape, MlTranscript, MlVerifierKey, PowSite, WhirOpeningProof,
+    block_query_bits, block_query_counts, bus_layout, digest, fold_schedule, gkr_steps, Ext, FractionalSumcheckProof,
+    Grind, MlError, MlParams, MlProof, MlSeed, MlShape, MlTranscript, MlVerifierKey, PowSite, WhirOpeningProof,
 };
 
 /// The transcript up to the stage-2 challenges and the instance's own roots (`SPEC.md` §5),
@@ -234,7 +234,7 @@ pub fn whir_transcript(
     let n0_bits = params.n0_bits(n);
     let mut grinds = Vec::new();
     let mut blocks = Vec::with_capacity(ks.len());
-    let (mut folded, mut dom_bits) = (0, n0_bits);
+    let mut folded = 0;
     for (b, (&k, block)) in ks.iter().zip(&proof.blocks).enumerate() {
         let i = b + 1;
         let mut alphas = Vec::with_capacity(k);
@@ -255,9 +255,7 @@ pub fn whir_transcript(
             t.absorb_exts(&proof.final_poly);
             None
         };
-        // The first block queries the rows' domain, the others the previous fold's fibers. Block 1's points must be
-        // uniform (not its fibers): Φ is checked against the rows only at its point, so that entry must be uniform.
-        let q_bits = if i == 1 { dom_bits } else { dom_bits - k };
+        let q_bits = block_query_bits(n0_bits, &ks, b);
         let site = PowSite::Queries { block: i };
         let (grind, queries) = t.replay_grind_queries(
             block.pow_nonce,
@@ -269,9 +267,6 @@ pub fn whir_transcript(
         grinds.push(grind);
         let gamma = t.challenge();
         blocks.push(WhirRound { alphas, ood_point, queries, gamma });
-        if i < ks.len() {
-            dom_bits = n0_bits - i;
-        }
     }
     let tail = proof.tail_round_polys.iter().map(|ev| absorb_then_draw(t, ev)).collect();
     Ok(WhirChallenges { blocks, tail, grinds })

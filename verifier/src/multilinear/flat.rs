@@ -12,8 +12,8 @@ use alloc::vec::Vec;
 use proofman_fields::{last_level_nodes, merkle_path_levels, Field, Goldilocks, PrimeField64};
 
 use super::{
-    block_query_counts, fold_schedule, gkr_steps, Ext, MlCustomCommit, MlError, MlProof, MlVerifierKey, WhirBlock,
-    WhirOracleOpening,
+    block_fiber_bits, block_query_counts, fold_schedule, gkr_steps, Ext, MlCustomCommit, MlError, MlProof,
+    MlVerifierKey, WhirBlock, WhirOracleOpening,
 };
 
 /// A section of the flat proof: `dims` row-major, the last one the words of an element (3 for an extension
@@ -313,7 +313,7 @@ fn walk(vk: &MlVerifierKey, p: &mut MlProof, w: &mut Walker) -> Result<(), MlErr
     let queries = block_query_counts(params, ks.len())?;
     let o = &mut p.opening;
     let (row_levels, row_last) = tree(n0_bits);
-    let (phi_levels, phi_last) = tree(n0_bits - ks[0]);
+    let (phi_levels, phi_last) = tree(block_fiber_bits(n0_bits, &ks, 0));
     w.fit(&mut o.stage_last_levels, matrices.len(), Vec::new)?;
     for (m, ll) in o.stage_last_levels.iter_mut().enumerate() {
         w.sec(format!("last_level{m}"), vec![row_last], [ll])?;
@@ -321,14 +321,17 @@ fn walk(vk: &MlVerifierKey, p: &mut MlProof, w: &mut Walker) -> Result<(), MlErr
     w.sec("phi_last_level", vec![phi_last], [&mut o.phi_last_level])?;
 
     w.fit(&mut o.blocks, ks.len(), WhirBlock::default)?;
-    let mut dom_bits = n0_bits;
     for (b, (&k, blk)) in ks.iter().zip(&mut o.blocks).enumerate() {
         let (i, t) = (b + 1, queries[b]);
         w.sec(format!("whir{i}_rounds"), vec![k, 2, 3], [&mut blk.round_polys])?;
         w.sec(format!("whir{i}_folding_nonces"), vec![k], [&mut blk.folding_nonces])?;
         if i < ks.len() {
             w.one(format!("whir{i}_root"), w.some(&mut blk.fold_root)?)?;
-            w.sec(format!("whir{i}_last_level"), vec![tree(n0_bits - i - ks[i]).1], [&mut blk.fold_last_level])?;
+            w.sec(
+                format!("whir{i}_last_level"),
+                vec![tree(block_fiber_bits(n0_bits, &ks, i)).1],
+                [&mut blk.fold_last_level],
+            )?;
             w.one(format!("whir{i}_ood_nonce"), &mut blk.ood_nonce)?;
             w.one(format!("whir{i}_ood_answer"), w.some(&mut blk.ood_answer)?)?;
         } else {
@@ -360,7 +363,7 @@ fn walk(vk: &MlVerifierKey, p: &mut MlProof, w: &mut Walker) -> Result<(), MlErr
             w.sec("whir1_phi_leaves", vec![t, 1 << k, 3], qs.iter_mut().map(|q| &mut *q.2))?;
             w.sec("whir1_phi_paths", vec![t, phi_levels, sib], qs.iter_mut().flat_map(|q| q.3.iter_mut()))?;
         } else {
-            let levels = tree(dom_bits - k).0;
+            let levels = tree(block_fiber_bits(n0_bits, &ks, b)).0;
             let mut qs = Vec::with_capacity(t);
             for q in &mut blk.query_openings {
                 let WhirOracleOpening::Fold { leaf, path } = q else { return Err(kind()) };
@@ -369,9 +372,6 @@ fn walk(vk: &MlVerifierKey, p: &mut MlProof, w: &mut Walker) -> Result<(), MlErr
             }
             w.sec(format!("whir{i}_leaves"), vec![t, 1 << k, 3], qs.iter_mut().map(|q| &mut *q.0))?;
             w.sec(format!("whir{i}_paths"), vec![t, levels, sib], qs.iter_mut().flat_map(|q| q.1.iter_mut()))?;
-        }
-        if i < ks.len() {
-            dom_bits = n0_bits - i;
         }
     }
     let tail = n - ks.iter().sum::<usize>();

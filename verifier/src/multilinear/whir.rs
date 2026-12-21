@@ -28,6 +28,26 @@ pub fn num_fold_rounds(n: usize, k: usize, log_final_poly_len: usize) -> usize {
     r.max(1)
 }
 
+/// Bits of the domain block `b` (from 0) queries: the `n0` rows, then each fold's codeword, halved once per block.
+pub fn block_domain_bits(n0_bits: usize, b: usize) -> usize {
+    n0_bits - b
+}
+
+/// Bits of block `b`'s fibers (its oracle's leaves): its domain over the `2^ks[b]` points a leaf packs.
+pub fn block_fiber_bits(n0_bits: usize, ks: &[usize], b: usize) -> usize {
+    block_domain_bits(n0_bits, b) - ks[b]
+}
+
+/// Bits of block `b`'s query indices: block 1 draws over all `n0` points (Φ is checked against the rows only at
+/// the point drawn, so that entry must be uniform), the others over their fibers.
+pub fn block_query_bits(n0_bits: usize, ks: &[usize], b: usize) -> usize {
+    if b == 0 {
+        n0_bits
+    } else {
+        block_fiber_bits(n0_bits, ks, b)
+    }
+}
+
 /// Per-block fold schedule (in bits) for an `n`-variate opening — the
 /// multilinear analogue of the univariate stark_struct steps. The pinned
 /// `whir_fold_schedule` when non-empty (validated against `n`), else uniform
@@ -225,7 +245,7 @@ pub fn whir_check(
 
     // Stored last levels must reduce to their roots (once per tree).
     let row_leaves = 1u64 << n0_bits;
-    let phi_leaves = 1u64 << (n0_bits - ks[0]);
+    let phi_leaves = 1u64 << block_fiber_bits(n0_bits, &ks, 0);
     for (m, (root, ll)) in stage_roots.iter().zip(&proof.stage_last_levels).enumerate() {
         if !check_last_level(hash, root, ll, row_leaves, llv) {
             return Err(MlError::MerklePath(format!("stage {m}: last level does not reduce to the root")));
@@ -249,12 +269,12 @@ pub fn whir_check(
 
     let mut claim = sigma;
     let mut rs: Vec<Ext> = Vec::with_capacity(n);
-    // f_{i-1}'s root and last level for i ≥ 2 (the previous block's), and its domain bits.
+    // f_{i-1}'s root and last level for i ≥ 2 (the previous block's).
     let mut prev_fold: Option<([Goldilocks; 4], &[Goldilocks])> = None;
-    let mut prev_dom_bits = n0_bits;
     let mut folded = 0usize;
     for (b, ((&k, block), round)) in ks.iter().zip(&proof.blocks).zip(&ch.blocks).enumerate() {
         let i = b + 1;
+        let dom_bits = block_domain_bits(n0_bits, b);
         for (ev, &a) in block.round_polys.iter().zip(&round.alphas) {
             claim = verifier_sumcheck_round(claim, &ev[..], a, rs.len())?;
             rs.push(a);
@@ -265,7 +285,7 @@ pub fn whir_check(
             let (Some(root), Some(z), Some(y0)) = (block.fold_root, &round.ood_point, block.ood_answer) else {
                 return Err(MlError::Malformed(format!("block {i}: missing fold root or OOD answer")));
             };
-            if !check_last_level(hash, &root, &block.fold_last_level, 1u64 << (n0_bits - i - ks[i]), llv) {
+            if !check_last_level(hash, &root, &block.fold_last_level, 1u64 << block_fiber_bits(n0_bits, &ks, i), llv) {
                 return Err(MlError::MerklePath(format!("block {i}: last level does not reduce to the root")));
             }
             // OOD term (γ^1).
@@ -273,7 +293,7 @@ pub fn whir_check(
             weight.push(Term { offset: folded, coeff: round.gamma, kind: Kind::Eq(z.clone()) });
         }
 
-        let fiber_bits = prev_dom_bits - k;
+        let fiber_bits = block_fiber_bits(n0_bits, &ks, b);
         let fiber_mask = (1u64 << fiber_bits) - 1;
         let mut gpow = round.gamma;
         for (&x, opening) in round.queries.iter().zip(&block.query_openings) {
@@ -310,17 +330,14 @@ pub fn whir_check(
                 }
                 _ => return Err(MlError::Malformed(format!("block {i}: wrong opening kind"))),
             };
-            let y_j = fold_leaf_query(fiber, prev_dom_bits, p, &round.alphas);
+            let y_j = fold_leaf_query(fiber, dom_bits, p, &round.alphas);
             gpow *= round.gamma;
             claim += gpow * y_j;
-            let zj = Ext::from_base(domain_point(prev_dom_bits, k, p));
+            let zj = Ext::from_base(domain_point(dom_bits, k, p));
             weight.push(Term { offset: folded, coeff: gpow, kind: Kind::Pow(zj) });
         }
 
         prev_fold = block.fold_root.map(|r| (r, block.fold_last_level.as_slice()));
-        if i < n_rounds {
-            prev_dom_bits = n0_bits - i;
-        }
     }
 
     // Tail sumcheck rounds.

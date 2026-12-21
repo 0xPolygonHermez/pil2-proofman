@@ -44,8 +44,9 @@ use crate::transcript::{Grind, MlTranscript};
 
 use super::common::MlParams;
 pub use proofman_verifier::multilinear::{
-    fold_leaf_query, whir_check, whir_transcript, block_query_counts, fold_schedule, num_fold_rounds, WhirBlock,
-    WhirOpeningProof, WhirOracleOpening, DEFAULT_FOLDING_FACTOR,
+    block_domain_bits, block_fiber_bits, block_query_bits, fold_leaf_query, whir_check, whir_transcript,
+    block_query_counts, fold_schedule, num_fold_rounds, WhirBlock, WhirOpeningProof, WhirOracleOpening,
+    DEFAULT_FOLDING_FACTOR,
 };
 
 /// Leading word of a `.mlconst.bin` ("MLCONST2").
@@ -216,14 +217,14 @@ impl Whir {
         let mut blocks: Vec<WhirBlock> = Vec::with_capacity(n_rounds);
         let mut final_poly: Vec<Ext> = Vec::new();
 
-        // The oracle `f_{i-1}` that block `i ≥ 2` queries: (flat leaves, leaf width, tree, dom_bits).
-        let mut prev_fold: Option<(Vec<u64>, usize, MerkleTree, usize)> = None;
+        // The oracle `f_{i-1}` that block `i ≥ 2` queries: (flat leaves, leaf width, tree).
+        let mut prev_fold: Option<(Vec<u64>, usize, MerkleTree)> = None;
 
         // Variables folded so far: Σ_{j<i} k_j entering block i.
         let mut folded = 0usize;
         for i in 1..=n_rounds {
             let k = ks[i - 1];
-            let prev_dom_bits = if i == 1 { n0_bits } else { prev_fold.as_ref().unwrap().3 };
+            let dom_bits = block_domain_bits(n0_bits, i - 1);
 
             // (1) k degree-2 sumcheck rounds, each challenge optionally ground.
             let mut round_polys = Vec::with_capacity(k);
@@ -245,13 +246,12 @@ impl Whir {
             let mut ood_nonce = 0;
             let mut fold_root = None;
             let mut fold_last_level = Vec::new();
-            let mut committed: Option<(Vec<u64>, usize, MerkleTree, usize)> = None;
+            let mut committed: Option<(Vec<u64>, usize, MerkleTree)> = None;
             let mut ood_eq: Option<Vec<Ext>> = None;
             if i < n_rounds {
                 let blowup_i = params.log_blowup + (folded - i);
                 let cw_i = encode_column_ext(&oracle.a, blowup_i);
-                let dom_bits_i = n0_bits - i;
-                debug_assert_eq!(cw_i.len(), 1usize << dom_bits_i);
+                debug_assert_eq!(cw_i.len(), 1usize << block_domain_bits(n0_bits, i));
                 // The new tree's leaf packing serves block i+1's queries: k_{i+1}.
                 let (leaves_i, width_i) = pack_ext_kary_flat(&cw_i, ks[i]);
                 let tree_i = MerkleTree::from_flat_u64(&leaves_i, width_i, hash.arity(), hash);
@@ -275,7 +275,7 @@ impl Whir {
                 transcript.absorb_ext(&y0);
                 ood_answer = Some(y0);
                 ood_eq = Some(eqz);
-                committed = Some((leaves_i, width_i, tree_i, dom_bits_i));
+                committed = Some((leaves_i, width_i, tree_i));
             } else {
                 final_poly = oracle.a.clone();
                 transcript.absorb_exts(&final_poly);
@@ -284,8 +284,8 @@ impl Whir {
             // (3) Ground query positions, then the batching randomness γ. Block 1
             // draws over the full domain so the Φ consistency check covers every point.
             let t = schedule[i - 1];
-            let fiber_bits = prev_dom_bits - k;
-            let q_bits = if i == 1 { prev_dom_bits } else { fiber_bits };
+            let fiber_bits = block_fiber_bits(n0_bits, &ks, i - 1);
+            let q_bits = block_query_bits(n0_bits, &ks, i - 1);
             let (pow_nonce, indices) =
                 transcript.grind_queries(params.grinding.queries(i - 1), t as u64, q_bits as u64);
             let gamma = transcript.challenge();
@@ -312,7 +312,7 @@ impl Whir {
                             phi_path: phi.tree.path_llv(p, llv),
                         }
                     }
-                    Some((leaves, width, tree, _)) => {
+                    Some((leaves, width, tree)) => {
                         let s = p as usize * width;
                         WhirOracleOpening::Fold {
                             leaf: unpack_ext_flat(&leaves[s..s + width], k),
@@ -335,7 +335,7 @@ impl Whir {
                 .iter()
                 .map(|&p| {
                     gpow *= gamma;
-                    (gpow, Ext::from_base(domain_point(prev_dom_bits, k, p)))
+                    (gpow, Ext::from_base(domain_point(dom_bits, k, p)))
                 })
                 .collect();
             if !query_weights.is_empty() {
