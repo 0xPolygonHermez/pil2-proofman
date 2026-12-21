@@ -4,6 +4,7 @@ use serde::Deserialize;
 use crate::hash_family::{CommitmentHash, HashFamily};
 
 pub use proofman_verifier::{LowDegreeLayout, ProofLayout, StirParams};
+use proofman_verifier::{CustomCommitInfo, FriInfo, LdtInfo, VerifierInfo};
 
 #[derive(Default, Deserialize, Debug, Clone)]
 pub struct SecurityInfo {
@@ -422,6 +423,76 @@ impl StarkInfo {
     /// The hash this key commits with: the one it names, else its chain's `family`.
     pub fn commitment_hash(&self, family: HashFamily) -> CommitmentHash {
         self.stark_struct.commitment_hash.unwrap_or_else(|| family.commitment_hash())
+    }
+
+    /// What the native verifier reads of this key: its STARK geometry, challenges and low-degree test.
+    pub fn verifier_info(&self) -> Result<VerifierInfo, String> {
+        let small = |v: u64| u32::try_from(v).map_err(|_| format!("{v} past u32"));
+        let challenges = self.challenges_map.as_deref().unwrap_or_default();
+        // the transcript draws the challenges in the map's order, stage by stage
+        let challenge_stages = challenges.iter().map(|c| small(c.stage)).collect::<Result<Vec<u32>, String>>()?;
+        if challenge_stages.windows(2).any(|w| w[0] > w[1]) {
+            return Err("challengesMap is not ordered by stage".into());
+        }
+        let challenge = |after: u32, stage_id: u64| {
+            let stage = (self.n_stages + after) as u64;
+            (challenges.iter().position(|c| c.stage == stage && c.stage_id == stage_id))
+                .map(|i| i as u64)
+                .ok_or_else(|| format!("challengesMap has no challenge {stage_id} of stage {stage}"))
+        };
+        let stages =
+            |m: &Option<Vec<PolMap>>| m.iter().flatten().map(|p| small(p.stage)).collect::<Result<Vec<_>, _>>();
+        let cm = self.cm_pols_map.as_deref().unwrap_or_default();
+        let q_col = (cm.iter().position(|p| p.stage == self.n_stages as u64 + 1 && p.stage_id == 0))
+            .ok_or("no Q column in cmPolsMap")?;
+        let q_index = (self.ev_map.iter().position(|e| e.type_ == EvMapEType::Cm && e.id == q_col as u64))
+            .ok_or("the Q column is not opened in evMap")?;
+        let layout = self.proof_layout();
+        let custom_commits = (self.custom_commits.iter().zip(&layout.custom_widths))
+            .map(|(cc, &n_cols)| {
+                let pv = cc.public_values.iter().map(|p| small(p.idx)).collect::<Result<Vec<_>, _>>()?;
+                let public_values = pv.try_into().map_err(|_| format!("custom commit {}: not 4 publics", cc.name))?;
+                Ok(CustomCommitInfo { n_cols, public_values })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let ss = &self.stark_struct;
+        let ldt = match (&ss.low_degree_test, &layout.ldt) {
+            // the verifier checks f_M's values; only the recursivef carries its coefficients
+            (LowDegreeTest::Fri(fri), _) if fri.final_pol_coefs => {
+                return Err("FRI's final polynomial as coefficients".into())
+            }
+            (LowDegreeTest::Fri(fri), LowDegreeLayout::Fri { steps, n_queries, .. }) => LdtInfo::Fri(FriInfo {
+                arity: layout.arity,
+                n_queries: *n_queries,
+                steps: steps.clone(),
+                last_level_verification: layout.last_level_verification,
+                pow_bits: fri.grinding_bits_queries,
+            }),
+            (LowDegreeTest::Stir(_), LowDegreeLayout::Stir(stir)) => LdtInfo::Stir(stir.clone()),
+            _ => return Err("the starkinfo and its proof layout disagree on the low-degree test".into()),
+        };
+        Ok(VerifierInfo {
+            n_stages: self.n_stages,
+            n_constants: layout.n_constants,
+            n_evals: layout.n_evals,
+            n_bits: ss.n_bits,
+            n_bits_ext: layout.n_bits_ext,
+            airgroup_values_stage: stages(&self.airgroupvalues_map)?,
+            air_values_stage: stages(&self.airvalues_map)?,
+            custom_commits,
+            circuit_type: self.circuit_type,
+            xi_idx: challenge(2, 0)?,
+            vf1_idx: challenge(3, 0)?,
+            vf2_idx: challenge(3, 1)?,
+            n_challenges_total: (challenge_stages.len() + ss.low_degree_test.num_ldt_challenges()) as u64,
+            challenge_stages,
+            num_vals: layout.num_vals,
+            opening_points: self.opening_points.clone(),
+            q_deg: self.q_deg,
+            q_index: q_index as u64,
+            fri_ev_groups: crate::deep::fri_ev_groups(self),
+            ldt,
+        })
     }
 
     /// The flat proof's geometry, shared by the prover, the CLI and the generated verifiers.

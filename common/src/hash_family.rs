@@ -445,6 +445,18 @@ pub fn rust_transcript_imports(hash: CommitmentHash) -> Vec<&'static str> {
     }
 }
 
+/// The native verifier of a basic univariate proof committed with `hash` over `arity`-ary trees: the instance of
+/// `stark_verify_basic` a generated verifier names with `rust_hash_type` and friends.
+pub fn uni_verify_fn(hash: CommitmentHash, arity: u64) -> Result<proofman_verifier::global::UniVerifyFn, String> {
+    use proofman_fields::{Blake3Transcript, Blake3_8, Goldilocks};
+    match (hash, arity) {
+        (CommitmentHash::Blake3, 2) => {
+            Ok(proofman_verifier::stark_verify_basic::<Blake3_8, Blake3_8, Blake3Transcript<Goldilocks>, Blake3_8>)
+        }
+        (hash, arity) => Err(format!("no native verifier for {hash} at arity {arity}")),
+    }
+}
+
 pub fn rust_grinding_type(hash: CommitmentHash) -> &'static str {
     match hash {
         CommitmentHash::Blake3 => "Blake3_8",

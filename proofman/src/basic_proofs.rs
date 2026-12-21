@@ -3,17 +3,21 @@
 //! global challenge from the instances' own stage-1 roots, so no instance can be swapped or edited
 //! without changing the challenge every other instance was proven under.
 
+use std::collections::hash_map::Entry;
+use std::collections::HashMap;
 use std::path::Path;
 
 use colored::Colorize;
 use serde::{Deserialize, Serialize};
 
-use proofman_common::{ProofCtx, ProofType, ProofmanError, ProofmanResult, SetupCtx};
+use proofman_common::hash_family::uni_verify_fn;
+use proofman_common::{ProofCtx, ProofType, ProofmanError, ProofmanResult, Setup, SetupCtx};
 use proofman_fields::{Goldilocks, PrimeField64};
-use proofman_verifier::global::{BasicInstance, GlobalAir, GlobalVerifierKey};
+use proofman_verifier::global::{BasicInstance, GlobalAir, GlobalVerifierKey, UniAir};
+use proofman_verifier::AirConstraints;
 use proofman_verifier::multilinear::Ext;
 
-use crate::{ext_values_by_stage, verify_proof, AirIrCache};
+use crate::{ext_values_by_stage, AirIrCache};
 
 /// Format tag prefixed to `basic_proofs.bin`; bump when the layout changes.
 const MAGIC: &[u8; 8] = b"BASICP02";
@@ -93,9 +97,30 @@ fn global_key<F: PrimeField64>(pctx: &ProofCtx<F>, sctx: &SetupCtx<F>) -> Proofm
     GlobalVerifierKey::from_global_info(&gi, airs).map_err(|e| ProofmanError::InvalidSetup(format!("{path}: {e}")))
 }
 
-/// `3·n` words as `n` extension elements.
-fn exts(words: &[u64]) -> Vec<Ext> {
-    words.as_chunks::<3>().0.iter().map(|w| Ext::from_array(&w.map(Goldilocks::new))).collect()
+/// A univariate air's native verifier: its geometry, the verifierinfo's constraint DAG and its constant root.
+fn uni_air<F: PrimeField64>(
+    pctx: &ProofCtx<F>,
+    setup: &Setup<F>,
+    airgroup_id: usize,
+    air_id: usize,
+) -> Result<UniAir, String> {
+    let si = &setup.stark_info;
+    let base = pctx.global_info.get_air_setup_path(airgroup_id, air_id, &ProofType::Basic).display().to_string();
+    let path = format!("{base}.verifierinfo.json");
+    let vi: serde_json::Value = std::fs::read_to_string(&path)
+        .map_err(|e| e.to_string())
+        .and_then(|s| serde_json::from_str(&s).map_err(|e| e.to_string()))
+        .map_err(|e| format!("{path}: {e}"))?;
+    let dag = vi.get("constraintDag").ok_or_else(|| format!("{path}: no constraintDag"))?.to_string();
+    let constraints = AirConstraints::from_json(&dag, &si.dag_lower_tables()?).map_err(|e| format!("{path}: {e:?}"))?;
+    let hash = si.commitment_hash(pctx.global_info.hash);
+    let vk = setup.get_vk();
+    Ok(UniAir {
+        info: si.verifier_info().map_err(|e| format!("{}: {e}", setup.air_name))?,
+        constraints,
+        const_root: std::array::from_fn(|i| Goldilocks::new(vk[i])),
+        verify: uni_verify_fn(hash, si.stark_struct.merkle_tree_arity)?,
+    })
 }
 
 /// Verify `proofs` against the proving key loaded in `pctx`/`sctx`: the global challenge from the
@@ -157,11 +182,13 @@ where
     if global_challenge.map(|v| v.as_canonical_u64()) != expected {
         return invalid("the global challenge does not follow from the instances' contributions".into());
     }
+    let gc = global_challenge;
     let mut global_challenge = global_challenge.map(|v| F::from_u64(v.as_canonical_u64()));
     pctx.set_global_challenge(2, &mut global_challenge);
 
     // ── Each instance, by its own system.
     let mut valid = true;
+    let mut uni_airs: HashMap<(usize, usize), UniAir> = HashMap::new();
     let mut airgroup_values: Vec<(usize, Vec<Ext>)> = Vec::with_capacity(proofs.instances.len());
     for (i, inst) in proofs.instances.iter().enumerate() {
         let setup = sctx.get_setup(inst.airgroup_id, inst.air_id)?;
@@ -170,16 +197,14 @@ where
         }
         let verified = match &inst.proof {
             BasicProof::Univariate(words) => {
-                let path = pctx.global_info.get_air_setup_path(inst.airgroup_id, inst.air_id, &ProofType::Basic);
-                let ok = verify_proof(
-                    words,
-                    &path.display().to_string(),
-                    Some(pctx.get_publics().clone()),
-                    Some(pctx.get_proof_values().clone()),
-                    Some(global_challenge.to_vec()),
-                );
-                let n = 3 * setup.stark_info.airgroupvalues_map.as_ref().map_or(0, |m| m.len());
-                ok.then(|| exts(&words[..n])).ok_or(None)
+                let air = match uni_airs.entry((inst.airgroup_id, inst.air_id)) {
+                    Entry::Occupied(e) => Ok(e.into_mut()),
+                    Entry::Vacant(e) => uni_air(pctx, setup, inst.airgroup_id, inst.air_id).map(|a| e.insert(a)),
+                };
+                air.map_err(|e| Some(ProofmanError::InvalidSetup(e))).and_then(|air| {
+                    (air.verify)(words, &publics, &air.const_root, &proof_values, &gc, &air.info, &air.constraints)
+                        .ok_or(None)
+                })
             }
             BasicProof::Multilinear(words) => {
                 ir_cache.key(setup).and_then(|k| crate::ml_verify_proof(pctx, setup, &k, words)).map_err(Some)
@@ -203,10 +228,9 @@ where
 
     // ── Global constraints, on the airgroup values aggregated.
     let by_instance: Vec<(usize, &[Ext])> = airgroup_values.iter().map(|(ag, v)| (*ag, v.as_slice())).collect();
-    let failing = gvk.aggregate(&by_instance).and_then(|aggregated| {
-        let gc = global_challenge.map(|v| Goldilocks::new(v.as_canonical_u64()));
-        gvk.failing_constraints(&publics, &gc, &proof_values, &aggregated)
-    });
+    let failing = gvk
+        .aggregate(&by_instance)
+        .and_then(|aggregated| gvk.failing_constraints(&publics, &gc, &proof_values, &aggregated));
     let labels = pctx.global_info.global_constraint_labels();
     match failing {
         Ok(ids) => {

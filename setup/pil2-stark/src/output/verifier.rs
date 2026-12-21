@@ -2,10 +2,9 @@ use anyhow::{anyhow, Result};
 use std::fs;
 
 use proofman_common::hash_family::{self, HashFamily};
-use proofman_common::LowDegreeLayout;
+use proofman_verifier::LdtInfo;
 use proofman_verifier::{AirConstraints, LowerTables};
 use crate::types::stark_info::{StarkInfo, VerifierInfo};
-use crate::types::stark_struct::LowDegreeTest;
 
 pub fn write_verifier_rust_file(
     path: &str,
@@ -35,43 +34,20 @@ enum Api {
     Basic([u64; 4]),
 }
 
-/// The `challengesMap` position of challenge `stage_id` of stage `nStages + after` (xi: 2, vf1/vf2: 3).
-fn deep_challenge_idx(stark_info: &StarkInfo, after: u64, stage_id: u64) -> Result<u64> {
-    let stage = stark_info.n_stages + after;
-    stark_info
-        .challenges_map
-        .iter()
-        .position(|c| c.stage == stage && c.stage_id == stage_id)
-        .map(|i| i as u64)
-        .ok_or_else(|| anyhow::anyhow!("challengesMap has no challenge {stage_id} of stage {stage}"))
-}
-
 fn prepare_verifier_rust(
     stark_info: &StarkInfo,
     verifier_info: &VerifierInfo,
     family: HashFamily,
     api: Api,
 ) -> Result<String> {
-    // The multiproof codec replays a final proof of three roots and no values or custom trees.
     let common = &stark_info.common;
-    let layout = common.proof_layout();
-    if stark_info.multiproof && (layout.n_values > 0 || !layout.custom_widths.is_empty() || stark_info.n_stages != 2) {
+    let info = common.verifier_info().map_err(|e| anyhow!("the native verifier cannot take this key: {e}"))?;
+    // The multiproof codec replays a final proof of three roots and no values or custom trees.
+    let layout = info.proof_layout();
+    if stark_info.multiproof && (layout.n_values > 0 || !layout.custom_widths.is_empty() || info.n_stages != 2) {
         anyhow::bail!("a multiproof key has 2 stages and no values or custom commits");
     }
-    // The transcript draws the challenges in the map's order, stage by stage.
-    let challenge_stages = (stark_info.challenges_map.iter())
-        .map(|c| u32::try_from(c.stage).map_err(|_| anyhow!("challenge stage {} past u32", c.stage)))
-        .collect::<Result<Vec<u32>>>()?;
-    anyhow::ensure!(challenge_stages.windows(2).all(|w| w[0] <= w[1]), "challengesMap is not ordered by stage");
-    // The Rust verifier checks f_M's values; only the recursivef carries its coefficients.
-    if let LowDegreeTest::Fri(fri) = &stark_info.stark_struct.low_degree_test {
-        if fri.final_pol_coefs {
-            anyhow::bail!(
-                "the Rust verifier reads FRI's final polynomial as values, and this stark info has finalPolCoefs"
-            );
-        }
-    }
-    let hash = stark_info.stark_struct.commitment_hash.unwrap_or_else(|| family.commitment_hash());
+    let hash = common.commitment_hash(family);
     // Leaf + compression hashes follow the Merkle tree arity; grinding is a fixed-width hash.
     let merkle_arity = stark_info.stark_struct.merkle_tree_arity;
     let merkle_hash_type = hash_family::rust_hash_type(hash, merkle_arity as u64);
@@ -98,9 +74,9 @@ fn prepare_verifier_rust(
         (Api::Final, true) => "verify_multiproof",
         (Api::Final, false) => "stark_verify",
     };
-    let ldt_import = match stark_info.stark_struct.low_degree_test {
-        LowDegreeTest::Fri(_) => "FriInfo",
-        LowDegreeTest::Stir(_) => "StirParams",
+    let ldt_import = match info.ldt {
+        LdtInfo::Fri(_) => "FriInfo",
+        LdtInfo::Stir(_) => "StirParams",
     };
     lines.push(format!("use proofman_fields::{{Goldilocks, {}}};", hash_imports.join(", ")));
     let cc_import = if layout.custom_widths.is_empty() { "" } else { "CustomCommitInfo, " };
@@ -120,94 +96,7 @@ fn prepare_verifier_rust(
     lines.extend(dag_tables_rust(&tables));
     lines.push(String::new());
 
-    // The shared STARK geometry, identical for both low-degree tests.
-
-    let opening_points_str: Vec<String> = stark_info.opening_points.iter().map(|p| p.to_string()).collect();
-
-    // The FRI query polynomial is structural, so the verifier evaluates it from
-    // the evaluation map instead of an unrolled per-air function.
-    let group_strs: Vec<String> = proofman_common::deep::fri_ev_groups(common)
-        .iter()
-        .map(|g| {
-            let refs: Vec<String> = g
-                .refs
-                .iter()
-                .map(|r| format!("FriEvalRef::new({}, {}, {}, {})", r.bucket, r.offset, r.dim, r.col))
-                .collect();
-            format!("FriEvalGroup {{ opening: {}, refs: vec![{}] }}", g.opening, refs.join(", "))
-        })
-        .collect();
-    let fri_ev_groups_str =
-        format!("        fri_ev_groups: vec![\n            {}\n        ],", group_strs.join(",\n            "));
-
-    // Find q_index: the evMap index of the cm polynomial at stage nStages+1, stageId 0
-    let q_index = (stark_info.cm_pols_map.iter().position(|p| p.stage == stark_info.n_stages + 1 && p.stage_id == 0))
-        .ok_or_else(|| anyhow!("no Q column in cmPolsMap"))?;
-    let q_ev_index = (stark_info
-        .ev_map
-        .iter()
-        .position(|ev| ev.ev_type == proofman_common::EvMapEType::Cm && ev.id == q_index as u64))
-    .ok_or_else(|| anyhow!("the Q column is not opened in evMap"))?;
-
-    let num_vals: Vec<String> = layout.num_vals.iter().map(|v| v.to_string()).collect();
-    let xi_idx = deep_challenge_idx(stark_info, 2, 0)?;
-    let n_challenges_total = stark_info.challenges_map.len() + common.stark_struct.low_degree_test.num_ldt_challenges();
-    let (vf1_idx, vf2_idx) = (deep_challenge_idx(stark_info, 3, 0)?, deep_challenge_idx(stark_info, 3, 1)?);
-    let vec_str = |v: &[u64]| -> String { v.iter().map(|b| b.to_string()).collect::<Vec<String>>().join(", ") };
-
-    // verifier_info function
-    lines.push("#[rustfmt::skip]".to_string());
-    lines.push("fn verifier_info() -> VerifierInfo {".to_string());
-    lines.push("    VerifierInfo {".to_string());
-    lines.push(format!("        n_stages: {},", stark_info.n_stages));
-    lines.push(format!("        n_constants: {},", layout.n_constants));
-    lines.push(format!("        n_evals: {},", layout.n_evals));
-    lines.push(format!("        n_bits: {},", stark_info.stark_struct.n_bits));
-    lines.push(format!("        n_bits_ext: {},", layout.n_bits_ext));
-    lines.push(format!("        challenge_stages: vec!{challenge_stages:?},"));
-    lines.push(format!("        airgroup_values_stage: vec!{:?},", tables.airgroup_values_stage));
-    lines.push(format!("        air_values_stage: vec!{:?},", tables.air_values_stage));
-    lines.push("        custom_commits: vec![".to_string());
-    for (cc, &n_cols) in common.custom_commits.iter().zip(&layout.custom_widths) {
-        let pv: Vec<u64> = cc.public_values.iter().map(|p| p.idx).collect();
-        anyhow::ensure!(pv.len() == 4, "custom commit {}: its root is not 4 publics", cc.name);
-        lines.push(format!("            CustomCommitInfo {{ n_cols: {n_cols}, public_values: {pv:?} }},"));
-    }
-    lines.push("        ],".to_string());
-    lines.push(format!("        circuit_type: {:?},", common.circuit_type));
-    lines.push(format!("        xi_idx: {xi_idx},"));
-    lines.push(format!("        vf1_idx: {vf1_idx},"));
-    lines.push(format!("        vf2_idx: {vf2_idx},"));
-    lines.push(format!("        n_challenges_total: {n_challenges_total},"));
-    lines.push(format!("        num_vals: vec![{}],", num_vals.join(", ")));
-    lines.push(format!("        opening_points: vec![{}],", opening_points_str.join(", ")));
-    lines.push(format!("        q_deg: {},", stark_info.q_deg));
-    lines.push(format!("        q_index: {},", q_ev_index));
-    lines.push(fri_ev_groups_str);
-    match (&stark_info.stark_struct.low_degree_test, &layout.ldt) {
-        (LowDegreeTest::Fri(fri), LowDegreeLayout::Fri { steps, n_queries, .. }) => {
-            lines.push("        ldt: LdtInfo::Fri(FriInfo {".to_string());
-            lines.push(format!("            arity: {},", layout.arity));
-            lines.push(format!("            n_queries: {n_queries},"));
-            lines.push(format!("            steps: vec![{}],", vec_str(steps)));
-            lines.push(format!("            last_level_verification: {},", layout.last_level_verification));
-            lines.push(format!("            pow_bits: {},", fri.grinding_bits_queries));
-        }
-        (LowDegreeTest::Stir(_), LowDegreeLayout::Stir(stir)) => {
-            lines.push("        ldt: LdtInfo::Stir(StirParams {".to_string());
-            lines.push(format!("            folding_factors: vec![{}],", vec_str(&stir.folding_factors)));
-            lines.push(format!("            log_degrees: vec![{}],", vec_str(&stir.log_degrees)));
-            lines.push(format!("            log_domain_sizes: vec![{}],", vec_str(&stir.log_domain_sizes)));
-            lines.push(format!("            num_queries: vec![{}],", vec_str(&stir.num_queries)));
-            lines.push(format!("            grinding_bits_queries: vec![{}],", vec_str(&stir.grinding_bits_queries)));
-            lines.push(format!("            arity: {},", stir.arity));
-            lines.push(format!("            last_level_verification: {},", stir.last_level_verification));
-        }
-        _ => anyhow::bail!("starkinfo and its proof layout disagree on the low-degree test"),
-    }
-    lines.push("        }),".to_string());
-    lines.push("    }".to_string());
-    lines.push("}\n".to_string());
+    lines.extend(verifier_info_rust(&info));
 
     let generics = format!("{merkle_hash_type}, {merkle_hash_type}, {transcript_type}, {grinding_type}");
     if let Api::Basic(root) = api {
@@ -269,6 +158,67 @@ fn prepare_verifier_rust(
     lines.push("}\n".to_string());
 
     Ok(lines.join("\n"))
+}
+
+/// `fn verifier_info() -> VerifierInfo` rendering `info`.
+fn verifier_info_rust(info: &proofman_verifier::VerifierInfo) -> Vec<String> {
+    let mut lines = vec!["#[rustfmt::skip]".to_string(), "fn verifier_info() -> VerifierInfo {".into()];
+    lines.push("    VerifierInfo {".into());
+    lines.push(format!("        n_stages: {},", info.n_stages));
+    lines.push(format!("        n_constants: {},", info.n_constants));
+    lines.push(format!("        n_evals: {},", info.n_evals));
+    lines.push(format!("        n_bits: {},", info.n_bits));
+    lines.push(format!("        n_bits_ext: {},", info.n_bits_ext));
+    lines.push(format!("        challenge_stages: vec!{:?},", info.challenge_stages));
+    lines.push(format!("        airgroup_values_stage: vec!{:?},", info.airgroup_values_stage));
+    lines.push(format!("        air_values_stage: vec!{:?},", info.air_values_stage));
+    lines.push("        custom_commits: vec![".into());
+    for cc in &info.custom_commits {
+        lines.push(format!(
+            "            CustomCommitInfo {{ n_cols: {}, public_values: {:?} }},",
+            cc.n_cols, cc.public_values
+        ));
+    }
+    lines.push("        ],".into());
+    lines.push(format!("        circuit_type: {:?},", info.circuit_type));
+    lines.push(format!("        xi_idx: {},", info.xi_idx));
+    lines.push(format!("        vf1_idx: {},", info.vf1_idx));
+    lines.push(format!("        vf2_idx: {},", info.vf2_idx));
+    lines.push(format!("        n_challenges_total: {},", info.n_challenges_total));
+    lines.push(format!("        num_vals: vec!{:?},", info.num_vals));
+    lines.push(format!("        opening_points: vec!{:?},", info.opening_points));
+    lines.push(format!("        q_deg: {},", info.q_deg));
+    lines.push(format!("        q_index: {},", info.q_index));
+    lines.push("        fri_ev_groups: vec![".into());
+    for g in &info.fri_ev_groups {
+        let refs: Vec<String> = (g.refs.iter())
+            .map(|r| format!("FriEvalRef::new({}, {}, {}, {})", r.bucket, r.offset, r.dim, r.col))
+            .collect();
+        lines.push(format!("            FriEvalGroup {{ opening: {}, refs: vec![{}] }},", g.opening, refs.join(", ")));
+    }
+    lines.push("        ],".into());
+    match &info.ldt {
+        LdtInfo::Fri(f) => {
+            lines.push("        ldt: LdtInfo::Fri(FriInfo {".into());
+            lines.push(format!("            arity: {},", f.arity));
+            lines.push(format!("            n_queries: {},", f.n_queries));
+            lines.push(format!("            steps: vec!{:?},", f.steps));
+            lines.push(format!("            last_level_verification: {},", f.last_level_verification));
+            lines.push(format!("            pow_bits: {},", f.pow_bits));
+        }
+        LdtInfo::Stir(p) => {
+            lines.push("        ldt: LdtInfo::Stir(StirParams {".into());
+            lines.push(format!("            folding_factors: vec!{:?},", p.folding_factors));
+            lines.push(format!("            log_degrees: vec!{:?},", p.log_degrees));
+            lines.push(format!("            log_domain_sizes: vec!{:?},", p.log_domain_sizes));
+            lines.push(format!("            num_queries: vec!{:?},", p.num_queries));
+            lines.push(format!("            grinding_bits_queries: vec!{:?},", p.grinding_bits_queries));
+            lines.push(format!("            arity: {},", p.arity));
+            lines.push(format!("            last_level_verification: {},", p.last_level_verification));
+        }
+    }
+    lines.extend(["        }),".to_string(), "    }".into(), "}\n".into()]);
+    lines
 }
 
 /// `fn dag_tables() -> LowerTables` rendering `t`.
