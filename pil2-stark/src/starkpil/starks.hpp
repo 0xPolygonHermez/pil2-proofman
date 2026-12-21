@@ -403,8 +403,10 @@ void Starks<ElementType>::calculateDeepPolynomial(StepsParams &params, Expressio
     constexpr uint64_t BLOCK = 256;
 #pragma omp parallel
     {
-    std::vector<F3::Element> denBuf(BLOCK * nOpenings); // heap: 0.6 MB at 97 openings vs a 2 MB Rust thread stack
-    F3::Element *den = denBuf.data();
+    // heap: 0.6 MB at 97 openings vs a 2 MB Rust thread stack. F3::Element is an array, which
+    // libc++ (macOS) refuses as a vector element: hold the base-field words and view them as F3.
+    std::vector<Goldilocks::Element> denBuf(BLOCK * nOpenings * FIELD_EXTENSION);
+    F3::Element *den = reinterpret_cast<F3::Element *>(denBuf.data());
 #pragma omp for
     for (uint64_t b = 0; b < NExtended; b += BLOCK) {
         const uint64_t n = std::min(BLOCK, NExtended - b);
