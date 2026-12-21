@@ -26,6 +26,7 @@ static constexpr uint32_t SC_DIGEST = 4;
 static_assert(Blake3GoldilocksGPU::CAPACITY == SC_DIGEST,
               "shared leaf/tree paths assume equal digest widths");
 static_assert(Sha256GoldilocksGPU::CAPACITY == SC_DIGEST, "shared leaf/tree paths assume equal digest widths");
+static_assert(Keccak256GoldilocksGPU::CAPACITY == SC_DIGEST, "shared leaf/tree paths assume equal digest widths");
 
 [[noreturn]] static void scUnknownHash(StreamCommitHash hash)
 {
@@ -38,6 +39,7 @@ static uint32_t scArity(StreamCommitHash hash)
     switch (hash) {
         case StreamCommitHash::Blake3: return Blake3GoldilocksGPU::ARITY;
         case StreamCommitHash::Sha256: return Sha256GoldilocksGPU::ARITY;
+        case StreamCommitHash::Keccak256: return Keccak256GoldilocksGPU::ARITY;
     }
     scUnknownHash(hash);
 }
@@ -47,6 +49,7 @@ static uint32_t scChunkCols(StreamCommitHash hash)
     switch (hash) {
         case StreamCommitHash::Blake3: return blake3core::BLOCK_U64;
         case StreamCommitHash::Sha256: return sha256core::Core::RATE;
+        case StreamCommitHash::Keccak256: return keccakcore::Core::RATE;
     }
     scUnknownHash(hash);
 }
@@ -506,6 +509,10 @@ static void scReduceTree(uint64_t *d_tree, uint64_t nLeaves, uint32_t arity,
                 bhLaunchMerkleNode<sha256core::Core>(arity, blks, tpb, s, d_tree, nextN, nextIndex,
                                                      pending + extraZeros);
                 break;
+            case StreamCommitHash::Keccak256:
+                bhLaunchMerkleNode<keccakcore::Core>(arity, blks, tpb, s, d_tree, nextN, nextIndex,
+                                                     pending + extraZeros);
+                break;
             default: scUnknownHash(hash);
         }
         CHECKCUDAERR(cudaGetLastError());
@@ -556,6 +563,7 @@ static uint32_t scStateCols(StreamCommitHash hash, uint64_t nCols)
     switch (hash) {
         case StreamCommitHash::Blake3: return scBlake3StateCols(nCols);
         case StreamCommitHash::Sha256: return sha256core::Core::STATE_WORDS;
+        case StreamCommitHash::Keccak256: return keccakcore::Core::STATE_WORDS;
     }
     scUnknownHash(hash);
 }
@@ -565,6 +573,7 @@ void streamCommitWarmConstants(StreamCommitHash hash)
     switch (hash) {
         case StreamCommitHash::Blake3: break;   // no device constants
         case StreamCommitHash::Sha256: break;
+        case StreamCommitHash::Keccak256: break;
     }
 }
 
@@ -713,6 +722,10 @@ int64_t streamCommitPacked(gl64_t *slotBase, const StreamCommitDims &dims,
                 break;
             case StreamCommitHash::Sha256:
                 scByteHashAbsorbChunkKernel<sha256core::Core><<<ablk, SC_TPB, 0, stream>>>(
+                    d_rate, d_cap, cc, k == 0, k == nChunks - 1, dims.nCols, NExt);
+                break;
+            case StreamCommitHash::Keccak256:
+                scByteHashAbsorbChunkKernel<keccakcore::Core><<<ablk, SC_TPB, 0, stream>>>(
                     d_rate, d_cap, cc, k == 0, k == nChunks - 1, dims.nCols, NExt);
                 break;
             default: scUnknownHash(hash);

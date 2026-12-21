@@ -101,23 +101,25 @@ impl From<HashFamily> for &'static str {
 /// A starkinfo names it as `starkStruct.commitmentHash` (GL keys only; absent on older keys, where it
 /// is the chain's family). A family's hash carries the family's name.
 ///
-/// SHA-256 (FIPS 180-4) belongs to no family: no recursion circuit verifies it, so only a key outside
-/// a chain commits with it, and the C++ verifier checks its proofs.
+/// SHA-256 (FIPS 180-4) and Keccak-256 (Ethereum's padding) belong to no family: no recursion circuit
+/// verifies them, so only a key outside a chain commits with one, and the C++ verifier checks its proofs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "&'static str")]
 pub enum CommitmentHash {
     Blake3,
     Sha256,
+    Keccak256,
 }
 
 impl CommitmentHash {
-    pub const ALL: [CommitmentHash; 2] = [CommitmentHash::Blake3, CommitmentHash::Sha256];
+    pub const ALL: [CommitmentHash; 3] = [CommitmentHash::Blake3, CommitmentHash::Sha256, CommitmentHash::Keccak256];
 
     /// The id `set_hash_family_c` takes (C++ `HashFamily` in hash_family.hpp, the process's commitment hash).
     pub const fn ffi_id(self) -> u8 {
         match self {
             CommitmentHash::Blake3 => 3,
             CommitmentHash::Sha256 => 4,
+            CommitmentHash::Keccak256 => 5,
         }
     }
 
@@ -125,6 +127,7 @@ impl CommitmentHash {
         match self {
             CommitmentHash::Blake3 => "blake3",
             CommitmentHash::Sha256 => "sha256",
+            CommitmentHash::Keccak256 => "keccak256",
         }
     }
 }
@@ -165,6 +168,8 @@ impl From<CommitmentHash> for &'static str {
 pub fn merkle_tree_arity(hash: CommitmentHash) -> u64 {
     match hash {
         CommitmentHash::Blake3 | CommitmentHash::Sha256 => 2,
+        // Four digests are 16 elements, under the 17 of the rate: one permutation per node.
+        CommitmentHash::Keccak256 => 4,
     }
 }
 
@@ -188,16 +193,17 @@ pub fn recursive_bits_threshold(family: HashFamily) -> usize {
 /// the tree's arity, so a shorter path only moves its optimum. See `stark_struct::optimal_fri_steps`.
 pub fn uses_optimal_fri_schedule(hash: CommitmentHash) -> bool {
     match hash {
-        CommitmentHash::Blake3 | CommitmentHash::Sha256 => true,
+        CommitmentHash::Blake3 | CommitmentHash::Sha256 | CommitmentHash::Keccak256 => true,
     }
 }
 
 /// Field elements one compression of `hash` absorbs: a BLAKE3 or SHA-256 block is 64 bytes, so 8
-/// Goldilocks elements. A leaf of `w` elements costs `ceil(w / this)` (SHA-256 pays one more when its
-/// padding does not fit the last block).
+/// Goldilocks elements, and Keccak-256's rate is 136 bytes, 17 elements. A leaf of `w` elements costs
+/// `ceil(w / this)` (SHA-256 and Keccak-256 pay one more when their padding does not fit the last block).
 pub fn compression_block_elements(hash: CommitmentHash) -> usize {
     match hash {
         CommitmentHash::Blake3 | CommitmentHash::Sha256 => 8,
+        CommitmentHash::Keccak256 => 17,
     }
 }
 
@@ -401,7 +407,7 @@ pub const DIGEST_SIZE: u64 = 4;
 /// True when the hash's kernels support exactly one tree geometry
 pub fn has_forced_tree_geometry(hash: CommitmentHash) -> bool {
     match hash {
-        CommitmentHash::Blake3 | CommitmentHash::Sha256 => true,
+        CommitmentHash::Blake3 | CommitmentHash::Sha256 | CommitmentHash::Keccak256 => true,
     }
 }
 
@@ -589,8 +595,8 @@ mod tests {
         assert!("Keccak".parse::<CommitmentHash>().is_err());
     }
 
-    /// SHA-256 is a commitment hash of no family: `--hash` refuses it, and the multiproof codec is
-    /// blake3's alone.
+    /// SHA-256 and Keccak-256 are commitment hashes of no family: `--hash` refuses them, and the
+    /// multiproof codec is blake3's alone.
     #[test]
     fn the_hashes_of_no_family() {
         use CommitmentHash as C;
@@ -606,7 +612,8 @@ mod tests {
             assert!(!has_multiproof_codec(h, arity, arity));
         };
         check(C::Sha256, "sha256", 4, 2, 8);
+        check(C::Keccak256, "keccak256", 5, 4, 17);
         let e = "sha3".parse::<C>().unwrap_err();
-        assert!(e.contains("unknown commitment hash") && e.contains("sha256"), "{e}");
+        assert!(e.contains("unknown commitment hash") && e.contains("keccak256"), "{e}");
     }
 }

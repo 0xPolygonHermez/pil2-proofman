@@ -103,7 +103,8 @@ static void runStreamCommitReduced(uint64_t nBits, uint64_t nCols, int reps,
                                    uint64_t wordsPerRow = MAIN_WORDS)
 {
     const uint64_t nBitsExt = nBits + 1;
-    const uint32_t arity    = 2;
+    // The slot's tree is the family's: Keccak-256 nodes take four children.
+    const uint32_t arity    = hash == StreamCommitHash::Keccak256 ? Keccak256GoldilocksGPU::ARITY : 2;
     const uint32_t CAP      = 4;
     const uint32_t TPB      = 128;
     const uint64_t N = 1ull << nBits, NExt = 1ull << nBitsExt;
@@ -149,6 +150,9 @@ static void runStreamCommitReduced(uint64_t nBits, uint64_t nCols, int reps,
             case StreamCommitHash::Sha256:
                 Sha256GoldilocksGPU::merkletree(arity, d_tref, (uint64_t*)d_ext, nCols, NExt, Layout::ColMajor, s);
                 break;
+            case StreamCommitHash::Keccak256:
+                Keccak256GoldilocksGPU::merkletree(arity, d_tref, (uint64_t*)d_ext, nCols, NExt, Layout::ColMajor, s);
+                break;
         }
         CHECKCUDAERR(cudaStreamSynchronize(s));
         CHECKCUDAERR(cudaMemcpy(rootRef.data(), d_tref + treeElems - CAP, CAP*8, cudaMemcpyDeviceToHost));
@@ -174,7 +178,7 @@ static void runStreamCommitReduced(uint64_t nBits, uint64_t nCols, int reps,
     if (reps > 1) total_ms /= (reps - 1);
 
     printf("[stream-commit] %s nBits=%lu nCols=%lu lib entry (H2D + commit): %.2f ms, slot %.0f MiB\n",
-           hash == StreamCommitHash::Blake3 ? "blake3" : "sha256",
+           hash == StreamCommitHash::Blake3 ? "blake3" : (hash == StreamCommitHash::Sha256 ? "sha256" : "keccak256"),
            nBits, nCols, total_ms,
            (double)slotElems * 8 / (1 << 20));
 
@@ -541,4 +545,14 @@ TEST(GOLDILOCKS_TEST, stream_commit_sha256)
 TEST(GOLDILOCKS_TEST, stream_commit_sha256_main_shape)
 {
     runStreamCommitReduced(22, 38, 4, StreamCommitHash::Sha256);
+}
+
+TEST(GOLDILOCKS_TEST, stream_commit_keccak256)
+{
+    runStreamCommitByteHash(StreamCommitHash::Keccak256);
+}
+
+TEST(GOLDILOCKS_TEST, stream_commit_keccak256_main_shape)
+{
+    runStreamCommitReduced(22, 38, 4, StreamCommitHash::Keccak256);
 }

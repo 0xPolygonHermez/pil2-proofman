@@ -74,6 +74,7 @@ static void withGpuHashFamily(Fn &&fn)
     switch (get_hash_family()) {
     case HashFamily::Blake3: fn((Blake3GoldilocksGPU *)nullptr); return;
     case HashFamily::Sha256: fn((Sha256GoldilocksGPU *)nullptr); return;
+    case HashFamily::Keccak256: fn((Keccak256GoldilocksGPU *)nullptr); return;
     default:
         zklog.error(std::string("No GPU implementation of hash family ") + toString(get_hash_family()));
         exitProcess();
@@ -2932,6 +2933,7 @@ static std::optional<StreamCommitHash> streamCommitHashFor(HashFamily f) {
     switch (f) {
         case HashFamily::Blake3: return StreamCommitHash::Blake3;
         case HashFamily::Sha256: return StreamCommitHash::Sha256;
+        case HashFamily::Keccak256: return StreamCommitHash::Keccak256;
         default:                 return std::nullopt;
     }
 }

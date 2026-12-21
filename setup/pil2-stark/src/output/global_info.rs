@@ -325,6 +325,7 @@ mod agg_arity_tests {
             assert_eq!(v["transcriptArity"], serde_json::json!(arity));
         };
         check("sha256", 2);
+        check("keccak256", 4);
     }
 }
 

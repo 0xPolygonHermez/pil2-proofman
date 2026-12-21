@@ -749,6 +749,7 @@ mod tests {
             assert_eq!((ss.commitment_hash, ss.merkle_tree_arity, ss.transcript_arity), (Some(hash), arity, arity));
         };
         check(CommitmentHash::Sha256, 2);
+        check(CommitmentHash::Keccak256, 4);
     }
 
     /// A key commits with one hash: what its airs name, else the family's; airs that disagree are refused.
@@ -758,7 +759,7 @@ mod tests {
         let key_hash =
             |json: &str| StarkStructsConfig::from_json_str(json).unwrap().commitment_hash(airs, HashFamily::Blake3);
         assert_eq!(key_hash("{}").unwrap(), CommitmentHash::Blake3);
-        assert_eq!(key_hash(r#"{"default": {"commitmentHash": "sha256"}}"#).unwrap(), CommitmentHash::Sha256);
+        assert_eq!(key_hash(r#"{"default": {"commitmentHash": "keccak256"}}"#).unwrap(), CommitmentHash::Keccak256);
         let both = r#"{"A": {"commitmentHash": "sha256"}, "G": {"B": {"commitmentHash": "sha256"}}}"#;
         assert_eq!(key_hash(both).unwrap(), CommitmentHash::Sha256);
         let e = key_hash(r#"{"A": {"commitmentHash": "sha256"}}"#).unwrap_err().to_string();

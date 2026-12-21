@@ -30,6 +30,7 @@ inline void withCpuHashFamily(const char *what, Fn &&fn) {
     switch (get_hash_family()) {
         case HashFamily::Blake3: fn((Blake3Goldilocks *)nullptr); return;
         case HashFamily::Sha256: fn((Sha256Goldilocks *)nullptr); return;
+        case HashFamily::Keccak256: fn((Keccak256Goldilocks *)nullptr); return;
         default: unsupportedHashFamily(what);
     }
 }

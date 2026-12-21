@@ -10,12 +10,14 @@ enum class HashFamily : uint8_t {
     // 1 and 2 were Poseidon1 and Poseidon2: retired, never reuse them.
     Blake3    = 3,
     Sha256    = 4,
+    Keccak256 = 5,
 };
 
 inline const char *toString(HashFamily h) {
     switch (h) {
         case HashFamily::Blake3:    return "blake3";
         case HashFamily::Sha256:    return "sha256";
+        case HashFamily::Keccak256: return "keccak256";
         case HashFamily::Undefined: return "Undefined";
     }
     return "Unknown";
@@ -26,6 +28,7 @@ inline HashFamily hashFamilyFromU8(uint8_t v) {
     switch (v) {
         case static_cast<uint8_t>(HashFamily::Blake3):    return HashFamily::Blake3;
         case static_cast<uint8_t>(HashFamily::Sha256):    return HashFamily::Sha256;
+        case static_cast<uint8_t>(HashFamily::Keccak256): return HashFamily::Keccak256;
         default: throw std::runtime_error("invalid HashFamily ABI value: " + std::to_string(v));
     }
 }
@@ -34,6 +37,7 @@ inline HashFamily hashFamilyFromU8(uint8_t v) {
 inline HashFamily hashFamilyFromString(const std::string &s) {
     if (s == "blake3")    return HashFamily::Blake3;
     if (s == "sha256")    return HashFamily::Sha256;
+    if (s == "keccak256") return HashFamily::Keccak256;
     throw std::runtime_error("unknown commitment hash: " + s);
 }
 
