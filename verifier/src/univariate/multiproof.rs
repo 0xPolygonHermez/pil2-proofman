@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 use proofman_fields::{CubicExtensionField, Field, Goldilocks, Hash, PrimeField64, TranscriptLike};
 
 use super::layout::{last_level_words, sibling_words, LowDegreeLayout, ProofLayout, Segment};
-use super::replay::{fri_transcript, prefix_transcript, stir_transcript, StirTranscript};
+use super::replay::{fri_transcript, prefix_transcript, stir_transcript, LdtTranscript};
 
 type E3 = CubicExtensionField<Goldilocks>;
 
@@ -111,17 +111,17 @@ fn split<'a>(layout: &ProofLayout, proof: &'a [u64], flat: bool) -> Option<(Spli
     Some((split, sibling_blocks))
 }
 
-/// What a checked expansion hands the STIR verifier: per tree (stage trees, then T_0 … T_{M−1}) the
+/// What a checked expansion hands the verifier: per tree (stage trees, then the low-degree test's) the
 /// leaves it checked against the root, and the transcript it replayed to find them.
 pub(crate) struct Proven {
     pub leaves: Vec<Vec<u64>>,
     pub prefix: [E3; 6],
-    pub stir: StirTranscript,
+    pub ldt: LdtTranscript,
 }
 
-type Replay = Option<([E3; 6], StirTranscript)>;
+type Replay = ([E3; 6], LdtTranscript);
 
-/// Per tree, the leaf each query opens; for STIR also the replayed transcript.
+/// Per tree, the leaf each query opens, and the replayed transcript.
 fn tree_indices<T: TranscriptLike<Goldilocks>>(
     layout: &ProofLayout,
     split: &Split,
@@ -140,7 +140,7 @@ fn tree_indices<T: TranscriptLike<Goldilocks>>(
     let n_stage_trees = layout.n_stages as usize + 2;
     let ldt_roots = split.data[3 + n_stage_trees];
     let tail = *split.data.last()?;
-    let (round1, ldt_trees, replay): (Vec<u64>, Vec<Vec<u64>>, Replay) = match &layout.ldt {
+    let (round1, ldt_trees, replay): (Vec<u64>, Vec<Vec<u64>>, LdtTranscript) = match &layout.ldt {
         LowDegreeLayout::Fri { steps, n_queries, final_pol_bits } => {
             let n = steps.len();
             let n_final = 1usize << final_pol_bits;
@@ -153,7 +153,7 @@ fn tree_indices<T: TranscriptLike<Goldilocks>>(
                 *n_queries,
             );
             let folded = steps[1..].iter().map(|&bits| fri.queries.iter().map(|q| q % (1 << bits)).collect()).collect();
-            (fri.queries, folded, None)
+            (fri.queries.clone(), folded, LdtTranscript::Fri(fri))
         }
         LowDegreeLayout::Stir(stir) => {
             // The tail: β_1 … β_{M−1}, p, the nonces, then Âns and Sh.
@@ -195,12 +195,12 @@ fn tree_indices<T: TranscriptLike<Goldilocks>>(
                     q.iter().map(|r| r % n_leaves).collect()
                 })
                 .collect();
-            (raw[0].clone(), folded, Some((prefix, st)))
+            (raw[0].clone(), folded, LdtTranscript::Stir(st))
         }
     };
     let mut out = vec![round1; n_stage_trees];
     out.extend(ldt_trees);
-    Some((out, replay))
+    Some((out, (prefix, replay)))
 }
 
 /// Widest node the codec walks: a node hash takes `arity` four-word digests in a state of at most 16.
@@ -382,7 +382,7 @@ where
 
 /// Checks every tree's openings of `wire` against its root (or published last level) and returns,
 /// per tree, the leaves it proved. `None` if any check fails. Merkle only, not a verifier: use
-/// [`crate::verify_multiproof_stir`].
+/// [`crate::verify_multiproof`].
 pub fn check_multiproof<LH, NH, T>(wire: &[u64], vk: &[u64], layout: &ProofLayout) -> Option<Vec<Vec<u64>>>
 where
     LH: Hash<Goldilocks>,
@@ -392,21 +392,16 @@ where
     expand::<LH, NH, T>(wire, vk, layout, true).map(|(_, leaves, _)| leaves)
 }
 
-/// [`check_multiproof`] of a STIR proof, for `stark_verify_stir`: the flat proof with its sibling
-/// blocks left zero (it reads no path), and the transcript the check replayed.
-pub(crate) fn expand_stir_checked<LH, NH, T>(
-    wire: &[u64],
-    vk: &[u64],
-    layout: &ProofLayout,
-) -> Option<(Vec<u64>, Proven)>
+/// [`check_multiproof`] for the verifier: the flat proof with its sibling blocks left zero (it reads no
+/// path), and the transcript the check replayed.
+pub(crate) fn expand_checked<LH, NH, T>(wire: &[u64], vk: &[u64], layout: &ProofLayout) -> Option<(Vec<u64>, Proven)>
 where
     LH: Hash<Goldilocks>,
     NH: Hash<Goldilocks>,
     T: TranscriptLike<Goldilocks>,
 {
-    let (flat, leaves, replay) = expand::<LH, NH, T>(wire, vk, layout, true)?;
-    let (prefix, stir) = replay?;
-    Some((flat, Proven { leaves, prefix, stir }))
+    let (flat, leaves, (prefix, ldt)) = expand::<LH, NH, T>(wire, vk, layout, true)?;
+    Some((flat, Proven { leaves, prefix, ldt }))
 }
 
 fn expand<LH, NH, T>(

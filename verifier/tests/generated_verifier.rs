@@ -8,6 +8,11 @@ use proofman_verifier::*;
 
 mod gen {
     include!(env!("PIL2_GENERATED_VERIFIER"));
+
+    /// The generated module's private info and constraints, for the multiproof test.
+    pub fn parts() -> (VerifierInfo, AirConstraints) {
+        (verifier_info(), AirConstraints::from_json(CONSTRAINT_DAG, &dag_tables()).unwrap())
+    }
 }
 
 fn load() -> (VadcopFinalProof, Vec<u64>) {
@@ -34,19 +39,42 @@ fn real_tampered_and_changed_dag() {
     assert!(!verifier.verify(&proof, &vk), "a tampered evals word must be rejected");
 }
 
+/// The real proof as a multiproof verifies through `verify_multiproof`, and a tampered evals word does not
+/// (BLAKE3 keys).
+#[test]
+fn the_real_proof_as_a_multiproof() {
+    use proofman_fields::{Blake3Transcript, Blake3_8, Goldilocks, PrimeField64};
+    type T = Blake3Transcript<Goldilocks>;
+    if std::env::var("PIL2_EXPECT_REJECT").is_ok_and(|v| v == "1") {
+        return;
+    }
+    let (proof, vk) = load();
+    let (info, constraints) = gen::parts();
+    let flat = proof.proof_with_publics();
+    // A multiproof key's proof is already one.
+    let wire = match is_multiproof(&flat) {
+        true => flat.clone(),
+        false => prune_proof::<T>(&flat, &vk, &info.proof_layout()).expect("the proof prunes"),
+    };
+    assert!(verify_multiproof::<Blake3_8, Blake3_8, T, Blake3_8>(&wire, &vk, &info, &constraints));
+    // publics, the tag, then the n_stages + 1 roots: the first evals word
+    let mut bad = wire.clone();
+    let at = 1 + flat[0] as usize + 1 + 4 * 3;
+    bad[at] = (bad[at] + 1) % Goldilocks::ORDER_U64;
+    assert!(!verify_multiproof::<Blake3_8, Blake3_8, T, Blake3_8>(&bad, &vk, &info, &constraints));
+}
+
 #[test]
 #[ignore = "timing: -- --ignored --nocapture"]
-fn time_verify_100() {
+fn time_verify_20() {
     let (proof, vk) = load();
-    let t = std::time::Instant::now();
-    for _ in 0..100 {
-        assert!(gen::verify(&proof, &vk));
-    }
-    println!("mean verify, the DAG parsed per call: {:?}", t.elapsed() / 100);
-    let verifier = gen::Verifier::new().unwrap();
-    let t = std::time::Instant::now();
-    for _ in 0..100 {
-        assert!(verifier.verify(&proof, &vk));
-    }
-    println!("mean verify, the DAG parsed once: {:?}", t.elapsed() / 100);
+    let mut runs: Vec<_> = (0..20)
+        .map(|_| {
+            let t = std::time::Instant::now();
+            assert!(gen::verify(&proof, &vk));
+            t.elapsed()
+        })
+        .collect();
+    runs.sort();
+    println!("verify x20: median {:?}, min {:?}, max {:?}", runs[10], runs[0], runs[19]);
 }

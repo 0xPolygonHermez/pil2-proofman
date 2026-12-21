@@ -64,6 +64,12 @@ pub(crate) fn prefix_transcript<T: TranscriptLike<Goldilocks>>(
     (t, [c0, c1, c2, c3, c4, c5])
 }
 
+/// The low-degree test's part of the transcript.
+pub(crate) enum LdtTranscript {
+    Fri(FriTranscript),
+    Stir(StirTranscript),
+}
+
 pub(crate) struct FriTranscript {
     /// r^fold_i, drawn after f_i's root.
     pub folds: Vec<E3>,

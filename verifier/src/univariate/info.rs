@@ -1,0 +1,98 @@
+//! What a generated univariate verifier bakes in: the STARK geometry and its low-degree test.
+
+use alloc::vec::Vec;
+
+use super::deep::FriEvalGroup;
+use super::layout::{LowDegreeLayout, ProofLayout};
+use super::stir::StirParams;
+
+/// FRI's parameters.
+#[derive(Clone, Debug)]
+pub struct FriInfo {
+    pub arity: u64,
+    pub n_queries: u64,
+    /// log₂ of each FRI domain, f₀'s first.
+    pub steps: Vec<u64>,
+    pub last_level_verification: u64,
+    pub pow_bits: u64,
+}
+
+/// The low-degree test of the DEEP polynomial f₀.
+#[derive(Clone, Debug)]
+pub enum LdtInfo {
+    Fri(FriInfo),
+    Stir(StirParams),
+}
+
+impl LdtInfo {
+    pub fn arity(&self) -> u64 {
+        match self {
+            LdtInfo::Fri(f) => f.arity,
+            LdtInfo::Stir(s) => s.arity,
+        }
+    }
+
+    pub fn last_level_verification(&self) -> u64 {
+        match self {
+            LdtInfo::Fri(f) => f.last_level_verification,
+            LdtInfo::Stir(s) => s.last_level_verification,
+        }
+    }
+
+    /// Queries into f₀, which open every stage tree at the same rows.
+    pub fn n_queries(&self) -> u64 {
+        match self {
+            LdtInfo::Fri(f) => f.n_queries,
+            LdtInfo::Stir(s) => s.num_queries.first().copied().unwrap_or(0),
+        }
+    }
+}
+
+/// The constants a generated verifier bakes in.
+pub struct VerifierInfo {
+    pub n_stages: u32,
+    pub n_constants: u64,
+    pub n_evals: u64,
+    pub n_bits: u64,
+    pub n_bits_ext: u64,
+    pub n_challenges: u64,
+    /// `challengesMap` positions of xi (the DEEP point) and of vf1, vf2 (the DEEP batching challenges).
+    pub xi_idx: u64,
+    pub vf1_idx: u64,
+    pub vf2_idx: u64,
+    pub n_challenges_total: u64,
+    pub num_vals: Vec<u64>,
+    pub opening_points: Vec<i64>,
+    pub q_deg: u64,
+    pub q_index: u64,
+    pub fri_ev_groups: Vec<FriEvalGroup>,
+    pub ldt: LdtInfo,
+}
+
+impl VerifierInfo {
+    pub fn proof_layout(&self) -> ProofLayout {
+        ProofLayout {
+            n_stages: self.n_stages,
+            n_constants: self.n_constants,
+            n_evals: self.n_evals,
+            n_bits_ext: self.n_bits_ext,
+            num_vals: self.num_vals.clone(),
+            arity: self.ldt.arity(),
+            last_level_verification: self.ldt.last_level_verification(),
+            ldt: match &self.ldt {
+                // A generated verifier's proof carries f_M's values (no finalPolCoefs).
+                LdtInfo::Fri(f) => LowDegreeLayout::Fri {
+                    steps: f.steps.clone(),
+                    n_queries: f.n_queries,
+                    final_pol_bits: f.steps.last().copied().unwrap_or(0),
+                },
+                LdtInfo::Stir(s) => LowDegreeLayout::Stir(s.clone()),
+            },
+        }
+    }
+}
+
+/// The flat proof's size in bytes, publics excluded.
+pub fn expected_proof_size_bytes(info: &VerifierInfo) -> usize {
+    info.proof_layout().flat_proof_words() * 8
+}

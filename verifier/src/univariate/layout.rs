@@ -6,9 +6,8 @@ use alloc::vec::Vec;
 #[allow(unused)]
 use num_traits::Float;
 
-use super::stir::{StirParams, StirVerifierInfo};
-use super::fri::VerifierInfo;
-use proofman_fields::{last_level_nodes, merkle_path_levels, partial_merkle_tree, Goldilocks, Hash};
+use super::stir::StirParams;
+use proofman_fields::{last_level_nodes, merkle_path_levels, partial_merkle_tree, CubicExtensionField, Goldilocks, Hash};
 
 /// The low-degree test of a [`ProofLayout`].
 #[derive(Clone, Debug)]
@@ -36,41 +35,6 @@ pub struct ProofLayout {
     pub arity: u64,
     pub last_level_verification: u64,
     pub ldt: LowDegreeLayout,
-}
-
-impl VerifierInfo {
-    pub fn proof_layout(&self) -> ProofLayout {
-        ProofLayout {
-            n_stages: self.n_stages,
-            n_constants: self.n_constants,
-            n_evals: self.n_evals,
-            n_bits_ext: self.n_bits_ext,
-            num_vals: self.num_vals.clone(),
-            arity: self.arity,
-            last_level_verification: self.last_level_verification,
-            ldt: LowDegreeLayout::Fri {
-                steps: self.fri_steps.clone(),
-                n_queries: self.n_fri_queries,
-                // A generated verifier's proof carries f_M's values (no finalPolCoefs).
-                final_pol_bits: self.fri_steps.last().copied().unwrap_or(0),
-            },
-        }
-    }
-}
-
-impl StirVerifierInfo {
-    pub fn proof_layout(&self) -> ProofLayout {
-        ProofLayout {
-            n_stages: self.n_stages,
-            n_constants: self.n_constants,
-            n_evals: self.n_evals,
-            n_bits_ext: self.n_bits_ext,
-            num_vals: self.num_vals.clone(),
-            arity: self.stir.arity,
-            last_level_verification: self.stir.last_level_verification,
-            ldt: LowDegreeLayout::Stir(self.stir.clone()),
-        }
-    }
 }
 
 /// A run of the flat proof, in the order the verifiers read it.
@@ -126,6 +90,46 @@ pub(crate) fn last_level_ok<H: Hash<Goldilocks>>(
     // a one-leaf tree's published level is its root
     let n = last_level_nodes(n_leaves, arity, llv).max(1);
     level.len() as u64 >= n * 4 && partial_merkle_tree::<Goldilocks, H>(level, n, arity) == *root
+}
+
+/// A cursor over a flat proof the caller has already length-checked.
+pub(crate) struct Reader<'a> {
+    words: &'a [u64],
+    pub p: usize,
+}
+
+impl<'a> Reader<'a> {
+    pub fn new(words: &'a [u64], p: usize) -> Self {
+        Self { words, p }
+    }
+
+    pub fn word(&mut self) -> u64 {
+        self.p += 1;
+        self.words[self.p - 1]
+    }
+
+    pub fn gl(&mut self, n: usize) -> Vec<Goldilocks> {
+        self.p += n;
+        self.words[self.p - n..self.p].iter().map(|&w| Goldilocks::new(w)).collect()
+    }
+
+    pub fn roots(&mut self, n: usize) -> Vec<[Goldilocks; 4]> {
+        (0..n).map(|_| core::array::from_fn(|_| Goldilocks::new(self.word()))).collect()
+    }
+
+    pub fn e3s(&mut self, n: usize) -> Vec<CubicExtensionField<Goldilocks>> {
+        (0..n).map(|_| CubicExtensionField { value: core::array::from_fn(|_| Goldilocks::new(self.word())) }).collect()
+    }
+
+    /// `n` blocks of `width` words; stepped over (and empty) unless `keep`.
+    pub fn blocks(&mut self, n: usize, width: usize, keep: bool) -> Vec<Vec<Goldilocks>> {
+        if keep {
+            (0..n).map(|_| self.gl(width)).collect()
+        } else {
+            self.p += n * width;
+            Vec::new()
+        }
+    }
 }
 
 /// The STIR section: roots, each tree's cosets, paths and last level, then β, p, nonces, Âns, Sh.

@@ -18,7 +18,7 @@ pub fn write_verifier_rust_file(
         stark_info.custom_commits.is_empty(),
         "{path}: the native Rust verifier does not support custom commits"
     );
-    // Its transcript replay (stark_verify and stark_verify_stir) is laid out for three roots.
+    // Its transcript replay is laid out for three roots.
     anyhow::ensure!(
         stark_info.n_stages == 2,
         "{path}: the native Rust verifier supports nStages = 2 only (got {})",
@@ -75,15 +75,13 @@ fn prepare_verifier_rust(stark_info: &StarkInfo, verifier_info: &VerifierInfo, f
             hash_imports.push(ht);
         }
     }
-    let is_stir = matches!(stark_info.stark_struct.low_degree_test, LowDegreeTest::Stir(_));
+    let verify_fn = if stark_info.multiproof { "verify_multiproof" } else { "stark_verify" };
+    let ldt_import = match stark_info.stark_struct.low_degree_test {
+        LowDegreeTest::Fri(_) => "FriInfo",
+        LowDegreeTest::Stir(_) => "StirParams",
+    };
     lines.push(format!("use proofman_fields::{{Goldilocks, {}}};", hash_imports.join(", ")));
-    if is_stir {
-        lines.push(
-            "use crate::{stark_verify_stir, FriEvalGroup, FriEvalRef, StirParams, StirVerifierInfo};".to_string(),
-        );
-    } else {
-        lines.push("use crate::{stark_verify, FriEvalGroup, FriEvalRef, VerifierInfo};".to_string());
-    }
+    lines.push(format!("use crate::{{{verify_fn}, FriEvalGroup, FriEvalRef, LdtInfo, {ldt_import}, VerifierInfo}};"));
     lines.push("use crate::{AirConstraints, ColRef, ColType, LowerTables};".to_string());
     lines.push("use crate::VadcopFinalProof;".to_string());
     lines.push(String::new());
@@ -133,59 +131,34 @@ fn prepare_verifier_rust(stark_info: &StarkInfo, verifier_info: &VerifierInfo, f
 
     // verifier_info function
     lines.push("#[rustfmt::skip]".to_string());
+    lines.push("fn verifier_info() -> VerifierInfo {".to_string());
+    lines.push("    VerifierInfo {".to_string());
+    lines.push(format!("        n_stages: {},", stark_info.n_stages));
+    lines.push(format!("        n_constants: {},", layout.n_constants));
+    lines.push(format!("        n_evals: {},", layout.n_evals));
+    lines.push(format!("        n_bits: {},", stark_info.stark_struct.n_bits));
+    lines.push(format!("        n_bits_ext: {},", layout.n_bits_ext));
+    lines.push(format!("        n_challenges: {},", stark_info.challenges_map.len()));
+    lines.push(format!("        xi_idx: {xi_idx},"));
+    lines.push(format!("        vf1_idx: {vf1_idx},"));
+    lines.push(format!("        vf2_idx: {vf2_idx},"));
+    lines.push(format!("        n_challenges_total: {n_challenges_total},"));
+    lines.push(format!("        num_vals: vec![{}],", num_vals.join(", ")));
+    lines.push(format!("        opening_points: vec![{}],", opening_points_str.join(", ")));
+    lines.push(format!("        q_deg: {},", stark_info.q_deg));
+    lines.push(format!("        q_index: {},", q_ev_index));
+    lines.push(fri_ev_groups_str);
     match (&stark_info.stark_struct.low_degree_test, &layout.ldt) {
         (LowDegreeTest::Fri(fri), LowDegreeLayout::Fri { steps, n_queries, .. }) => {
-            lines.push("fn verifier_info() -> VerifierInfo {".to_string());
-            lines.push("    VerifierInfo {".to_string());
-            lines.push(format!("        n_stages: {},", stark_info.n_stages));
-            lines.push(format!("        n_constants: {},", layout.n_constants));
-            lines.push(format!("        n_evals: {},", layout.n_evals));
-            lines.push(format!("        n_bits: {},", stark_info.stark_struct.n_bits));
-            lines.push(format!("        n_bits_ext: {},", layout.n_bits_ext));
-            lines.push(format!("        arity: {},", layout.arity));
-            lines.push(format!("        n_fri_queries: {},", n_queries));
-            lines.push(format!("        n_fri_steps: {},", steps.len()));
-            lines.push(format!("        n_challenges: {},", stark_info.challenges_map.len()));
-            lines.push(format!("        xi_idx: {xi_idx},"));
-            lines.push(format!("        vf1_idx: {vf1_idx},"));
-            lines.push(format!("        vf2_idx: {vf2_idx},"));
-            lines.push(format!("        n_challenges_total: {n_challenges_total},"));
-
-            lines.push(format!("        fri_steps: vec![{}],", vec_str(steps)));
-
-            lines.push(format!("        last_level_verification: {},", layout.last_level_verification));
-            lines.push(format!("        pow_bits: {},", fri.grinding_bits_queries));
-            lines.push(fri_ev_groups_str.clone());
-
-            lines.push(format!("        num_vals: vec![{}],", num_vals.join(", ")));
-            lines.push(format!("        opening_points: vec![{}],", opening_points_str.join(", ")));
-            lines.push(format!("        q_deg: {},", stark_info.q_deg));
-            lines.push(format!("        q_index: {},", q_ev_index));
-
-            lines.push("    }".to_string());
-            lines.push("}\n".to_string());
+            lines.push("        ldt: LdtInfo::Fri(FriInfo {".to_string());
+            lines.push(format!("            arity: {},", layout.arity));
+            lines.push(format!("            n_queries: {n_queries},"));
+            lines.push(format!("            steps: vec![{}],", vec_str(steps)));
+            lines.push(format!("            last_level_verification: {},", layout.last_level_verification));
+            lines.push(format!("            pow_bits: {},", fri.grinding_bits_queries));
         }
         (LowDegreeTest::Stir(_), LowDegreeLayout::Stir(stir)) => {
-            lines.push("fn verifier_info() -> StirVerifierInfo {".to_string());
-            lines.push("    StirVerifierInfo {".to_string());
-            lines.push(format!("        n_stages: {},", stark_info.n_stages));
-            lines.push(format!("        n_constants: {},", layout.n_constants));
-            lines.push(format!("        n_evals: {},", layout.n_evals));
-            lines.push(format!("        n_bits: {},", stark_info.stark_struct.n_bits));
-            lines.push(format!("        n_bits_ext: {},", layout.n_bits_ext));
-            lines.push(format!("        n_challenges: {},", stark_info.challenges_map.len()));
-            lines.push(format!("        xi_idx: {xi_idx},"));
-            lines.push(format!("        vf1_idx: {vf1_idx},"));
-            lines.push(format!("        vf2_idx: {vf2_idx},"));
-            lines.push(format!("        n_challenges_total: {n_challenges_total},"));
-
-            lines.push(format!("        num_vals: vec![{}],", num_vals.join(", ")));
-            lines.push(format!("        opening_points: vec![{}],", opening_points_str.join(", ")));
-            lines.push(format!("        q_deg: {},", stark_info.q_deg));
-            lines.push(format!("        q_index: {},", q_ev_index));
-            lines.push(fri_ev_groups_str.clone());
-
-            lines.push("        stir: StirParams {".to_string());
+            lines.push("        ldt: LdtInfo::Stir(StirParams {".to_string());
             lines.push(format!("            folding_factors: vec![{}],", vec_str(&stir.folding_factors)));
             lines.push(format!("            log_degrees: vec![{}],", vec_str(&stir.log_degrees)));
             lines.push(format!("            log_domain_sizes: vec![{}],", vec_str(&stir.log_domain_sizes)));
@@ -193,23 +166,20 @@ fn prepare_verifier_rust(stark_info: &StarkInfo, verifier_info: &VerifierInfo, f
             lines.push(format!("            grinding_bits_queries: vec![{}],", vec_str(&stir.grinding_bits_queries)));
             lines.push(format!("            arity: {},", stir.arity));
             lines.push(format!("            last_level_verification: {},", stir.last_level_verification));
-            lines.push("        },".to_string());
-
-            lines.push("    }".to_string());
-            lines.push("}\n".to_string());
         }
         _ => anyhow::bail!("starkinfo and its proof layout disagree on the low-degree test"),
     }
+    lines.push("        }),".to_string());
+    lines.push("    }".to_string());
+    lines.push("}\n".to_string());
 
     // The verifier holds its constraints, parsed, checked and resolved once; `verify` builds one per call.
     let generics = format!("{merkle_hash_type}, {merkle_hash_type}, {transcript_type}, {grinding_type}");
-    let verify_fn = if is_stir { "stark_verify_stir" } else { "stark_verify" };
-    let info_type = if is_stir { "StirVerifierInfo" } else { "VerifierInfo" };
     lines.extend([
         "/// The verifier with its constraint DAG parsed, checked and resolved once: build one, verify many proofs."
             .into(),
         "pub struct Verifier {".into(),
-        format!("    info: {info_type},"),
+        "    info: VerifierInfo,".into(),
         "    constraints: AirConstraints,".into(),
         "}\n".into(),
         "impl Verifier {".into(),
@@ -223,16 +193,7 @@ fn prepare_verifier_rust(stark_info: &StarkInfo, verifier_info: &VerifierInfo, f
         "    }\n".into(),
         "    pub fn verify_u64(&self, proof: &[u64], vk: &[u64]) -> bool {".into(),
     ]);
-    if stark_info.multiproof {
-        lines.push(format!(
-            "        let Some(flat) = crate::expand_proof::<{merkle_hash_type}, {merkle_hash_type}, {transcript_type}>(proof, vk, &self.info.proof_layout()) else {{"
-        ));
-        lines.push("            return false;".to_string());
-        lines.push("        };".to_string());
-        lines.push(format!("        {verify_fn}::<{generics}>(&flat, vk, &self.info, &self.constraints)"));
-    } else {
-        lines.push(format!("        {verify_fn}::<{generics}>(proof, vk, &self.info, &self.constraints)"));
-    }
+    lines.push(format!("        {verify_fn}::<{generics}>(proof, vk, &self.info, &self.constraints)"));
     lines.extend([
         "    }".to_string(),
         "}\n".into(),
@@ -245,14 +206,13 @@ fn prepare_verifier_rust(stark_info: &StarkInfo, verifier_info: &VerifierInfo, f
         "}\n".into(),
     ]);
 
-    let expected_fn = if is_stir { "expected_stir_proof_size_bytes" } else { "expected_proof_size_bytes" };
     if stark_info.multiproof {
         lines.push("/// Upper bound: a multiproof never outgrows the flat proof by more than its tag.".to_string());
         lines.push("pub fn max_proof_bytes() -> usize {".to_string());
-        lines.push(format!("    crate::{expected_fn}(&verifier_info()) + 8"));
+        lines.push("    crate::expected_proof_size_bytes(&verifier_info()) + 8".to_string());
     } else {
         lines.push("pub fn expected_proof_bytes() -> usize {".to_string());
-        lines.push(format!("    crate::{expected_fn}(&verifier_info())"));
+        lines.push("    crate::expected_proof_size_bytes(&verifier_info())".to_string());
     }
     lines.push("}\n".to_string());
 

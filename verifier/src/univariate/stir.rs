@@ -4,11 +4,9 @@
 //
 // Split like the C++ side: `stir_verify` is the STIR argument alone — it replays the transcript
 // from right after the challenges that defined f_0, re-derives every query index, and hands each
-// round-1 claim about f_0 to a caller-supplied check. `stark_verify_stir` is the whole STARK
-// verifier: the shared prefix (publics, stage roots, evals, stage-tree openings, the quotient
-// check) is kept textually in sync with `stark_verify` in `verifier.rs`, and the f_0 claims are
-// recorded during `stir_verify` and compared against the recomputed DEEP polynomial afterwards —
-// the STIR counterpart of FRI's s1_vals consistency check.
+// round-1 claim about f_0 to a caller-supplied check. `stark_verify` (stark.rs) records those claims
+// through `stir_f0_claims` and compares them against the recomputed DEEP polynomial, as it does
+// FRI's first layer.
 //
 // Two deliberate mirrors of the C++ verifier:
 //  - Âns_i is taken from the proof (`ansCoeffs`) and checked to interpolate G_i at one random
@@ -23,13 +21,10 @@ use alloc::vec::Vec;
 #[allow(unused)]
 use num_traits::Float;
 
-use proofman_fields::{verify_fold, verify_mt, CubicExtensionField, Field, Goldilocks, Hash, PrimeField64, TranscriptLike};
+use proofman_fields::{verify_fold, verify_mt, CubicExtensionField, Field, Goldilocks, Hash, TranscriptLike};
 
-use super::constraints::AirConstraints;
-use super::layout::{last_level_ok, last_level_words, merkle_proof_levels, sibling_words};
-use super::multiproof::{expand_stir_checked, Proven};
-use super::replay::{prefix_transcript, stir_transcript, StirTranscript};
-use super::fri::{deep_denominators_inv, DeepQueryConsts, FriEvalGroup};
+use super::layout::{last_level_ok, last_level_words, merkle_proof_levels, sibling_words, Reader};
+use super::replay::{stir_transcript, StirTranscript};
 
 type E3 = CubicExtensionField<Goldilocks>;
 
@@ -113,34 +108,6 @@ impl StirParams {
     }
 }
 
-/// The constants a generated STIR verifier bakes in — the counterpart of `VerifierInfo` for a
-/// circuit whose low-degree test is STIR. The shared STARK fields mean the same as there.
-pub struct StirVerifierInfo {
-    pub n_stages: u32,
-    pub n_constants: u64,
-    pub n_evals: u64,
-    pub n_bits: u64,
-    pub n_bits_ext: u64,
-    pub n_challenges: u64,
-    /// `challengesMap` positions of xi (the DEEP point) and of vf1, vf2 (the DEEP batching challenges).
-    pub xi_idx: u64,
-    pub vf1_idx: u64,
-    pub vf2_idx: u64,
-    pub n_challenges_total: u64,
-    pub num_vals: Vec<u64>,
-    pub opening_points: Vec<i64>,
-    pub q_deg: u64,
-    pub q_index: u64,
-    /// The DEEP polynomial's evaluation table, the same one FRI's `VerifierInfo` carries.
-    pub fri_ev_groups: Vec<FriEvalGroup>,
-    pub stir: StirParams,
-}
-
-/// The flat proof's size in bytes, publics excluded.
-pub fn expected_stir_proof_size_bytes(info: &StirVerifierInfo) -> usize {
-    info.proof_layout().flat_proof_words() * 8
-}
-
 /// The parsed STIR section of a flat proof buffer, in `proof2pointer` order.
 pub struct StirSection {
     /// Roots of T_0..T_{M−1}. Unlike FRI, the first one is a commitment of its own (to f_0).
@@ -166,106 +133,36 @@ pub struct StirSection {
 /// Walk the STIR section out of `proof` starting at `*p`, which the caller has length-checked
 /// against `stir_section_size_words`.
 pub fn parse_stir_section(proof: &[u64], p: &mut usize, params: &StirParams) -> StirSection {
-    parse_stir_section_impl(proof, p, params, true)
+    let mut r = Reader::new(proof, *p);
+    let section = read_stir_section(&mut r, params, true);
+    *p = r.p;
+    section
 }
 
-/// [`parse_stir_section`]; without `with_siblings` the Merkle paths are stepped over, `siblings` empty.
-fn parse_stir_section_impl(proof: &[u64], p: &mut usize, params: &StirParams, with_siblings: bool) -> StirSection {
+/// [`parse_stir_section`] from a [`Reader`]; without `with_siblings` the Merkle paths are stepped over, `siblings`
+/// empty.
+pub(crate) fn read_stir_section(r: &mut Reader, params: &StirParams, with_siblings: bool) -> StirSection {
     let m = params.m();
-    let n_sibs_per_level = ((params.arity - 1) * 4) as usize;
-    let ll_words = last_level_words(params.arity, params.last_level_verification);
-
-    let mut roots = Vec::with_capacity(m);
-    for _ in 0..m {
-        let mut root = [Goldilocks::ZERO; 4];
-        for r in &mut root {
-            *r = Goldilocks::new(proof[*p]);
-            *p += 1;
-        }
-        roots.push(root);
-    }
-
-    let mut cosets: Vec<Vec<Vec<Goldilocks>>> = Vec::with_capacity(m);
-    let mut siblings: Vec<Vec<Vec<Goldilocks>>> = Vec::with_capacity(m);
-    let mut last_levels: Vec<Vec<Goldilocks>> = Vec::with_capacity(m);
+    let roots = r.roots(m);
+    let (mut cosets, mut siblings, mut last_levels) = (Vec::new(), Vec::new(), Vec::new());
     for i in 0..m {
-        let k = 1usize << params.folding_factors[i];
-        let log_leaves = params.log_domain_sizes[i] - params.folding_factors[i];
-        let n_sibs = merkle_proof_levels(log_leaves, params.arity, params.last_level_verification);
         let t = params.num_queries[i] as usize;
-
-        let mut tree_cosets = Vec::with_capacity(t);
-        for _ in 0..t {
-            let mut vals = Vec::with_capacity(k * 3);
-            for _ in 0..k * 3 {
-                vals.push(Goldilocks::new(proof[*p]));
-                *p += 1;
-            }
-            tree_cosets.push(vals);
-        }
-        cosets.push(tree_cosets);
-
-        let n = n_sibs * n_sibs_per_level;
+        cosets.push(r.blocks(t, (1usize << params.folding_factors[i]) * 3, true));
+        let log_leaves = params.log_domain_sizes[i] - params.folding_factors[i];
+        let n_levels = merkle_proof_levels(log_leaves, params.arity, params.last_level_verification);
+        let path = r.blocks(t, n_levels * sibling_words(params.arity), with_siblings);
         if with_siblings {
-            let mut tree_siblings = Vec::with_capacity(t);
-            for _ in 0..t {
-                tree_siblings.push(proof[*p..][..n].iter().map(|&x| Goldilocks::new(x)).collect::<Vec<_>>());
-                *p += n;
-            }
-            siblings.push(tree_siblings);
-        } else {
-            *p += t * n;
+            siblings.push(path);
         }
-
-        let mut level = Vec::with_capacity(ll_words);
-        for _ in 0..ll_words {
-            level.push(Goldilocks::new(proof[*p]));
-            *p += 1;
-        }
-        last_levels.push(level);
+        last_levels.push(r.gl(last_level_words(params.arity, params.last_level_verification)));
     }
-
-    let mut betas = Vec::with_capacity(m - 1);
-    for _ in 1..m {
-        betas.push(CubicExtensionField {
-            value: [Goldilocks::new(proof[*p]), Goldilocks::new(proof[*p + 1]), Goldilocks::new(proof[*p + 2])],
-        });
-        *p += 3;
-    }
-
-    let d_final = 1usize << params.log_degrees[m];
-    let mut final_pol = Vec::with_capacity(d_final);
-    for _ in 0..d_final {
-        final_pol.push(CubicExtensionField {
-            value: [Goldilocks::new(proof[*p]), Goldilocks::new(proof[*p + 1]), Goldilocks::new(proof[*p + 2])],
-        });
-        *p += 3;
-    }
-
-    let mut nonces = Vec::with_capacity(m);
-    for _ in 0..m {
-        nonces.push(proof[*p]);
-        *p += 1;
-    }
-
-    let read_hints = |proof: &[u64], p: &mut usize| -> Vec<Vec<E3>> {
-        let mut hints = Vec::with_capacity(m - 1);
-        for i in 1..m {
-            let n_g_max = 1 + params.num_queries[i - 1] as usize;
-            let mut coeffs = Vec::with_capacity(n_g_max);
-            for _ in 0..n_g_max {
-                coeffs.push(CubicExtensionField {
-                    value: [Goldilocks::new(proof[*p]), Goldilocks::new(proof[*p + 1]), Goldilocks::new(proof[*p + 2])],
-                });
-                *p += 3;
-            }
-            hints.push(coeffs);
-        }
-        hints
-    };
-    let ans_coeffs = read_hints(proof, p);
-    let shake_coeffs = read_hints(proof, p);
-
+    let betas = r.e3s(m - 1);
+    let final_pol = r.e3s(1 << params.log_degrees[m]);
+    let nonces = (0..m).map(|_| r.word()).collect();
+    // Âns, then Sh: per iteration i = 1 … M−1, s + t_{i−1} coefficients.
+    let mut hints = || (1..m).map(|i| r.e3s(1 + params.num_queries[i - 1] as usize)).collect::<Vec<_>>();
+    let ans_coeffs = hints();
+    let shake_coeffs = hints();
     StirSection { roots, cosets, siblings, last_levels, betas, final_pol, nonces, ans_coeffs, shake_coeffs }
 }
 
@@ -755,418 +652,31 @@ where
     true
 }
 
-// ---------------------------------------------------------------------------------------------
-// The whole STARK verifier for a STIR proof (`stark_verify.hpp`'s STIR path)
-// ---------------------------------------------------------------------------------------------
-
-/// The STIR counterpart of `stark_verify`, for proofs of circuits whose low-degree test is STIR.
-/// Same contract: `proof` is [n_publics, publics…, flat proof], `vk` the 4-limb constant root,
-/// `constraints` the air's constraint DAG; f_0 is recomputed from `fri_ev_groups`.
-#[allow(clippy::type_complexity)]
-pub fn stark_verify_stir<LeafHash, CompressionHash, TranscriptT, GrindingHash>(
-    proof: &[u64],
-    vk: &[u64],
-    verifier_info: &StirVerifierInfo,
-    constraints: &AirConstraints,
-) -> bool
+/// The STIR rounds after the prefix, checking everything but f₀ itself: the round-1 query indices of L_0 and
+/// T_0's claims about f₀ there, for the DEEP check. `proven[i]`: T_i's leaves a multiproof check already proved.
+pub(crate) fn stir_f0_claims<LeafHash, CompressionHash, GrindingHash>(
+    section: &StirSection,
+    params: &StirParams,
+    challenges: &StirTranscript,
+    proven: Option<&[Vec<u64>]>,
+) -> Option<(Vec<u64>, Vec<E3>)>
 where
     LeafHash: Hash<Goldilocks>,
     CompressionHash: Hash<Goldilocks>,
-    TranscriptT: TranscriptLike<Goldilocks>,
     GrindingHash: Hash<Goldilocks>,
 {
-    stark_verify_stir_impl::<LeafHash, CompressionHash, TranscriptT, GrindingHash>(
-        proof,
-        vk,
-        verifier_info,
-        constraints,
-        None,
-    )
-}
-
-/// [`stark_verify_stir`] of a multiproof (`wire`, as [`crate::prune_proof`] writes it): the expansion
-/// checks every tree's openings against its root once, sharing the nodes the queries' paths
-/// have in common, so the verifier does not hash them a second time.
-pub fn verify_multiproof_stir<LeafHash, CompressionHash, TranscriptT, GrindingHash>(
-    wire: &[u64],
-    vk: &[u64],
-    verifier_info: &StirVerifierInfo,
-    constraints: &AirConstraints,
-) -> bool
-where
-    LeafHash: Hash<Goldilocks>,
-    CompressionHash: Hash<Goldilocks>,
-    TranscriptT: TranscriptLike<Goldilocks>,
-    GrindingHash: Hash<Goldilocks>,
-{
-    let Some((flat, proven)) =
-        expand_stir_checked::<LeafHash, CompressionHash, TranscriptT>(wire, vk, &verifier_info.proof_layout())
-    else {
-        return false;
-    };
-    stark_verify_stir_impl::<LeafHash, CompressionHash, TranscriptT, GrindingHash>(
-        &flat,
-        vk,
-        verifier_info,
-        constraints,
-        Some(&proven),
-    )
-}
-
-/// `proven`: what the multiproof check already did — each tree's leaves checked against its root,
-/// and the transcript replayed from the same words this parses.
-fn stark_verify_stir_impl<LeafHash, CompressionHash, TranscriptT, GrindingHash>(
-    proof: &[u64],
-    vk: &[u64],
-    verifier_info: &StirVerifierInfo,
-    constraints: &AirConstraints,
-    proven: Option<&Proven>,
-) -> bool
-where
-    LeafHash: Hash<Goldilocks>,
-    CompressionHash: Hash<Goldilocks>,
-    TranscriptT: TranscriptLike<Goldilocks>,
-    GrindingHash: Hash<Goldilocks>,
-{
-    let leaves = proven.map(|p| p.leaves.as_slice());
-    if proof.is_empty() || vk.len() < 4 {
-        return false;
-    }
-    if !verifier_info.stir.validate() || verifier_info.stir.log_domain_sizes[0] != verifier_info.n_bits_ext {
-        v_error!("STIR schedule does not match the STARK geometry");
-        return false;
-    }
-    let params = &verifier_info.stir;
-
-    // ---- Proof parsing: the shared prefix, kept in sync with `stark_verify`, at t₀ queries ----
-    let n_siblings = merkle_proof_levels(verifier_info.n_bits_ext, params.arity, params.last_level_verification) as u64;
-    let n_siblings_per_level = sibling_words(params.arity) as u64;
-
-    let root_c = [Goldilocks::new(vk[0]), Goldilocks::new(vk[1]), Goldilocks::new(vk[2]), Goldilocks::new(vk[3])];
-
-    let mut p: usize = 0;
-
-    // `try_from`, not `as`: on a 32-bit target a count of 2^32 + k would truncate to k.
-    let Ok(n_publics) = usize::try_from(proof[p]) else {
-        return false;
-    };
-    p += 1;
-
-    let Some(expected_total) =
-        1usize.checked_add(n_publics).and_then(|s| s.checked_add(expected_stir_proof_size_bytes(verifier_info) / 8))
-    else {
-        return false;
-    };
-    if proof.len() != expected_total {
-        return false;
-    }
-
-    // Pin the publics to one encoding: verification only ever compares field
-    // elements, so `x` and `x + p` pass identically, but a caller reading the raw
-    // words back as outputs would see two different values.
-    let mut publics = Vec::with_capacity(n_publics);
-    for i in 0..n_publics {
-        let word = proof[p];
-        if word >= Goldilocks::ORDER_U64 {
-            v_error!("Public {i} is not a canonical Goldilocks element: {word} >= {}", Goldilocks::ORDER_U64);
-            return false;
-        }
-        publics.push(Goldilocks::new(word));
-        p += 1;
-    }
-
-    let mut roots = Vec::with_capacity(verifier_info.n_stages as usize + 1);
-    for _ in 0..verifier_info.n_stages + 1 {
-        let mut root = [Goldilocks::ZERO; 4];
-        for r in &mut root {
-            *r = Goldilocks::new(proof[p]);
-            p += 1;
-        }
-        roots.push(root);
-    }
-
-    let mut evals = Vec::with_capacity(verifier_info.n_evals as usize);
-    for _ in 0..verifier_info.n_evals {
-        let eval = CubicExtensionField {
-            value: [Goldilocks::new(proof[p]), Goldilocks::new(proof[p + 1]), Goldilocks::new(proof[p + 2])],
-        };
-        p += 3;
-        evals.push(eval);
-    }
-
-    let n_queries = params.num_queries[0] as usize;
-    let n_stages_plus_2 = verifier_info.n_stages as usize + 2;
-    let n_sibs = n_siblings as usize;
-    let n_sibs_per_lvl = n_siblings_per_level as usize;
-
-    let mut s0_vals: Vec<Vec<Vec<Goldilocks>>> = Vec::with_capacity(n_queries);
-    let mut s0_siblings: Vec<Vec<Vec<Goldilocks>>> = Vec::with_capacity(n_queries);
-    let mut s0_last_levels: Vec<Vec<Goldilocks>> = Vec::with_capacity(n_stages_plus_2);
-
-    for _q in 0..n_queries {
-        let mut query_vals = Vec::with_capacity(n_stages_plus_2);
-        let mut vals = Vec::with_capacity(verifier_info.n_constants as usize);
-        for _ in 0..verifier_info.n_constants {
-            vals.push(Goldilocks::new(proof[p]));
-            p += 1;
-        }
-        query_vals.push(vals);
-        s0_vals.push(query_vals);
-    }
-
-    // With `proven` the paths are never read: step over them.
-    let sib_words = n_sibs * n_sibs_per_lvl;
-    for _q in 0..n_queries {
-        if proven.is_none() {
-            let siblings = proof[p..][..sib_words].iter().map(|&x| Goldilocks::new(x)).collect();
-            s0_siblings.push(vec![siblings]);
-        }
-        p += sib_words;
-    }
-
-    let num_nodes_lvl = last_level_words(params.arity, params.last_level_verification);
-
-    if params.last_level_verification > 0 {
-        let mut last_level_nodes = Vec::with_capacity(num_nodes_lvl);
-        for _ in 0..num_nodes_lvl {
-            last_level_nodes.push(Goldilocks::new(proof[p]));
-            p += 1;
-        }
-        s0_last_levels.push(last_level_nodes);
-    }
-
-    for i in 0..verifier_info.n_stages + 1 {
-        let num_vals_i = verifier_info.num_vals[i as usize] as usize;
-
-        for query_vals in s0_vals.iter_mut() {
-            let mut vals = Vec::with_capacity(num_vals_i);
-            for _ in 0..num_vals_i {
-                vals.push(Goldilocks::new(proof[p]));
-                p += 1;
-            }
-            query_vals.push(vals);
-        }
-
-        for q in 0..n_queries {
-            if let Some(query_siblings) = s0_siblings.get_mut(q) {
-                query_siblings.push(proof[p..][..sib_words].iter().map(|&x| Goldilocks::new(x)).collect());
-            }
-            p += sib_words;
-        }
-
-        if params.last_level_verification > 0 {
-            let mut last_level_nodes = Vec::with_capacity(num_nodes_lvl);
-            for _ in 0..num_nodes_lvl {
-                last_level_nodes.push(Goldilocks::new(proof[p]));
-                p += 1;
-            }
-            s0_last_levels.push(last_level_nodes);
-        }
-    }
-
-    if params.last_level_verification == 0 {
-        // One (empty) entry per tree, so `check_query` can index them unconditionally —
-        // `verify_mt` only reads a last level when lastLevelVerification > 0.
-        s0_last_levels.resize(n_stages_plus_2, Vec::new());
-    }
-
-    // ---- The STIR section replaces FRI's roots/steps/final-pol/nonce tail ---------------------
-    let section = parse_stir_section_impl(proof, &mut p, params, proven.is_none());
-
-    // ---- Transcript replay: the shared prefix -------------------------------------------------
-    // 2-stage AIRs with 6 stage challenges only: else a root goes unabsorbed or xi/vf1/vf2 read zero.
-    if verifier_info.n_stages != 2 || verifier_info.n_challenges != 6 || verifier_info.n_challenges_total < 6 {
-        v_error!(
-            "verifier only supports 2-stage AIRs with 6 stage challenges, got n_stages = {}, n_challenges = {}",
-            verifier_info.n_stages,
-            verifier_info.n_challenges
-        );
-        return false;
-    }
-    let mut challenges = vec![e3_zero(); verifier_info.n_challenges_total as usize];
-    let replayed;
-    let (prefix, stir_challenges) = if let Some(p) = proven {
-        (p.prefix, &p.stir)
-    } else {
-        let (mut transcript, prefix) =
-            prefix_transcript::<TranscriptT>(&root_c, &publics, &[roots[0], roots[1], roots[2]], &evals);
-        replayed = stir_transcript(
-            &mut transcript,
-            params,
-            &section.roots,
-            &section.betas,
-            &section.ans_coeffs,
-            &section.shake_coeffs,
-            &section.final_pol,
-            &section.nonces,
-        );
-        (prefix, &replayed)
-    };
-    challenges[..prefix.len()].copy_from_slice(&prefix);
-
-    // ---- The STIR rounds own the transcript from here. The round-1 shift queries come back as
-    // uniform indices of L_0 and become the shared query set of the whole STARK; T_0's claims
-    // about f_0 at those rows are recorded for the DEEP cross-check below.
-    let mut queries_l0 = vec![0u64; n_queries];
-    let mut f0_claims = vec![e3_zero(); n_queries];
-    {
-        let mut record_f0 = |q: usize, raw: u64, claim: E3| -> bool {
-            queries_l0[q] = raw;
-            f0_claims[q] = claim;
-            true
-        };
-        let n_stage_trees = verifier_info.n_stages as usize + 2;
-        if leaves.is_some_and(|l| l.len() != n_stage_trees + params.m()) {
-            return false;
-        }
-        if !stir_verify_impl::<LeafHash, CompressionHash, GrindingHash>(
-            &section,
-            params,
-            stir_challenges,
-            &mut record_f0,
-            leaves.map(|l| &l[n_stage_trees..]),
-        ) {
-            v_error!("STIR verification failed");
-            return false;
-        }
-    }
-
-    // ---- Shared machinery at the round-1 query set: kept in sync with `stark_verify` ----------
-    let xi_challenge = challenges[verifier_info.xi_idx as usize];
-
-    let Some(xdivxsub) = deep_denominators_inv(
-        &queries_l0,
-        &verifier_info.opening_points,
-        xi_challenge,
-        verifier_info.n_bits,
-        verifier_info.n_bits_ext,
-    ) else {
-        v_error!("DEEP denominator x - xi * w^o is zero");
-        return false;
-    };
-
-    let x_n = xi_challenge.pow(1 << verifier_info.n_bits);
-
-    let z_n = x_n - Goldilocks::ONE;
-    let z_n_inv = z_n.inverse();
-    // the only STARK zerofier is everyRow
-    let zi = z_n_inv;
-
-    v_debug!("Verifying proof");
-
-    let deep_consts = DeepQueryConsts::new(
-        &verifier_info.fri_ev_groups,
-        (verifier_info.vf1_idx, verifier_info.vf2_idx),
-        &challenges,
-        &evals,
-    );
-
-    // The multiproof check opened the stage trees at its own round-1 indices: pin them to ours.
-    if let Some(l) = leaves {
-        if l[..verifier_info.n_stages as usize + 2].iter().any(|ix| *ix != queries_l0) {
-            v_error!("multiproof expansion opened the stage trees at other rows");
-            return false;
-        }
-    }
-
-    let check_query = |q: usize| -> bool {
-        // 1) Fixed MT
-        if proven.is_none()
-            && !verify_mt::<Goldilocks, LeafHash, CompressionHash>(
-                &root_c,
-                &s0_last_levels[0],
-                &s0_siblings[q][0],
-                queries_l0[q],
-                &s0_vals[q][0],
-                params.arity,
-                params.last_level_verification,
-            )
-        {
-            v_error!("Fixed MT verification failed for query {}", q);
-            return false;
-        }
-
-        // 2) stage MTs
-        for (s, root) in roots.iter().enumerate().take(verifier_info.n_stages as usize + 1) {
-            if proven.is_none()
-                && !verify_mt::<Goldilocks, LeafHash, CompressionHash>(
-                    root,
-                    &s0_last_levels[s + 1],
-                    &s0_siblings[q][s + 1],
-                    queries_l0[q],
-                    &s0_vals[q][s + 1],
-                    params.arity,
-                    params.last_level_verification,
-                )
-            {
-                v_error!("Stage MT verification failed for query {}", q);
-                return false;
-            }
-        }
-
-        // 3) DEEP consistency: the recomputed DEEP polynomial at this row must equal what T_0's
-        //    leaf claimed for f_0 there — the STIR counterpart of FRI's s1_vals comparison.
-        let deep = deep_consts.eval(&verifier_info.fri_ev_groups, &s0_vals[q], &xdivxsub[q]);
-        if deep != f0_claims[q] {
-            v_error!("DEEP/f_0 consistency check failed for query {}", q);
-            return false;
-        }
-
+    let t0 = params.num_queries[0] as usize;
+    let (mut queries, mut claims) = (vec![0u64; t0], vec![e3_zero(); t0]);
+    let mut record = |q: usize, raw: u64, claim: E3| -> bool {
+        queries[q] = raw;
+        claims[q] = claim;
         true
     };
-
-    let all_valid = (0..n_queries).all(check_query);
-
-    if !all_valid {
-        return false;
+    if !stir_verify_impl::<LeafHash, CompressionHash, GrindingHash>(section, params, challenges, &mut record, proven) {
+        v_error!("STIR verification failed");
+        return None;
     }
-
-    // The STIR trees checked their published last levels inside `stir_verify`; the stage and
-    // constant trees are checked here, as in `stark_verify`.
-    let n_leaves = 1u64 << verifier_info.n_bits_ext;
-    for s in 0..verifier_info.n_stages as usize + 1 {
-        if !last_level_ok::<CompressionHash>(
-            &roots[s],
-            &s0_last_levels[s + 1],
-            n_leaves,
-            params.arity,
-            params.last_level_verification,
-        ) {
-            v_error!("Stage {} Merkle tree root recomputation failed", s + 1);
-            return false;
-        }
-    }
-    if !last_level_ok::<CompressionHash>(
-        &root_c,
-        &s0_last_levels[0],
-        n_leaves,
-        params.arity,
-        params.last_level_verification,
-    ) {
-        v_error!("Stage fixed Merkle tree root recomputation failed");
-        return false;
-    }
-
-    v_debug!("Verifying Quotient polynomial");
-    let mut x_acc = CubicExtensionField { value: [Goldilocks::ONE, Goldilocks::ZERO, Goldilocks::ZERO] };
-    let mut q = CubicExtensionField { value: [Goldilocks::ZERO, Goldilocks::ZERO, Goldilocks::ZERO] };
-    for i in 0..verifier_info.q_deg {
-        q += x_acc * evals[(verifier_info.q_index + i) as usize];
-        x_acc *= x_n;
-    }
-
-    let Some(q_val) = constraints.eval(&challenges, &evals, &publics, zi) else {
-        v_error!("the constraints read past the proof's evaluations, challenges or publics");
-        return false;
-    };
-    if q_val != q {
-        v_error!("Quotient polynomial verification failed");
-        return false;
-    }
-    v_debug!("Quotient polynomial verification passed");
-    v_debug!("Proof verification succeeded");
-
-    true
+    Some((queries, claims))
 }
 
 #[cfg(test)]
