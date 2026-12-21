@@ -8,8 +8,8 @@ use alloc::vec::Vec;
 
 use proofman_fields::{CubicExtensionField, Field, Goldilocks, Hash, PrimeField64, TranscriptLike};
 
-use crate::layout::{last_level_words, sibling_words, LowDegreeLayout, ProofLayout, Segment};
-use crate::replay::{fri_transcript, prefix_transcript, stir_transcript, StirTranscript};
+use super::layout::{last_level_words, sibling_words, LowDegreeLayout, ProofLayout, Segment};
+use super::replay::{fri_transcript, prefix_transcript, stir_transcript, StirTranscript};
 
 type E3 = CubicExtensionField<Goldilocks>;
 

@@ -25,11 +25,11 @@ use num_traits::Float;
 
 use proofman_fields::{verify_fold, verify_mt, CubicExtensionField, Field, Goldilocks, Hash, PrimeField64, TranscriptLike};
 
-use crate::constraints::AirConstraints;
-use crate::layout::{last_level_ok, last_level_words, merkle_proof_levels, sibling_words};
-use crate::multiproof::{expand_stir_checked, Proven};
-use crate::replay::{prefix_transcript, stir_transcript, StirTranscript};
-use crate::verifier::{deep_denominators_inv, DeepQueryConsts, FriEvalGroup};
+use super::constraints::AirConstraints;
+use super::layout::{last_level_ok, last_level_words, merkle_proof_levels, sibling_words};
+use super::multiproof::{expand_stir_checked, Proven};
+use super::replay::{prefix_transcript, stir_transcript, StirTranscript};
+use super::fri::{deep_denominators_inv, DeepQueryConsts, FriEvalGroup};
 
 type E3 = CubicExtensionField<Goldilocks>;
 

@@ -6,8 +6,8 @@ use alloc::vec::Vec;
 #[allow(unused)]
 use num_traits::Float;
 
-use crate::stir::{StirParams, StirVerifierInfo};
-use crate::verifier::VerifierInfo;
+use super::stir::{StirParams, StirVerifierInfo};
+use super::fri::VerifierInfo;
 use proofman_fields::{last_level_nodes, merkle_path_levels, partial_merkle_tree, Goldilocks, Hash};
 
 /// The low-degree test of a [`ProofLayout`].

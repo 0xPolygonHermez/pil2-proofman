@@ -16,20 +16,8 @@ extern crate alloc;
 #[macro_use]
 mod log;
 
-mod constraints;
-mod layout;
-mod multiproof;
-mod proof;
-mod replay;
-mod stir;
-mod verifier;
-
 pub mod multilinear;
+mod univariate;
 
 pub use constraint_dag::{ColRef, ColType, DagError, LowerTables};
-pub use constraints::*;
-pub use layout::*;
-pub use multiproof::*;
-pub use proof::*;
-pub use stir::*;
-pub use verifier::*;
+pub use univariate::*;

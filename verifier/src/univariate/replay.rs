@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 
 use proofman_fields::{CubicExtensionField, Field, Goldilocks, TranscriptLike};
 
-use crate::stir::StirParams;
+use super::stir::StirParams;
 
 type E3 = CubicExtensionField<Goldilocks>;
 

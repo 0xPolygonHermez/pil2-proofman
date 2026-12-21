@@ -4,9 +4,9 @@ use alloc::vec::Vec;
 #[allow(unused)]
 use num_traits::Float;
 
-use crate::constraints::AirConstraints;
-use crate::layout::{last_level_ok, last_level_words, merkle_proof_levels, sibling_words};
-use crate::replay::{fri_transcript, prefix_transcript};
+use super::constraints::AirConstraints;
+use super::layout::{last_level_ok, last_level_words, merkle_proof_levels, sibling_words};
+use super::replay::{fri_transcript, prefix_transcript};
 use proofman_fields::{
     cubic_mul_acc, intt_tiny, DotAcc, verify_fold, verify_mt, CubicExtensionField, Field, Goldilocks, Hash,
     PrimeField64, TranscriptLike,
