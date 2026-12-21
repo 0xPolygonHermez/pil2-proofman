@@ -37,6 +37,7 @@ pub(crate) fn global_info_json(
     let (proof_values_map, publics_map) = global_values_maps(core)?;
     let unnamed = |n: &Option<String>| n.clone().unwrap_or_else(|| "unnamed".to_string());
     let (mut airs, mut air_groups, mut agg_types) = (Vec::new(), Vec::new(), Vec::new());
+    let mut airs_names: Vec<(String, String)> = Vec::new();
     for (ag_idx, airgroup) in core.air_groups.iter().enumerate() {
         let ag_name = unnamed(&airgroup.name);
         let agv = airgroup.air_group_values.iter().map(|v| json!({"aggType": v.agg_type as i32, "stage": v.stage}));
@@ -44,6 +45,7 @@ pub(crate) fn global_info_json(
         let mut air_list = Vec::new();
         for (air_idx, air) in airgroup.airs.iter().enumerate() {
             let a_name = unnamed(&air.name);
+            airs_names.push((ag_name.clone(), a_name.clone()));
             let mut entry = json!({ "name": a_name, "num_rows": air.num_rows });
             if settings_map.has_compressor(&ag_name, &a_name) {
                 entry["hasCompressor"] = json!(true);
@@ -58,6 +60,8 @@ pub(crate) fn global_info_json(
     }
     let num_challenges = if core.num_challenges.is_empty() { vec![0] } else { core.num_challenges.clone() };
 
+    let commit = settings_map.commitment_hash(airs_names.iter().map(|(ag, a)| (ag.as_str(), a.as_str())), hash)?;
+
     let mut global_info = json!({
         "name": pilout_name,
         "airs": airs,
@@ -65,7 +69,7 @@ pub(crate) fn global_info_json(
         "aggTypes": agg_types,
         "curve": "None",
         "latticeSize": 368,
-        "transcriptArity": proofman_common::hash_family::transcript_arity(hash.commitment_hash()),
+        "transcriptArity": proofman_common::hash_family::transcript_arity(commit),
         "aggregationArity": agg_arity,
         // Whether this key carries the vadcop_final_compressed stage. Written so a consumer can
         // tell a key built without it from a key that is missing files: the loader must not try to
@@ -78,6 +82,10 @@ pub(crate) fn global_info_json(
         "publicsMap": publics_map,
         "hash": hash,
     });
+    // Only a key that commits with another hash than its family's names it: the others read unchanged.
+    if commit != hash.commitment_hash() {
+        global_info["commitmentHash"] = json!(commit);
+    }
     // The global constraints, for every verifier of them (vadcop_final, verifyGlobalConstraints); absent if none.
     let gs = global_from_core(core, &pil_info::FieldCfg::goldilocks())?;
     if let Some(dag) = build_global_dag(&gs).map_err(|e| anyhow::anyhow!("global constraints: {e:?}"))? {
@@ -294,6 +302,29 @@ mod agg_arity_tests {
         )
         .unwrap();
         assert_eq!(v["setupVersion"], serde_json::json!("1.4.0"));
+    }
+
+    /// A key names its commitment hash only when it is not its family's, and its transcript arity follows it.
+    #[test]
+    fn the_builder_emits_the_commitment_hash_only_when_not_the_familys() {
+        let air = pb::Air { name: Some("A".into()), num_rows: Some(8), ..Default::default() };
+        let airgroup = pb::AirGroup { name: Some("G".into()), airs: vec![air], ..Default::default() };
+        let pilout = PiloutCore::header_of(&pb::PilOut { air_groups: vec![airgroup], ..Default::default() }).unwrap();
+        let build = |settings: &str| {
+            let settings = StarkStructsConfig::from_json_str(settings).unwrap();
+            super::global_info_json(&pilout, "t", &settings, HashFamily::Blake3, 3, true, None, &Default::default())
+        };
+        for settings in ["{}", r#"{"default": {"commitmentHash": "blake3"}}"#] {
+            let v = build(settings).unwrap();
+            assert!(v.get("commitmentHash").is_none());
+            assert_eq!(v["transcriptArity"], serde_json::json!(2));
+        }
+        let check = |hash: &str, arity: u64| {
+            let v = build(&format!(r#"{{"A": {{"commitmentHash": "{hash}"}}}}"#)).unwrap();
+            assert_eq!((&v["commitmentHash"], &v["hash"]), (&serde_json::json!(hash), &serde_json::json!("blake3")));
+            assert_eq!(v["transcriptArity"], serde_json::json!(arity));
+        };
+        check("sha256", 2);
     }
 }
 

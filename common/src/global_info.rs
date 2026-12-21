@@ -4,7 +4,7 @@ use serde::{Serialize, Deserialize};
 use serde_json::Value;
 use std::fs;
 
-use crate::hash_family::{self, HashFamily};
+use crate::hash_family::{self, CommitmentHash, HashFamily};
 use crate::ProofType;
 use crate::{ProofmanResult, ProofmanError};
 
@@ -81,6 +81,10 @@ pub struct GlobalInfo {
     #[serde(default = "default_hash")]
     pub hash: HashFamily,
 
+    /// What the key's STARKs commit with when it is not the family's hash: a key without recursion.
+    #[serde(rename = "commitmentHash", default)]
+    pub commitment_hash: Option<CommitmentHash>,
+
     /// Whether this proving key carries the `vadcop_final_compressed` stage.
     ///
     /// Defaults to `true`, which is what every key written before the flag existed means: the stage
@@ -144,6 +148,11 @@ impl GlobalInfo {
         roots.into_iter().flatten().map(|r| r[2].as_str().unwrap_or_default().to_string()).collect()
     }
 
+    /// The hash the key's basic proofs and the global challenge commit with, which the process hashes with.
+    pub fn commitment_hash(&self) -> CommitmentHash {
+        self.commitment_hash.unwrap_or_else(|| self.hash.commitment_hash())
+    }
+
     pub fn new(proving_key_path: &Path) -> ProofmanResult<Self> {
         tracing::debug!("··· Loading GlobalInfo JSON {}", proving_key_path.display());
 
@@ -198,18 +207,19 @@ impl GlobalInfo {
         }
 
         // The setup writes exactly `hash_family::transcript_arity(hash)`: anything else is not its key.
-        let expected_arity = hash_family::transcript_arity(global_info.hash.commitment_hash()) as usize;
+        let commit = global_info.commitment_hash();
+        let expected_arity = hash_family::transcript_arity(commit) as usize;
         if global_info.transcript_arity != expected_arity {
             return Err(ProofmanError::InvalidConfiguration(format!(
-                "proving key {} has transcriptArity {} but hash family \"{}\" uses {}",
+                "proving key {} has transcriptArity {} but its commitment hash \"{}\" uses {}",
                 file_path.display(),
                 global_info.transcript_arity,
-                global_info.hash,
+                commit,
                 expected_arity
             )));
         }
 
-        proofman_starks_lib_c::set_hash_family_c(global_info.hash.commitment_hash().ffi_id());
+        proofman_starks_lib_c::set_hash_family_c(commit.ffi_id());
 
         Ok(global_info)
     }

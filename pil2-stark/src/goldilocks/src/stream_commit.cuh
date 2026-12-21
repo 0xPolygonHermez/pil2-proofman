@@ -44,7 +44,7 @@ static constexpr uint64_t SC_MAX_LANES = 256;
 
 // Hash family the slot commits with. Must match the proving key's family --
 // the caller (commit_witness_streaming_gpu) derives it from get_hash_family().
-enum class StreamCommitHash : uint32_t { Blake3 = 1 };   // 0 and 2 were Poseidon1/Poseidon2
+enum class StreamCommitHash : uint32_t { Blake3 = 1, Sha256 = 3 };   // 0 and 2 were Poseidon1/Poseidon2
 
 struct StreamCommitDims {
     uint64_t nBits;        // log2 trace rows
@@ -73,7 +73,9 @@ struct StreamCommitDims {
 //   [SC_MAX_COLS, +N*wordsPerRow) packed witness
 //   [.., +W*NExt)              hash working set (data | state), ColMajor;
 //                              W = for blake3, 8 + 4 state + 4 per parked
-//                              chaining value (bitlen(chunks - 1) of them)
+//                              chaining value (bitlen(chunks - 1) of them);
+//                              for a byte hash its rate + its state words
+//                              (SHA-256: 8 + 4)
 //   [.., +N)                   LDE scratch
 uint64_t streamCommitSlotElems(const StreamCommitDims &dims,
                                StreamCommitHash hash = StreamCommitHash::Blake3);

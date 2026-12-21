@@ -97,6 +97,26 @@ impl StarkStructsConfig {
             .unwrap_or_default()
     }
 
+    /// The hash the key's basic airs commit with: what they name, else `family`'s. The prover hashes
+    /// with one commitment hash per key, so airs that name different ones are refused.
+    pub fn commitment_hash<'a>(
+        &self,
+        airs: impl IntoIterator<Item = (&'a str, &'a str)>,
+        family: HashFamily,
+    ) -> anyhow::Result<CommitmentHash> {
+        let mut key_hash = None;
+        for (airgroup_name, air_name) in airs {
+            let h = self.resolve(airgroup_name, air_name).commitment_hash.unwrap_or_else(|| family.commitment_hash());
+            if *key_hash.get_or_insert(h) != h {
+                anyhow::bail!(
+                    "air '{air_name}' commits with {h} and another with {}: a key commits with one hash",
+                    key_hash.unwrap()
+                );
+            }
+        }
+        Ok(key_hash.unwrap_or_else(|| family.commitment_hash()))
+    }
+
     /// The knobs the user turned on the recursion tree (compressor, recursive1, recursive2), from
     /// the reserved top-level key `"recursion"`. The tree has no per-circuit config: every circuit
     /// is built from `recursive::recursive_stark_settings`, and this entry overlays it. Only the
@@ -537,7 +557,13 @@ pub fn default_last_level_verification(arity: usize, n_bits_ext: usize) -> usize
 /// One FRI schedule and what it costs: `((per-query compressions, trees), steps)`.
 type Walk = ((usize, usize), Vec<usize>);
 
-fn optimal_fri_steps(n_bits_ext: usize, final_degree: usize, llv: usize, arity: usize, hash: HashFamily) -> Vec<usize> {
+fn optimal_fri_steps(
+    n_bits_ext: usize,
+    final_degree: usize,
+    llv: usize,
+    arity: usize,
+    hash: CommitmentHash,
+) -> Vec<usize> {
     const FE: usize = 3;
     let block = hash_family::compression_block_elements(hash);
     let log_arity = (arity as f64).log2().round() as usize;
@@ -634,7 +660,7 @@ pub fn generate_stark_struct(settings: &StarkSettings, n_bits: usize, hash: Hash
                     final_degree + initial_blowup_factor,
                     last_level_verification,
                     merkle_tree_arity,
-                    hash,
+                    commit,
                 );
                 fri_schedule_from_domain_sizes(steps, initial_blowup_factor, pow_bits)
             } else {
@@ -717,6 +743,27 @@ mod tests {
         let settings = StarkSettings { commitment_hash: Some(CommitmentHash::Blake3), ..Default::default() };
         let ss = generate_stark_struct(&settings, 20, HashFamily::Blake3);
         assert_eq!(ss.commitment_hash, Some(CommitmentHash::Blake3));
+        let check = |hash, arity| {
+            let settings = StarkSettings { commitment_hash: Some(hash), ..Default::default() };
+            let ss = generate_stark_struct(&settings, 20, HashFamily::Blake3);
+            assert_eq!((ss.commitment_hash, ss.merkle_tree_arity, ss.transcript_arity), (Some(hash), arity, arity));
+        };
+        check(CommitmentHash::Sha256, 2);
+    }
+
+    /// A key commits with one hash: what its airs name, else the family's; airs that disagree are refused.
+    #[test]
+    fn a_key_commits_with_one_hash() {
+        let airs = [("G", "A"), ("G", "B")];
+        let key_hash =
+            |json: &str| StarkStructsConfig::from_json_str(json).unwrap().commitment_hash(airs, HashFamily::Blake3);
+        assert_eq!(key_hash("{}").unwrap(), CommitmentHash::Blake3);
+        assert_eq!(key_hash(r#"{"default": {"commitmentHash": "sha256"}}"#).unwrap(), CommitmentHash::Sha256);
+        let both = r#"{"A": {"commitmentHash": "sha256"}, "G": {"B": {"commitmentHash": "sha256"}}}"#;
+        assert_eq!(key_hash(both).unwrap(), CommitmentHash::Sha256);
+        let e = key_hash(r#"{"A": {"commitmentHash": "sha256"}}"#).unwrap_err().to_string();
+        assert!(e.contains("a key commits with one hash"), "{e}");
+        assert!(StarkStructsConfig::from_json_str(r#"{"default": {"commitmentHash": "sha3"}}"#).is_err());
     }
 
     /// The default is a fixed bottom-level *size*, so every arity carries the same 16 nodes
@@ -1123,7 +1170,7 @@ mod tests {
 
 #[cfg(test)]
 mod optimal_fri_tests {
-    use super::{optimal_fri_steps, HashFamily};
+    use super::{optimal_fri_steps, CommitmentHash};
 
     /// The schedule the cost model picks at the recursion's own size. Folds of 4, 4, 3, 3 -- hard
     /// where the bits are high, gently near the end -- against the uniform fold-3 schedule's
@@ -1131,7 +1178,7 @@ mod optimal_fri_tests {
     /// generated verifier changes with it.
     #[test]
     fn blake3_recursion_schedule_is_the_measured_optimum() {
-        assert_eq!(optimal_fri_steps(21, 7, 4, 2, HashFamily::Blake3), vec![21, 17, 13, 10, 7]);
+        assert_eq!(optimal_fri_steps(21, 7, 4, 2, CommitmentHash::Blake3), vec![21, 17, 13, 10, 7]);
     }
 
     /// Terminating high is free, so the solver always ends exactly at the ceiling rather than
@@ -1140,7 +1187,7 @@ mod optimal_fri_tests {
     fn the_walk_stops_at_the_terminal_it_is_given() {
         for ext in 12..=24 {
             for terminal in [5usize, 7] {
-                let s = optimal_fri_steps(ext, terminal, 4, 2, HashFamily::Blake3);
+                let s = optimal_fri_steps(ext, terminal, 4, 2, CommitmentHash::Blake3);
                 assert_eq!(s[0], ext, "the committed domain opens the schedule");
                 assert_eq!(*s.last().unwrap(), terminal, "ext {ext}, terminal {terminal}");
                 assert!(s.windows(2).all(|w| w[0] > w[1]), "steps must strictly decrease: {s:?}");
@@ -1157,7 +1204,7 @@ mod optimal_fri_tests {
             steps.windows(2).map(|w| ((1usize << (w[0] - w[1])) * FE).div_ceil(8) + w[1].saturating_sub(4)).sum()
         };
         for ext in 12..=24 {
-            let solved = optimal_fri_steps(ext, 7, 4, 2, HashFamily::Blake3);
+            let solved = optimal_fri_steps(ext, 7, 4, 2, CommitmentHash::Blake3);
             for fold in 2..=6usize {
                 let mut uniform = vec![ext];
                 let mut b = ext;

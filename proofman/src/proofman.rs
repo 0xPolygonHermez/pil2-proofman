@@ -1166,7 +1166,7 @@ where
 
         let sctx: SetupCtx<F> = SetupCtx::new(&pctx.global_info, &ProofType::Basic, false, gpu)?;
 
-        proofman_common::init_gpu_setup(pctx.global_info.hash, gpu)?;
+        proofman_common::init_gpu_setup(pctx.global_info.commitment_hash(), gpu)?;
 
         for (airgroup_id, air_group) in pctx.global_info.airs.iter().enumerate() {
             for (air_id, _) in air_group.iter().enumerate() {
@@ -1676,7 +1676,7 @@ where
 
         self.exec()?;
 
-        let mut transcript = new_transcript::<F>(self.pctx.global_info.hash.as_str());
+        let mut transcript = new_transcript::<F>(self.pctx.global_info.commitment_hash().as_str());
         let dummy_element = [F::ZERO, F::ONE, F::TWO, F::NEG_ONE];
         transcript.put(&dummy_element);
 
@@ -1852,7 +1852,7 @@ where
 
         let _ = self.exec()?;
 
-        let mut transcript = new_transcript::<F>(self.pctx.global_info.hash.as_str());
+        let mut transcript = new_transcript::<F>(self.pctx.global_info.commitment_hash().as_str());
         let dummy_element = [F::ZERO, F::ONE, F::TWO, F::NEG_ONE];
         transcript.put(&dummy_element);
 

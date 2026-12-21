@@ -6,6 +6,7 @@
 #include "starks_api_internal.hpp"
 #include "blake3_goldilocks.hpp"  // HASH_SIZE
 #include "blake3_core.hpp"
+#include "sha256_core.hpp"
 #include "stream_transcript.hpp"
 #include "zklog.hpp"
 
@@ -16,6 +17,7 @@ private:
     Goldilocks::Element getFields1();
 
     StreamTranscript<blake3core::Hasher> b3;
+    StreamTranscript<bytehash::Hasher<sha256core::Core>> sha256;
 
     // Calls fn with the active family's transcript.
     template <class Fn>
@@ -23,6 +25,7 @@ private:
     {
         switch (get_hash_family()) {
             case HashFamily::Blake3: fn(b3); return;
+            case HashFamily::Sha256: fn(sha256); return;
             default: unsupportedHashFamily("TranscriptGL");
         }
     }
@@ -31,6 +34,7 @@ public:
     TranscriptGL()
     {
         b3.init();
+        sha256.init();
     }
 
     void put(Goldilocks::Element *input, uint64_t size);

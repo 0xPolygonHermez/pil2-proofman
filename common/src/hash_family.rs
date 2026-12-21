@@ -99,26 +99,32 @@ impl From<HashFamily> for &'static str {
 /// The hash a STARK commits with: its Merkle trees, its Fiat-Shamir transcript and its grinding. The
 /// prover and the verifiers read it; the recursion setup reads the chain's [`HashFamily`] instead.
 /// A starkinfo names it as `starkStruct.commitmentHash` (GL keys only; absent on older keys, where it
-/// is the chain's family). Same names as [`HashFamily`].
+/// is the chain's family). A family's hash carries the family's name.
+///
+/// SHA-256 (FIPS 180-4) belongs to no family: no recursion circuit verifies it, so only a key outside
+/// a chain commits with it, and the C++ verifier checks its proofs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "&'static str")]
 pub enum CommitmentHash {
     Blake3,
+    Sha256,
 }
 
 impl CommitmentHash {
-    pub const ALL: [CommitmentHash; 1] = [CommitmentHash::Blake3];
+    pub const ALL: [CommitmentHash; 2] = [CommitmentHash::Blake3, CommitmentHash::Sha256];
 
     /// The id `set_hash_family_c` takes (C++ `HashFamily` in hash_family.hpp, the process's commitment hash).
     pub const fn ffi_id(self) -> u8 {
         match self {
             CommitmentHash::Blake3 => 3,
+            CommitmentHash::Sha256 => 4,
         }
     }
 
     pub const fn as_str(self) -> &'static str {
         match self {
             CommitmentHash::Blake3 => "blake3",
+            CommitmentHash::Sha256 => "sha256",
         }
     }
 }
@@ -132,7 +138,13 @@ impl std::fmt::Display for CommitmentHash {
 impl std::str::FromStr for CommitmentHash {
     type Err = String;
     fn from_str(s: &str) -> Result<Self, String> {
-        Self::ALL.into_iter().find(|h| h.as_str() == s).ok_or_else(|| family_refusal(s))
+        Self::ALL.into_iter().find(|h| h.as_str() == s).ok_or_else(|| {
+            if DEPRECATED_FAMILIES.contains(&s) {
+                return family_refusal(s);
+            }
+            let valid: Vec<_> = Self::ALL.iter().map(|h| h.as_str()).collect();
+            format!("unknown commitment hash '{s}'; valid (case-sensitive): {}", valid.join(", "))
+        })
     }
 }
 
@@ -152,7 +164,7 @@ impl From<CommitmentHash> for &'static str {
 /// Merkle-tree arity of `hash`'s commitment trees over Goldilocks digests
 pub fn merkle_tree_arity(hash: CommitmentHash) -> u64 {
     match hash {
-        CommitmentHash::Blake3 => 2,
+        CommitmentHash::Blake3 | CommitmentHash::Sha256 => 2,
     }
 }
 
@@ -171,19 +183,21 @@ pub fn recursive_bits_threshold(family: HashFamily) -> usize {
 
 /// Whether the family's FRI schedule is solved for rather than folded at a fixed rate.
 ///
-/// Worth it exactly where Merkle paths are expensive, which is where the tree is binary: a path
-/// twice as long makes it cheaper to fold hard and keep fewer layers, and no uniform folding factor
-/// expresses that. At arity 4 a fold of 3 and a fold of 4 tie. See `stark_struct::optimal_fri_steps`.
+/// Worth it wherever a Merkle path is priced in whole compressions, which is every hash here: no
+/// uniform folding factor expresses the trade between leaf width and path length. The solver takes
+/// the tree's arity, so a shorter path only moves its optimum. See `stark_struct::optimal_fri_steps`.
 pub fn uses_optimal_fri_schedule(hash: CommitmentHash) -> bool {
-    merkle_tree_arity(hash) == 2
+    match hash {
+        CommitmentHash::Blake3 | CommitmentHash::Sha256 => true,
+    }
 }
 
-/// Field elements one compression of `family` absorbs: a BLAKE3 block is 64 bytes, so 8 Goldilocks
-/// elements. Not a rate -- these are compression functions that take a whole block per call and
-/// carry the chaining value in the state, so a leaf of `w` elements costs `ceil(w / this)`.
-pub fn compression_block_elements(family: HashFamily) -> usize {
-    match family {
-        Blake3 => 8,
+/// Field elements one compression of `hash` absorbs: a BLAKE3 or SHA-256 block is 64 bytes, so 8
+/// Goldilocks elements. A leaf of `w` elements costs `ceil(w / this)` (SHA-256 pays one more when its
+/// padding does not fit the last block).
+pub fn compression_block_elements(hash: CommitmentHash) -> usize {
+    match hash {
+        CommitmentHash::Blake3 | CommitmentHash::Sha256 => 8,
     }
 }
 
@@ -386,7 +400,9 @@ pub const DIGEST_SIZE: u64 = 4;
 
 /// True when the hash's kernels support exactly one tree geometry
 pub fn has_forced_tree_geometry(hash: CommitmentHash) -> bool {
-    hash == CommitmentHash::Blake3
+    match hash {
+        CommitmentHash::Blake3 | CommitmentHash::Sha256 => true,
+    }
 }
 
 // (gate template name, role, owning family). `None` for family-agnostic gates.
@@ -435,6 +451,7 @@ pub fn rust_hash_type(hash: CommitmentHash, arity: u64) -> &'static str {
 pub fn rust_transcript_type(hash: CommitmentHash) -> String {
     match hash {
         CommitmentHash::Blake3 => "Blake3Transcript<Goldilocks>".to_string(),
+        h => panic!("no Rust verifier for {h}"),
     }
 }
 
@@ -442,12 +459,14 @@ pub fn rust_transcript_type(hash: CommitmentHash) -> String {
 pub fn rust_transcript_imports(hash: CommitmentHash) -> Vec<&'static str> {
     match hash {
         CommitmentHash::Blake3 => vec!["Blake3Transcript"],
+        h => panic!("no Rust verifier for {h}"),
     }
 }
 
 pub fn rust_grinding_type(hash: CommitmentHash) -> &'static str {
     match hash {
         CommitmentHash::Blake3 => "Blake3_8",
+        h => panic!("no Rust verifier for {h}"),
     }
 }
 
@@ -568,5 +587,26 @@ mod tests {
             assert_eq!(serde_json::from_str::<CommitmentHash>(&serde_json::to_string(&c).unwrap()).unwrap(), c);
         }
         assert!("Keccak".parse::<CommitmentHash>().is_err());
+    }
+
+    /// SHA-256 is a commitment hash of no family: `--hash` refuses it, and the multiproof codec is
+    /// blake3's alone.
+    #[test]
+    fn the_hashes_of_no_family() {
+        use CommitmentHash as C;
+        let check = |h: C, name: &str, id: u8, arity: u64, block: usize| {
+            assert_eq!((h.as_str(), h.ffi_id()), (name, id));
+            assert_eq!(name.parse::<C>().unwrap(), h);
+            assert!(name.parse::<HashFamily>().is_err());
+            assert_eq!(
+                (merkle_tree_arity(h), transcript_arity(h), compression_block_elements(h)),
+                (arity, arity, block)
+            );
+            assert!(uses_optimal_fri_schedule(h) && has_forced_tree_geometry(h));
+            assert!(!has_multiproof_codec(h, arity, arity));
+        };
+        check(C::Sha256, "sha256", 4, 2, 8);
+        let e = "sha3".parse::<C>().unwrap_err();
+        assert!(e.contains("unknown commitment hash") && e.contains("sha256"), "{e}");
     }
 }

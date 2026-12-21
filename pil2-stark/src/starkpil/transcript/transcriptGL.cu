@@ -1,6 +1,7 @@
 #include "transcriptGL.cuh"
 #include "starks_api_internal.hpp"
 #include "blake3_core.hpp"
+#include "sha256_core.hpp"
 #include "stream_transcript.hpp"
 #include "goldilocks_tooling.cuh"
 
@@ -53,6 +54,7 @@ static void withStreamGPU(void* trx, Fn&& fn)
 {
     switch (get_hash_family()) {
         case HashFamily::Blake3: fn((StreamTranscript<blake3core::Hasher>*)trx); return;
+        case HashFamily::Sha256: fn((StreamTranscript<bytehash::Hasher<sha256core::Core>>*)trx); return;
         default: unsupportedHashFamily("TranscriptGL_GPU");
     }
 }

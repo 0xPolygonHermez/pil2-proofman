@@ -11,6 +11,7 @@
 #include "unpack_indexed_row.hpp"
 #include "hash_family.hpp"
 #include "blake3_goldilocks.hpp"
+#include "bytehash_goldilocks.hpp"
 #include "zklog.hpp"
 #include "exit_process.hpp"
 #include "pack_columns.hpp"
@@ -28,6 +29,7 @@ template <class Fn>
 inline void withCpuHashFamily(const char *what, Fn &&fn) {
     switch (get_hash_family()) {
         case HashFamily::Blake3: fn((Blake3Goldilocks *)nullptr); return;
+        case HashFamily::Sha256: fn((Sha256Goldilocks *)nullptr); return;
         default: unsupportedHashFamily(what);
     }
 }

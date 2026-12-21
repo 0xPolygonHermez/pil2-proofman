@@ -27,6 +27,7 @@
 #include "verify_constraints.cuh"
 #include "gen_proof.cuh"
 #include "blake3_goldilocks.cuh"
+#include "bytehash_goldilocks.cuh"
 #include "merkle_noleaves.cuh"
 #include "hints.cuh"
 #include "proofman_sumcheck.cuh"
@@ -72,6 +73,7 @@ static void withGpuHashFamily(Fn &&fn)
 {
     switch (get_hash_family()) {
     case HashFamily::Blake3: fn((Blake3GoldilocksGPU *)nullptr); return;
+    case HashFamily::Sha256: fn((Sha256GoldilocksGPU *)nullptr); return;
     default:
         zklog.error(std::string("No GPU implementation of hash family ") + toString(get_hash_family()));
         exitProcess();
@@ -2929,6 +2931,7 @@ static_assert(STREAM_COMMIT_HOST_WIDTH_WORDS >= SC_MAX_COLS, "a slot's pinned wi
 static std::optional<StreamCommitHash> streamCommitHashFor(HashFamily f) {
     switch (f) {
         case HashFamily::Blake3: return StreamCommitHash::Blake3;
+        case HashFamily::Sha256: return StreamCommitHash::Sha256;
         default:                 return std::nullopt;
     }
 }
