@@ -48,6 +48,30 @@ pub fn calculate_root_from_proof<F: PrimeField64, H: crate::Hash<F>>(
     calculate_root_from_proof::<F, H>(value, mp, idx, offset + 1, arity);
 }
 
+/// Digests in the level published `llv` below the root of a tree over `n_leaves` leaves; a tree
+/// shorter than `llv` publishes its leaves, and 0 means nothing is published (`llv == 0` or one leaf).
+pub fn last_level_nodes(n_leaves: u64, arity: u64, llv: u64) -> u64 {
+    if llv == 0 || n_leaves <= 1 {
+        return 0;
+    }
+    let top = arity.saturating_pow(llv as u32);
+    let mut n = n_leaves;
+    while n > top {
+        n = n.div_ceil(arity);
+    }
+    n
+}
+
+/// Sibling levels of an opening path: the tree height less `llv` (a tree shorter than `llv` has none).
+pub fn merkle_path_levels(n_leaves: u64, arity: u64, llv: u64) -> usize {
+    let (mut n, mut h) = (n_leaves, 0u64);
+    while n > 1 {
+        n = n.div_ceil(arity);
+        h += 1;
+    }
+    (h - llv.min(h)) as usize
+}
+
 /// Builds a partial merkle tree bottom-up using `H` as the internal-node hash.
 pub fn partial_merkle_tree<F: PrimeField64, H: crate::Hash<F>>(input: &[F], num_elements: u64, arity: u64) -> [F; 4] {
     assert_eq!(
@@ -166,5 +190,48 @@ mod tests {
         <Blake3_8 as Hash<Goldilocks>>::hash(&mut expected);
         let root = partial_merkle_tree::<Goldilocks, Blake3_8>(&input, 2, 2);
         assert_eq!(root, [expected[0], expected[1], expected[2], expected[3]]);
+    }
+
+    // univariate's float path depth, over its power-of-two trees
+    #[test]
+    fn merkle_path_levels_matches_the_float_formula() {
+        for arity in [2u64, 4] {
+            for bits in 0..=24u64 {
+                for llv in 0..=6u64 {
+                    let float = ((bits as f64) / (arity as f64).log2()).ceil() as u64;
+                    assert_eq!(merkle_path_levels(1 << bits, arity, llv), float.saturating_sub(llv) as usize);
+                }
+            }
+        }
+    }
+
+    // FRI's "reduce until <= arity^llv" and ML's "level llv below the root, clamped" are the same level.
+    #[test]
+    fn last_level_nodes_matches_both_derivations() {
+        for arity in [2u64, 4] {
+            for llv in 0..=6u64 {
+                for n_leaves in 1..=4096u64 {
+                    let mut sizes = vec![n_leaves];
+                    while *sizes.last().unwrap() > 1 {
+                        sizes.push(sizes.last().unwrap().div_ceil(arity));
+                    }
+                    let h = sizes.len() as u64 - 1;
+                    let ml = if llv.min(h) == 0 { 0 } else { sizes[(h - llv.min(h)) as usize] };
+                    if llv > 0 && n_leaves > 1 {
+                        let mut fri = n_leaves;
+                        while fri > arity.pow(llv as u32) {
+                            fri = fri.div_ceil(arity);
+                        }
+                        assert_eq!(fri, ml, "n_leaves {n_leaves} arity {arity} llv {llv}");
+                    }
+                    assert_eq!(merkle_path_levels(n_leaves, arity, llv), (h - llv.min(h)) as usize);
+                    assert_eq!(
+                        last_level_nodes(n_leaves, arity, llv),
+                        ml,
+                        "n_leaves {n_leaves} arity {arity} llv {llv}"
+                    );
+                }
+            }
+        }
     }
 }

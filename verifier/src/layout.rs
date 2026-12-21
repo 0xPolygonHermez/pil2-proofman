@@ -8,6 +8,7 @@ use num_traits::Float;
 
 use crate::stir::{StirParams, StirVerifierInfo};
 use crate::verifier::VerifierInfo;
+use proofman_fields::{last_level_nodes, merkle_path_levels, partial_merkle_tree, Goldilocks, Hash};
 
 /// The low-degree test of a [`ProofLayout`].
 #[derive(Clone, Debug)]
@@ -101,11 +102,7 @@ pub(crate) fn sibling_words(arity: u64) -> usize {
 
 /// Merkle path levels a query publishes (the GL case of the C++ `merkleProofLevels`).
 pub(crate) fn merkle_proof_levels(n_bits: u64, arity: u64, last_level_verification: u64) -> usize {
-    if n_bits == 0 {
-        return 0;
-    }
-    let levels = ((n_bits as f64) / (arity as f64).log2()).ceil() as u64;
-    levels.saturating_sub(last_level_verification) as usize
+    merkle_path_levels(1u64 << n_bits, arity, last_level_verification)
 }
 
 pub(crate) fn last_level_words(arity: u64, last_level_verification: u64) -> usize {
@@ -113,6 +110,22 @@ pub(crate) fn last_level_words(arity: u64, last_level_verification: u64) -> usiz
         0 => 0,
         llv => (arity.pow(llv as u32) * 4) as usize,
     }
+}
+
+/// A tree's published last level, read as [`last_level_words`], reduces to `root` (vacuous when `llv == 0`).
+pub(crate) fn last_level_ok<H: Hash<Goldilocks>>(
+    root: &[Goldilocks; 4],
+    level: &[Goldilocks],
+    n_leaves: u64,
+    arity: u64,
+    llv: u64,
+) -> bool {
+    if llv == 0 {
+        return true;
+    }
+    // a one-leaf tree's published level is its root
+    let n = last_level_nodes(n_leaves, arity, llv).max(1);
+    level.len() as u64 >= n * 4 && partial_merkle_tree::<Goldilocks, H>(level, n, arity) == *root
 }
 
 /// The STIR section: roots, each tree's cosets, paths and last level, then β, p, nonces, Âns, Sh.
@@ -213,5 +226,21 @@ impl ProofLayout {
             }
         }
         words
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proofman_fields::Blake3_8;
+
+    #[test]
+    fn a_one_leaf_tree_still_binds_its_published_level_to_the_root() {
+        let root = [1, 2, 3, 4].map(Goldilocks::new);
+        let mut level = vec![Goldilocks::new(0); last_level_words(2, 2)];
+        level[..4].copy_from_slice(&root);
+        assert!(last_level_ok::<Blake3_8>(&root, &level, 1, 2, 2));
+        level[0] = Goldilocks::new(9);
+        assert!(!last_level_ok::<Blake3_8>(&root, &level, 1, 2, 2));
     }
 }

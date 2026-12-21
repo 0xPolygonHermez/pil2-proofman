@@ -36,20 +36,6 @@ impl MlHashFamily {
     }
 }
 
-/// Digests per level of a tree over `num_leaves` leaves, leaves first, root last.
-pub(crate) fn level_sizes(num_leaves: u64, arity: u64) -> Vec<u64> {
-    let mut sizes = vec![num_leaves];
-    while *sizes.last().unwrap() > 1 {
-        sizes.push(sizes.last().unwrap().div_ceil(arity));
-    }
-    sizes
-}
-
-/// `llv` clamped to the tree height (a short tree keeps all of its levels).
-fn effective_llv(num_leaves: u64, arity: u64, llv: usize) -> usize {
-    llv.min(level_sizes(num_leaves, arity).len() - 1)
-}
-
 /// Verify a Merkle opening of leaf `idx` in a tree of `num_leaves` leaves:
 /// against `root` when `llv = 0`, else against the proof's `last_level`
 /// (whose reduction to the root the caller checks once per tree). The path
@@ -67,18 +53,16 @@ pub(crate) fn verify_mt_leaf(
 ) -> bool {
     use proofman_fields::{verify_mt, Blake3_8};
     let arity = hash.arity();
-    let sizes = level_sizes(num_leaves, arity);
-    let llv = effective_llv(num_leaves, arity, llv);
-    let n_levels = sizes.len() - 1 - llv;
+    let n_levels = proofman_fields::merkle_path_levels(num_leaves, arity, llv as u64);
     let sib = (arity as usize - 1) * 4;
     if idx >= num_leaves || path.len() != n_levels || path.iter().any(|l| l.len() != sib) {
         return false;
     }
-    if llv > 0 && last_level.len() as u64 != sizes[n_levels] * 4 {
+    if last_level.len() as u64 != proofman_fields::last_level_nodes(num_leaves, arity, llv as u64) * 4 {
         return false;
     }
     let path = &path.concat();
-    let llv = llv as u64;
+    let llv = if last_level.is_empty() { 0 } else { llv as u64 };
     match hash {
         MlHashFamily::Blake3 => {
             verify_mt::<Goldilocks, Blake3_8, Blake3_8>(root, last_level, path, idx, leaf, arity, llv)
@@ -86,8 +70,7 @@ pub(crate) fn verify_mt_leaf(
     }
 }
 
-/// Whether a tree's stored last level (`llv` below the root) has the right
-/// size and reduces to `root`. Trivially true when the effective `llv` is 0.
+/// Whether a tree's stored last level has the right size and reduces to `root`.
 pub(crate) fn check_last_level(
     hash: MlHashFamily,
     root: &[Goldilocks; 4],
@@ -95,23 +78,16 @@ pub(crate) fn check_last_level(
     num_leaves: u64,
     llv: usize,
 ) -> bool {
+    use proofman_fields::{last_level_nodes, partial_merkle_tree, Blake3_8};
     let arity = hash.arity();
-    let sizes = level_sizes(num_leaves, arity);
-    let llv = effective_llv(num_leaves, arity, llv);
-    if llv == 0 {
+    let n = last_level_nodes(num_leaves, arity, llv as u64);
+    if n == 0 {
         return last_level.is_empty();
     }
-    last_level.len() as u64 == sizes[sizes.len() - 1 - llv] * 4 && reduce_last_level(hash, last_level) == *root
-}
-
-/// Root of a tree from its stored last level (`merkletreeReduce`).
-fn reduce_last_level(hash: MlHashFamily, last_level: &[Goldilocks]) -> [Goldilocks; 4] {
-    use proofman_fields::{partial_merkle_tree, Blake3_8};
-    let n = (last_level.len() / 4) as u64;
-    let arity = hash.arity();
-    match hash {
-        MlHashFamily::Blake3 => partial_merkle_tree::<Goldilocks, Blake3_8>(last_level, n, arity),
-    }
+    last_level.len() as u64 == n * 4
+        && match hash {
+            MlHashFamily::Blake3 => partial_merkle_tree::<Goldilocks, Blake3_8>(last_level, n, arity) == *root,
+        }
 }
 
 /// Proof-of-work bits per WHIR phase, as the setup's solver prescribes them.

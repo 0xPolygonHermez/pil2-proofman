@@ -4,13 +4,13 @@
 //!
 //! The publics and the proof values are not in it (they are the proof's, shared by every instance).
 
-use proofman_fields::{Goldilocks, PrimeField64};
+use proofman_fields::{last_level_nodes, merkle_path_levels, Goldilocks, PrimeField64};
 
 use crate::error::MlError;
 use crate::hypercube::Ext;
 use crate::vk::MlVerifierKey;
 use crate::logup_gkr::gkr_steps;
-use crate::pcs::{block_query_counts, fold_schedule, level_sizes, WhirBlock, WhirOracleOpening};
+use crate::pcs::{block_query_counts, fold_schedule, WhirBlock, WhirOracleOpening};
 use crate::prover::MlProof;
 
 /// A section of the flat proof: `dims` row-major, the last one the words of an element (3 for an extension
@@ -245,10 +245,9 @@ fn walk(vk: &MlVerifierKey, p: &mut MlProof, w: &mut Walker) -> Result<(), MlErr
     let sib = (arity as usize - 1) * 4;
     // (path levels, last-level words) of a tree over 2^bits leaves
     let tree = |bits: usize| {
-        let sizes = level_sizes(1u64 << bits, arity);
-        let llv = llv.min(sizes.len() - 1);
-        let levels = sizes.len() - 1 - llv;
-        (levels, if llv == 0 { 0 } else { sizes[levels] as usize * 4 })
+        let n_leaves = 1u64 << bits;
+        let levels = merkle_path_levels(n_leaves, arity, llv as u64);
+        (levels, last_level_nodes(n_leaves, arity, llv as u64) as usize * 4)
     };
     let committed = vk.cols_per_stage.iter().filter(|&&c| c > 0).map(|&c| c as usize);
     let has_const = vk.n_const_cols > 0;

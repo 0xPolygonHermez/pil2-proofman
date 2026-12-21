@@ -5,11 +5,11 @@ use alloc::vec::Vec;
 use num_traits::Float;
 
 use crate::constraints::AirConstraints;
-use crate::layout::{merkle_proof_levels, sibling_words};
+use crate::layout::{last_level_ok, last_level_words, merkle_proof_levels, sibling_words};
 use crate::replay::{fri_transcript, prefix_transcript};
 use proofman_fields::{
-    cubic_mul_acc, intt_tiny, DotAcc, partial_merkle_tree, verify_fold, verify_mt, CubicExtensionField, Field,
-    Goldilocks, Hash, PrimeField64, TranscriptLike,
+    cubic_mul_acc, intt_tiny, DotAcc, verify_fold, verify_mt, CubicExtensionField, Field, Goldilocks, Hash,
+    PrimeField64, TranscriptLike,
 };
 
 pub struct VerifierInfo {
@@ -306,12 +306,11 @@ where
         s0_siblings.push(query_siblings);
     }
 
-    let num_nodes_level = verifier_info.arity.pow(verifier_info.last_level_verification as u32) * 4;
-    let num_nodes_lvl = num_nodes_level as usize;
+    let num_nodes_lvl = last_level_words(verifier_info.arity, verifier_info.last_level_verification);
 
     if verifier_info.last_level_verification > 0 {
         let mut last_level_nodes = Vec::with_capacity(num_nodes_lvl);
-        for _ in 0..num_nodes_level {
+        for _ in 0..num_nodes_lvl {
             last_level_nodes.push(Goldilocks::new(proof[p as usize]));
             p += 1;
         }
@@ -339,7 +338,7 @@ where
 
         if verifier_info.last_level_verification > 0 {
             let mut last_level_nodes = Vec::with_capacity(num_nodes_lvl);
-            for _ in 0..num_nodes_level {
+            for _ in 0..num_nodes_lvl {
                 last_level_nodes.push(Goldilocks::new(proof[p as usize]));
                 p += 1;
             }
@@ -399,7 +398,7 @@ where
 
         if verifier_info.last_level_verification > 0 {
             let mut last_level_nodes = Vec::with_capacity(num_nodes_lvl);
-            for _ in 0..num_nodes_level {
+            for _ in 0..num_nodes_lvl {
                 last_level_nodes.push(Goldilocks::new(proof[p as usize]));
                 p += 1;
             }
@@ -610,55 +609,28 @@ where
         return false;
     }
 
-    if verifier_info.last_level_verification > 0 {
-        let mut num_nodes_level = 1 << verifier_info.n_bits_ext;
-        while num_nodes_level > verifier_info.arity.pow(verifier_info.last_level_verification as u32) {
-            num_nodes_level = num_nodes_level.div_ceil(verifier_info.arity);
+    let (arity, llv) = (verifier_info.arity, verifier_info.last_level_verification);
+    let n_leaves = 1u64 << verifier_info.n_bits_ext;
+    for s in 0..verifier_info.n_stages as usize + 1 {
+        if !last_level_ok::<CompressionHash>(&roots[s], &s0_last_levels[s + 1], n_leaves, arity, llv) {
+            v_error!("Stage {} Merkle tree root recomputation failed", s + 1);
+            return false;
         }
-
-        for s in 0..verifier_info.n_stages + 1 {
-            let computed_root = partial_merkle_tree::<Goldilocks, CompressionHash>(
-                &s0_last_levels[s as usize + 1],
-                num_nodes_level,
-                verifier_info.arity,
-            );
-            for i in 0..4 {
-                if computed_root[i] != roots[s as usize][i] {
-                    v_error!("Stage {} Merkle tree root recomputation failed", s + 1);
-                    return false;
-                }
-            }
-        }
-
-        let computed_root_c = partial_merkle_tree::<Goldilocks, CompressionHash>(
-            &s0_last_levels[0],
-            num_nodes_level,
-            verifier_info.arity,
-        );
-
-        for i in 0..4 {
-            if computed_root_c[i] != root_c[i] {
-                v_error!("Stage fixed Merkle tree root recomputation failed");
-                return false;
-            }
-        }
-
-        for s in 0..(verifier_info.n_fri_steps - 1) {
-            let mut num_nodes_level = 1 << verifier_info.fri_steps[s as usize + 1];
-            while num_nodes_level > verifier_info.arity.pow(verifier_info.last_level_verification as u32) {
-                num_nodes_level = num_nodes_level.div_ceil(verifier_info.arity);
-            }
-            let computed_root = partial_merkle_tree::<Goldilocks, CompressionHash>(
-                &last_levels_fri[s as usize],
-                num_nodes_level,
-                verifier_info.arity,
-            );
-            for i in 0..4 {
-                if computed_root[i] != roots_fri[s as usize][i] {
-                    v_error!("Stage {} FRI Merkle tree root recomputation failed", s + 1);
-                    return false;
-                }
-            }
+    }
+    if !last_level_ok::<CompressionHash>(&root_c, &s0_last_levels[0], n_leaves, arity, llv) {
+        v_error!("Stage fixed Merkle tree root recomputation failed");
+        return false;
+    }
+    for s in 0..(verifier_info.n_fri_steps - 1) as usize {
+        if !last_level_ok::<CompressionHash>(
+            &roots_fri[s],
+            &last_levels_fri[s],
+            1u64 << verifier_info.fri_steps[s + 1],
+            arity,
+            llv,
+        ) {
+            v_error!("Stage {} FRI Merkle tree root recomputation failed", s + 1);
+            return false;
         }
     }
 

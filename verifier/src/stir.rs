@@ -23,13 +23,10 @@ use alloc::vec::Vec;
 #[allow(unused)]
 use num_traits::Float;
 
-use proofman_fields::{
-    partial_merkle_tree, verify_fold, verify_mt, CubicExtensionField, Field, Goldilocks, Hash, PrimeField64,
-    TranscriptLike,
-};
+use proofman_fields::{verify_fold, verify_mt, CubicExtensionField, Field, Goldilocks, Hash, PrimeField64, TranscriptLike};
 
 use crate::constraints::AirConstraints;
-use crate::layout::{merkle_proof_levels, sibling_words};
+use crate::layout::{last_level_ok, last_level_words, merkle_proof_levels, sibling_words};
 use crate::multiproof::{expand_stir_checked, Proven};
 use crate::replay::{prefix_transcript, stir_transcript, StirTranscript};
 use crate::verifier::{deep_denominators_inv, DeepQueryConsts, FriEvalGroup};
@@ -176,11 +173,7 @@ pub fn parse_stir_section(proof: &[u64], p: &mut usize, params: &StirParams) -> 
 fn parse_stir_section_impl(proof: &[u64], p: &mut usize, params: &StirParams, with_siblings: bool) -> StirSection {
     let m = params.m();
     let n_sibs_per_level = ((params.arity - 1) * 4) as usize;
-    let num_nodes_level = if params.last_level_verification == 0 {
-        0
-    } else {
-        params.arity.pow(params.last_level_verification as u32) as usize
-    };
+    let ll_words = last_level_words(params.arity, params.last_level_verification);
 
     let mut roots = Vec::with_capacity(m);
     for _ in 0..m {
@@ -224,8 +217,8 @@ fn parse_stir_section_impl(proof: &[u64], p: &mut usize, params: &StirParams, wi
             *p += t * n;
         }
 
-        let mut level = Vec::with_capacity(num_nodes_level * 4);
-        for _ in 0..num_nodes_level * 4 {
+        let mut level = Vec::with_capacity(ll_words);
+        for _ in 0..ll_words {
             level.push(Goldilocks::new(proof[*p]));
             *p += 1;
         }
@@ -627,22 +620,17 @@ where
 
     // With a published bottom level, the root must be the reduction of that level: check it once
     // per tree, before anything is read out of it.
-    if params.last_level_verification > 0 {
-        for i in 0..m {
-            let n_leaves = 1u64 << (params.log_domain_sizes[i] - params.folding_factors[i]);
-            let mut num_nodes_level = n_leaves;
-            while num_nodes_level > params.arity.pow(params.last_level_verification as u32) {
-                num_nodes_level = num_nodes_level.div_ceil(params.arity);
-            }
-            let computed_root = partial_merkle_tree::<Goldilocks, CompressionHash>(
-                &section.last_levels[i],
-                num_nodes_level,
-                params.arity,
-            );
-            if computed_root != section.roots[i] {
-                v_error!("Root of T_{} does not match its published last level", i);
-                return false;
-            }
+    for i in 0..m {
+        let n_leaves = 1u64 << (params.log_domain_sizes[i] - params.folding_factors[i]);
+        if !last_level_ok::<CompressionHash>(
+            &section.roots[i],
+            &section.last_levels[i],
+            n_leaves,
+            params.arity,
+            params.last_level_verification,
+        ) {
+            v_error!("Root of T_{} does not match its published last level", i);
+            return false;
         }
     }
 
@@ -936,12 +924,11 @@ where
         p += sib_words;
     }
 
-    let num_nodes_level = params.arity.pow(params.last_level_verification as u32) * 4;
-    let num_nodes_lvl = num_nodes_level as usize;
+    let num_nodes_lvl = last_level_words(params.arity, params.last_level_verification);
 
     if params.last_level_verification > 0 {
         let mut last_level_nodes = Vec::with_capacity(num_nodes_lvl);
-        for _ in 0..num_nodes_level {
+        for _ in 0..num_nodes_lvl {
             last_level_nodes.push(Goldilocks::new(proof[p]));
             p += 1;
         }
@@ -969,7 +956,7 @@ where
 
         if params.last_level_verification > 0 {
             let mut last_level_nodes = Vec::with_capacity(num_nodes_lvl);
-            for _ in 0..num_nodes_level {
+            for _ in 0..num_nodes_lvl {
                 last_level_nodes.push(Goldilocks::new(proof[p]));
                 p += 1;
             }
@@ -1136,35 +1123,28 @@ where
 
     // The STIR trees checked their published last levels inside `stir_verify`; the stage and
     // constant trees are checked here, as in `stark_verify`.
-    if params.last_level_verification > 0 {
-        let mut num_nodes_level = 1u64 << verifier_info.n_bits_ext;
-        while num_nodes_level > params.arity.pow(params.last_level_verification as u32) {
-            num_nodes_level = num_nodes_level.div_ceil(params.arity);
+    let n_leaves = 1u64 << verifier_info.n_bits_ext;
+    for s in 0..verifier_info.n_stages as usize + 1 {
+        if !last_level_ok::<CompressionHash>(
+            &roots[s],
+            &s0_last_levels[s + 1],
+            n_leaves,
+            params.arity,
+            params.last_level_verification,
+        ) {
+            v_error!("Stage {} Merkle tree root recomputation failed", s + 1);
+            return false;
         }
-
-        for s in 0..verifier_info.n_stages + 1 {
-            let computed_root = partial_merkle_tree::<Goldilocks, CompressionHash>(
-                &s0_last_levels[s as usize + 1],
-                num_nodes_level,
-                params.arity,
-            );
-            for i in 0..4 {
-                if computed_root[i] != roots[s as usize][i] {
-                    v_error!("Stage {} Merkle tree root recomputation failed", s + 1);
-                    return false;
-                }
-            }
-        }
-
-        let computed_root_c =
-            partial_merkle_tree::<Goldilocks, CompressionHash>(&s0_last_levels[0], num_nodes_level, params.arity);
-
-        for i in 0..4 {
-            if computed_root_c[i] != root_c[i] {
-                v_error!("Stage fixed Merkle tree root recomputation failed");
-                return false;
-            }
-        }
+    }
+    if !last_level_ok::<CompressionHash>(
+        &root_c,
+        &s0_last_levels[0],
+        n_leaves,
+        params.arity,
+        params.last_level_verification,
+    ) {
+        v_error!("Stage fixed Merkle tree root recomputation failed");
+        return false;
     }
 
     v_debug!("Verifying Quotient polynomial");
