@@ -43,7 +43,7 @@ use crate::hypercube::{mle_eval, Ext};
 use crate::merkle::MerkleTree;
 use crate::pcs::MlPcs;
 use crate::sumcheck::{verifier_sumcheck_round, ProductOracle, SumcheckOracle};
-use crate::transcript::MlTranscript;
+use crate::transcript::{Grind, MlTranscript};
 
 use super::common::{check_last_level, fold_pair, verify_mt_leaf, MlParams};
 

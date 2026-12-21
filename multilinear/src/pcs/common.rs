@@ -2,39 +2,9 @@
 //! Merkle helpers, and the RS codeword folding primitives.
 
 use crate::encoding::domain_point;
-use crate::error::MlError;
 use crate::hypercube::Ext;
 use proofman_fields::{Field, Goldilocks};
-
-/// Hash family for the transcript, Merkle trees and grinding.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum MlHashFamily {
-    Blake3,
-}
-
-impl MlHashFamily {
-    /// The `fields` hash-family id string (for `new_transcript`).
-    pub fn id(&self) -> &'static str {
-        match self {
-            MlHashFamily::Blake3 => "blake3",
-        }
-    }
-
-    /// Parse from `pctx.global_info.hash`.
-    pub fn from_id(id: &str) -> Result<Self, MlError> {
-        match id {
-            "blake3" | "Blake3" => Ok(MlHashFamily::Blake3),
-            other => Err(MlError::Unsupported(format!("hash family '{other}'"))),
-        }
-    }
-
-    /// Merkle-tree arity: the node hash takes `arity` 4-cell digests (blake3: one block).
-    pub fn arity(&self) -> u64 {
-        match self {
-            MlHashFamily::Blake3 => 2,
-        }
-    }
-}
+pub use proofman_verifier::multilinear::{MlGrinding, MlHashFamily, MlParams};
 
 /// Verify a Merkle opening of leaf `idx` in a tree of `num_leaves` leaves:
 /// against `root` when `llv = 0`, else against the proof's `last_level`
@@ -88,95 +58,6 @@ pub(crate) fn check_last_level(
         && match hash {
             MlHashFamily::Blake3 => partial_merkle_tree::<Goldilocks, Blake3_8>(last_level, n, arity) == *root,
         }
-}
-
-/// Proof-of-work bits per WHIR phase, as the setup's solver prescribes them.
-/// Missing entries are 0 (no grinding).
-#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct MlGrinding {
-    /// Before the column-batching challenge `δ`.
-    pub batching: u32,
-    /// `[block][round]`, before each WHIR sumcheck challenge.
-    pub folding: Vec<Vec<u32>>,
-    /// `[block]`, before each OOD point.
-    pub ood: Vec<u32>,
-    /// `[block]`, before each block's query positions.
-    pub queries: Vec<u32>,
-}
-
-impl MlGrinding {
-    pub fn folding(&self, block: usize, round: usize) -> u32 {
-        self.folding.get(block).and_then(|b| b.get(round)).copied().unwrap_or(0)
-    }
-    pub fn ood(&self, block: usize) -> u32 {
-        self.ood.get(block).copied().unwrap_or(0)
-    }
-    pub fn queries(&self, block: usize) -> u32 {
-        self.queries.get(block).copied().unwrap_or(0)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct MlParams {
-    /// Log2 of the RS blowup factor (rate = 2^-log_blowup).
-    pub log_blowup: usize,
-    /// Number of query repetitions (uniform fallback; see `whir_query_schedule`).
-    pub n_queries: usize,
-    /// Per-block WHIR query counts (length = number of fold rounds). WHIR's
-    /// rate improves every block, so later blocks need far fewer queries;
-    /// this carries the soundness-driven schedule pinned by the setup.
-    /// Empty ⇒ uniform `n_queries` per block.
-    pub whir_query_schedule: Vec<usize>,
-    /// Per-block WHIR folding factors, in bits — the multilinear analogue of
-    /// the univariate stark_struct steps; blocks need not fold uniformly.
-    /// Empty ⇒ uniform [`DEFAULT_FOLDING_FACTOR`](super::whir::DEFAULT_FOLDING_FACTOR) per block.
-    pub whir_fold_schedule: Vec<usize>,
-    /// Log2 of the length of the final in-clear polynomial (number of
-    /// variables left unfolded); clamped so that at least one fold happens.
-    pub log_final_poly_len: usize,
-    /// Proof-of-work bits per phase.
-    pub grinding: MlGrinding,
-    /// Merkle levels each proof carries outright (`lastLevelVerification`); paths stop below them.
-    pub last_level_verification: usize,
-    /// Univariate-skip length `ℓ`: the zerocheck collapses its first `ℓ`
-    /// rounds into one univariate round over a size-`2^ℓ` subgroup.
-    /// `0` disables the skip. Must be `≤ n_bits`.
-    pub univariate_skip_bits: usize,
-    /// The security target (bits) the setup derived this parameter set for —
-    /// informational (the schedule above is what enforces it).
-    pub target_security_bits: usize,
-    /// Out-of-domain samples per non-final WHIR block. The runtime protocol
-    /// implements exactly 1; pinned here so the setup's security accounting
-    /// and the prover cannot silently disagree.
-    pub n_ood_samples: usize,
-    /// Hash family for the transcript, Merkle trees and grinding.
-    pub hash: MlHashFamily,
-}
-
-impl Default for MlParams {
-    // Default parameters for testing-only
-    fn default() -> Self {
-        Self {
-            log_blowup: 2,
-            n_queries: 50,
-            whir_query_schedule: vec![],
-            whir_fold_schedule: vec![],
-            log_final_poly_len: 4,
-            grinding: MlGrinding::default(),
-            last_level_verification: 0,
-            univariate_skip_bits: 0,
-            target_security_bits: 128,
-            n_ood_samples: 1,
-            hash: MlHashFamily::Blake3,
-        }
-    }
-}
-
-impl MlParams {
-    /// Log2 of the level-0 evaluation domain for `n_vars`-variate columns.
-    pub fn n0_bits(&self, n_vars: usize) -> usize {
-        n_vars + self.log_blowup
-    }
 }
 
 /// Fold an RS codeword one level: `out(x²) = (1-r)·(f(x)+f(-x))/2 + r·(f(x)-f(-x))/(2x)`,

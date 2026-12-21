@@ -4,15 +4,8 @@
 // the multilinear `t̃(X_1, …, X_n)` with `t̃(b) = t[index(b)]` where **variable
 // `X_1` is the least-significant bit** of the index.
 
-use proofman_fields::{CubicExtensionField, Goldilocks};
-
-/// The challenge/folding field: cubic extension of Goldilocks (~192 bits).
-pub type Ext = CubicExtensionField<Goldilocks>;
-
-/// The Boolean point of the hypercube corresponding to row index `row`.
-pub fn boolean_point(row: u64, n: usize) -> Vec<Ext> {
-    (0..n).map(|j| if (row >> j) & 1 == 1 { Ext::ONE } else { Ext::ZERO }).collect()
-}
+use proofman_fields::Goldilocks;
+pub use proofman_verifier::multilinear::{boolean_point, Ext};
 
 /// Evaluate the first variable of a multilinear given in evaluations
 /// form at `r`, halving it in place.

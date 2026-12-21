@@ -24,6 +24,8 @@ mod replay;
 mod stir;
 mod verifier;
 
+pub mod multilinear;
+
 pub use constraint_dag::{ColRef, ColType, DagError, LowerTables};
 pub use constraints::*;
 pub use layout::*;

@@ -8,9 +8,9 @@
 //! the extension field) and the verifier (one evaluation on the claimed
 //! openings at the final sumcheck point).
 
-use crate::pcs::MlParams;
 use crate::error::MlError;
 use serde::{Deserialize, Serialize};
+pub use proofman_verifier::multilinear::{Boundary, MlCustomCommit, MlShape};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Op {
@@ -75,31 +75,12 @@ pub struct Instr {
     pub b: Operand,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Boundary {
-    /// Must vanish at every row (proven by the zerocheck).
-    EveryRow,
-    /// Must vanish at row 0 (reduces to corner evaluation claims).
-    FirstRow,
-    /// Must vanish at row 2^n − 1.
-    LastRow,
-}
-
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct ConstraintIr {
     pub boundary: Boundary,
     pub root: Operand,
     /// Total degree of the constraint in the committed columns.
     pub degree: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct MlCustomCommit {
-    pub name: String,
-    /// Stage-0 base columns of this commit.
-    pub n_cols: u32,
-    /// The publics carrying this commit's root, one per root word (as univariate).
-    pub publics: [u32; 4],
 }
 
 /// One fraction `num/den` contributed to the LogUp bus by every row (or, for
@@ -131,60 +112,6 @@ pub struct BusIr {
     /// Max `BusTerm::degree` over `terms` (round-degree bound of the
     /// input-layer reduction sumcheck).
     pub max_term_degree: u32,
-}
-
-/// What the prover and the verifier both know of an AIR: its identity, shape, values and PCS parameters.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct MlShape {
-    pub airgroup_id: u32,
-    pub air_id: u32,
-    /// The air's `circuitType`, absorbed after the stage-2 challenges (`SPEC.md` §5).
-    pub circuit_type: u64,
-    /// log2 of the number of rows.
-    pub n_bits: u32,
-    /// Committed witness *base* columns per stage (index 0 = stage 1);
-    /// an extension-valued column counts as 3.
-    pub cols_per_stage: Vec<u32>,
-    pub n_const_cols: u32,
-    /// Custom (fixed) commitments, e.g. ROMs: committed separately from the
-    /// const columns, with their own Merkle roots carried in the proof.
-    pub custom_commits: Vec<MlCustomCommit>,
-    pub n_publics: u32,
-    /// Stage of each challenge, in global challenge order. Only stage 2 is
-    /// derived; later stages belong to the univariate protocol.
-    pub challenge_stages: Vec<u8>,
-    /// Stage of each air value, in global order.
-    pub airvalue_stages: Vec<u8>,
-    /// Stage of each airgroup value, in global order.
-    pub airgroupvalue_stages: Vec<u8>,
-    /// Stage of each proof value, in global order.
-    pub proofvalue_stages: Vec<u8>,
-    /// Distinct row offsets referenced by any constraint or bus term (always
-    /// contains 0).
-    pub opening_offsets: Vec<i32>,
-    pub params: MlParams,
-}
-
-impl MlShape {
-    pub fn n_stages(&self) -> usize {
-        self.cols_per_stage.len()
-    }
-
-    pub fn total_witness_cols(&self) -> usize {
-        self.cols_per_stage.iter().map(|&c| c as usize).sum()
-    }
-
-    /// Total number of committed columns (witness + const + custom).
-    pub fn total_cols(&self) -> usize {
-        self.total_witness_cols()
-            + self.n_const_cols as usize
-            + self.custom_commits.iter().map(|c| c.n_cols as usize).sum::<usize>()
-    }
-
-    /// Index of `offset` in `opening_offsets`.
-    pub fn offset_index(&self, offset: i32) -> Option<usize> {
-        self.opening_offsets.iter().position(|&s| s == offset)
-    }
 }
 
 /// The prover's view of one AIR: its [`MlShape`] plus the compiled constraints and bus.

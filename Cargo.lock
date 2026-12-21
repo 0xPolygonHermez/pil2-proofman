@@ -1550,11 +1550,11 @@ dependencies = [
  "proofman-fields",
  "proofman-starks-lib-c",
  "proofman-util",
+ "proofman-verifier",
  "rand",
  "rayon",
  "serde",
  "serde_json",
- "thiserror",
  "tracing",
 ]
 

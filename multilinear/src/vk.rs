@@ -59,7 +59,7 @@ impl MlVerifierKey {
 
     /// [`Self::load`] of an `mlverifier` JSON value, under `params`.
     pub fn resolve(si: &StarkInfo, v: &serde_json::Value, params: MlParams) -> Result<Self, MlError> {
-        let shape = MlShape::from_stark_info(si, params)?;
+        let shape = ml_shape(si, params)?;
         let tables = si.dag_lower_tables().map_err(MlError::Malformed)?;
         let cm = si.cm_pols_map.as_deref().unwrap_or(&[]);
         let col = |r: &ColRef| -> Option<(usize, u8)> {
@@ -91,52 +91,49 @@ impl MlVerifierKey {
     }
 }
 
-impl MlShape {
-    /// The shape the starkinfo of a multilinear AIR describes, under `params`.
-    pub fn from_stark_info(si: &StarkInfo, params: MlParams) -> Result<Self, MlError> {
-        let bad = |what: &str| MlError::Malformed(format!("starkinfo: {what}"));
-        let small = |x: u64, what: &str| u32::try_from(x).map_err(|_| bad(what));
-        let section = |k: &str| si.map_sections_n.get(k).copied().ok_or_else(|| bad(&format!("no {k} section")));
-        let mut cols_per_stage = (1..=si.n_stages)
-            .map(|s| small(section(&format!("cm{s}"))?, "a stage width past u32"))
-            .collect::<Result<Vec<_>, _>>()?;
-        // GKR-mode airs declare stage-2 challenges but commit no stage-2 columns: no empty matrices
-        while cols_per_stage.last() == Some(&0) {
-            cols_per_stage.pop();
-        }
-        if cols_per_stage.is_empty() {
-            return Err(bad("the AIR commits no witness columns"));
-        }
-        let custom_commits = (si.custom_commits.iter())
-            .map(|cc| {
-                let root = |p: &proofman_common::PublicValues| small(p.idx, "a root public");
-                let publics = cc.public_values.iter().map(root).collect::<Result<Vec<_>, _>>()?;
-                let publics = publics
-                    .try_into()
-                    .map_err(|_| bad(&format!("custom commit '{}' needs 4 root publics", cc.name)))?;
-                let n_cols = small(section(&format!("{}0", cc.name))?, "a custom commit width")?;
-                Ok(MlCustomCommit { name: cc.name.clone(), n_cols, publics })
-            })
-            .collect::<Result<Vec<_>, MlError>>()?;
-        let stages = |m: &Option<Vec<PolMap>>| m.iter().flatten().map(|p| p.stage as u8).collect::<Vec<u8>>();
-        let opening_offsets = (si.opening_points.iter())
-            .map(|&o| i32::try_from(o).map_err(|_| bad("an opening point past i32")))
-            .collect::<Result<_, _>>()?;
-        Ok(Self {
-            airgroup_id: small(si.airgroup_id, "airgroupId")?,
-            air_id: small(si.air_id, "airId")?,
-            circuit_type: si.circuit_type.ok_or_else(|| bad("no circuitType"))?,
-            n_bits: small(si.stark_struct.n_bits, "nBits")?,
-            cols_per_stage,
-            n_const_cols: small(si.n_constants, "nConstants")?,
-            custom_commits,
-            n_publics: small(si.n_publics, "nPublics")?,
-            challenge_stages: stages(&si.challenges_map),
-            airvalue_stages: stages(&si.airvalues_map),
-            airgroupvalue_stages: stages(&si.airgroupvalues_map),
-            proofvalue_stages: stages(&si.proofvalues_map),
-            opening_offsets,
-            params,
-        })
+/// The shape the starkinfo of a multilinear AIR describes, under `params`.
+pub fn ml_shape(si: &StarkInfo, params: MlParams) -> Result<MlShape, MlError> {
+    let bad = |what: &str| MlError::Malformed(format!("starkinfo: {what}"));
+    let small = |x: u64, what: &str| u32::try_from(x).map_err(|_| bad(what));
+    let section = |k: &str| si.map_sections_n.get(k).copied().ok_or_else(|| bad(&format!("no {k} section")));
+    let mut cols_per_stage = (1..=si.n_stages)
+        .map(|s| small(section(&format!("cm{s}"))?, "a stage width past u32"))
+        .collect::<Result<Vec<_>, _>>()?;
+    // GKR-mode airs declare stage-2 challenges but commit no stage-2 columns: no empty matrices
+    while cols_per_stage.last() == Some(&0) {
+        cols_per_stage.pop();
     }
+    if cols_per_stage.is_empty() {
+        return Err(bad("the AIR commits no witness columns"));
+    }
+    let custom_commits = (si.custom_commits.iter())
+        .map(|cc| {
+            let root = |p: &proofman_common::PublicValues| small(p.idx, "a root public");
+            let publics = cc.public_values.iter().map(root).collect::<Result<Vec<_>, _>>()?;
+            let publics =
+                publics.try_into().map_err(|_| bad(&format!("custom commit '{}' needs 4 root publics", cc.name)))?;
+            let n_cols = small(section(&format!("{}0", cc.name))?, "a custom commit width")?;
+            Ok(MlCustomCommit { name: cc.name.clone(), n_cols, publics })
+        })
+        .collect::<Result<Vec<_>, MlError>>()?;
+    let stages = |m: &Option<Vec<PolMap>>| m.iter().flatten().map(|p| p.stage as u8).collect::<Vec<u8>>();
+    let opening_offsets = (si.opening_points.iter())
+        .map(|&o| i32::try_from(o).map_err(|_| bad("an opening point past i32")))
+        .collect::<Result<_, _>>()?;
+    Ok(MlShape {
+        airgroup_id: small(si.airgroup_id, "airgroupId")?,
+        air_id: small(si.air_id, "airId")?,
+        circuit_type: si.circuit_type.ok_or_else(|| bad("no circuitType"))?,
+        n_bits: small(si.stark_struct.n_bits, "nBits")?,
+        cols_per_stage,
+        n_const_cols: small(si.n_constants, "nConstants")?,
+        custom_commits,
+        n_publics: small(si.n_publics, "nPublics")?,
+        challenge_stages: stages(&si.challenges_map),
+        airvalue_stages: stages(&si.airvalues_map),
+        airgroupvalue_stages: stages(&si.airgroupvalues_map),
+        proofvalue_stages: stages(&si.proofvalues_map),
+        opening_offsets,
+        params,
+    })
 }
