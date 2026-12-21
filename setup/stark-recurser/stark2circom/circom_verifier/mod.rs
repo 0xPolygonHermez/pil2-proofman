@@ -20,6 +20,8 @@ pub(crate) mod lib_params;
 pub(crate) mod constraint_roots;
 pub(crate) mod lib_gl;
 pub(crate) mod lib_ml;
+#[allow(dead_code)] // StarkVerifierML (Task 9) wires it into the setup
+pub(crate) mod ml_constraints;
 
 use anyhow::{anyhow, bail, Context, Result};
 use pil_info::core::dag::format::ConstraintDag;

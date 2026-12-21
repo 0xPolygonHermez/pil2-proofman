@@ -6,18 +6,20 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use constraint_dag::{ConstraintDag, DagBoundary, DagField, DagNode, DagRoot};
 use proofman_common::{load_ml_key, GlobalInfo, ProofType, StarkInfo};
 use proofman_fields::{Field, Goldilocks, PrimeField64};
 use proofman_verifier::multilinear::{
     block_query_bits, boolean_point, challenge_ids_for_stage, check_bus_phase, eq_eval, fold_schedule, gruen_round,
     interpolate_at, lagrange_d, layer_f, mle_eval, ml_transcript, pow_eval, rot_kernel_eval, skip_kernel_eval,
-    split_claims, verifier_sumcheck_round, Ext, Grind, MlGrinding, MlProof, MlSeed, MlVerifierKey, PowSite,
+    split_claims, verifier_sumcheck_round, verify_air, Ext, Grind, MlGrinding, MlProof, MlSeed, MlVerifierKey, PowSite,
 };
 
 use super::basic_values_tests::{env_basic_proofs, BasicProof};
 use super::tests::{circom_exec, gl_libs, Scratch};
 use super::witness::{compile, Backend, Circom, Compiled};
 use crate::stark2circom::circom_verifier::lib_params::{key_functions, KeyData};
+use crate::stark2circom::circom_verifier::ml_constraints::{ml_constraint_templates, ml_key_dispatch};
 
 /// The template's single-challenge outputs.
 const SCALARS: [&str; 6] = ["gkrMu", "alpha", "beta", "skipGamma", "gamma", "delta"];
@@ -160,6 +162,9 @@ struct MlAirs {
     publics: Vec<Goldilocks>,
     gc: Ext,
     airs: Vec<(usize, usize, MlVerifierKey, MlProof)>,
+    /// Per air its starkinfo and `mlverifier.json`, what the constraint templates are generated from.
+    sources: Vec<(StarkInfo, serde_json::Value)>,
+    proof_values: Vec<Ext>,
 }
 
 fn env_ml_airs() -> MlAirs {
@@ -167,7 +172,7 @@ fn env_ml_airs() -> MlAirs {
     let paths = GlobalInfo::new(Path::new(&pk)).unwrap();
     let publics: Vec<Goldilocks> = proofs.publics.iter().copied().map(Goldilocks::new).collect();
     let mut seen = BTreeSet::new();
-    let mut airs = Vec::new();
+    let (mut airs, mut sources) = (Vec::new(), Vec::new());
     for inst in proofs.instances.iter().filter(|i| seen.insert((i.airgroup_id, i.air_id))) {
         let BasicProof::Multilinear(words) = &inst.proof else { continue };
         let (ag, air) = (inst.airgroup_id, inst.air_id);
@@ -178,8 +183,14 @@ fn env_ml_airs() -> MlAirs {
         let root_c: [u64; 4] = serde_json::from_str(&read("verkey.json")).unwrap();
         let proof = MlProof::from_flat(&vk, words, &root_c.map(Goldilocks::new), &publics, &[]).unwrap();
         airs.push((ag, air, vk, proof));
+        sources.push((si, serde_json::from_str(&read("mlverifier.json")).unwrap()));
     }
-    MlAirs { gc: Ext::from_array(&proofs.global_challenge.map(Goldilocks::new)), publics, airs }
+    let stages = airs.first().map_or_else(Vec::new, |a| a.2.proofvalue_stages.iter().map(|&s| u64::from(s)).collect());
+    let packed: Vec<Goldilocks> = proofs.proof_values.iter().copied().map(Goldilocks::new).collect();
+    let proof_values = (proofman_common::packed_values(&packed, stages).unwrap().iter())
+        .map(|w| Ext::from_array(&std::array::from_fn::<_, 3, _>(|k| w.get(k).copied().unwrap_or(Goldilocks::ZERO))))
+        .collect();
+    MlAirs { gc: Ext::from_array(&proofs.global_challenge.map(Goldilocks::new)), publics, airs, sources, proof_values }
 }
 
 #[test]
@@ -188,7 +199,7 @@ fn ml_transcript_matches_native() {
     if circom_exec().is_none() {
         return;
     }
-    let MlAirs { publics, gc, airs } = env_ml_airs();
+    let MlAirs { publics, gc, airs, .. } = env_ml_airs();
     let dir = Scratch::new("ml_transcript");
     for (ag, air, vk, proof) in airs {
         assert_native(&dir.0, &format!("t_{ag}_{air}"), &vk, &proof, gc);
@@ -441,7 +452,7 @@ fn ml_gkr_pieces_match_native() {
 #[ignore = "needs PIL2_PROVING_KEY and PIL2_BASIC_PROOFS"]
 fn ml_gkr_matches_native() {
     let Some(exec) = circom_exec() else { return };
-    let MlAirs { publics, gc, airs } = env_ml_airs();
+    let MlAirs { publics, gc, airs, .. } = env_ml_airs();
     let dir = Scratch::new("ml_gkr");
     let mut n_bus = 0;
     for (ag, air, vk, proof) in airs {
@@ -563,7 +574,7 @@ fn ml_kernels_match_native() {
 #[ignore = "needs PIL2_PROVING_KEY and PIL2_BASIC_PROOFS"]
 fn ml_reduction_matches_native() {
     let Some(exec) = circom_exec() else { return };
-    let MlAirs { publics, gc, airs } = env_ml_airs();
+    let MlAirs { publics, gc, airs, .. } = env_ml_airs();
     let dir = Scratch::new("ml_reduction");
     for (ag, air, vk, proof) in airs {
         let (vk, proof) = regrind(&vk, &proof, gc, 0);
@@ -597,5 +608,152 @@ fn ml_reduction_matches_native() {
             assert!(c.witness::<Goldilocks>(&bad, "bad").is_err(), "[{ag}:{air}] a changed {what}");
         }
         eprintln!("[{ag}:{air}] reduction matches ({} claims, {} kernels)", vk.claims.len(), vk.kernels().len());
+    }
+}
+
+/// `MlFinalCheck` behind `MlVerifierTranscript` (and `MlGkr` with a bus), on `checked` while the transcript reads
+/// `proof`: a tampered `checked` can only be refused by the final check.
+fn final_check_circuit(dir: &Path, stem: &str, si: &StarkInfo, ml: &serde_json::Value, vk: &MlVerifierKey) -> Compiled {
+    let exec = circom_exec().unwrap();
+    let gkr = if vk.bus().is_some() {
+        "    component g = MlGkr(0);\n    g.proof <== proof;\n    g.gkrLambda <== t.gkrLambda;\n    \
+         g.gkrRho <== t.gkrRho;\n    g.gkrMus <== t.gkrMus;\n    g.gkrMu <== t.gkrMu;\n    g.enable <== e;\n    \
+         f.termWeights <== g.termWeights;\n    f.target <== g.target;\n"
+    } else {
+        "    f.termWeights <== [[0, 0, 0]];\n    f.target <== [0, 0, 0];\n"
+    };
+    let main = format!(
+        "pragma circom 2.1.0;\npragma custom_templates;\ninclude \"hash/blake3/pow.circom\";\n\
+         include \"verifier/transcript_blake3.circom\";\ninclude \"verifier/ml/transcript.circom\";\n\
+         include \"verifier/ml/gkr.circom\";\ninclude \"verifier/ml/final_check.circom\";\n{}{}{}\
+         template Main() {{\n    signal input proof[key_proofSize(0)];\n    signal input checked[key_proofSize(0)];\n    \
+         signal input publics[key_nPublics(0)];\n    signal input proofvalues[nonEmpty(key_nProofValues(0))][3];\n    \
+         signal input globalChallenge[3];\n    signal input enable;\n    \
+         enable * (enable - 1) === 0;\n    signal {{binary}} e <== enable;\n    component t = MlVerifierTranscript(0);\n    \
+         t.proof <== proof;\n    t.publics <== publics;\n    t.globalChallenge <== globalChallenge;\n    \
+         t.enable <== e;\n    component f = MlFinalCheck(0);\n    f.proof <== checked;\n    f.publics <== publics;\n    \
+         f.proofvalues <== proofvalues;\n    \
+         f.ch2 <== t.ch2;\n    f.r <== t.r;\n    f.alpha <== t.alpha;\n    f.beta <== t.beta;\n    \
+         f.skipGamma <== t.skipGamma;\n    f.lambdaX <== t.lambdaX;\n    f.gkrMu <== t.gkrMu;\n    f.enable <== e;\n{gkr}}}\n\
+         component main = Main();\n",
+        key_functions(std::slice::from_ref(&KeyData::ml(vk).unwrap())),
+        ml_constraint_templates("", si, ml, vk).unwrap(),
+        ml_key_dispatch(&[String::new()]),
+    );
+    compile(&Circom { exec: &exec, libs: &gl_libs() }, dir, stem, &main, "goldilocks", Backend::Wasm)
+        .unwrap_or_else(|e| panic!("{stem}: {e:#}"))
+}
+
+/// The input of [`final_check_circuit`]: the transcript on `proof`, the final check on `checked`.
+fn final_check_input(vk: &MlVerifierKey, proof: &MlProof, checked: &MlProof, airs: &MlAirs) -> String {
+    let words = proof.to_flat(vk).unwrap();
+    let mut v: serde_json::Value = serde_json::from_str(&input(&words, &airs.publics, airs.gc)).unwrap();
+    v["checked"] = checked.to_flat(vk).unwrap().iter().map(u64::to_string).collect();
+    let pv = if airs.proof_values.is_empty() { vec![Ext::ZERO] } else { airs.proof_values.clone() };
+    v["proofvalues"] = ext_json(&pv);
+    v.to_string()
+}
+
+/// `MlFinalCheck` on each multilinear air: the proof passes; a changed zerocheck round, skip value, claim, bus output
+/// or bus result is refused (by the final check alone: the transcript reads the untouched proof).
+#[test]
+#[ignore = "needs PIL2_PROVING_KEY and PIL2_BASIC_PROOFS"]
+fn ml_final_check_matches_native() {
+    if circom_exec().is_none() {
+        return;
+    }
+    let env = env_ml_airs();
+    let dir = Scratch::new("ml_final_check");
+    for ((ag, air, vk, proof), (si, ml)) in env.airs.iter().zip(&env.sources) {
+        let (vk, proof) = regrind(vk, proof, env.gc, 0);
+        let stem = format!("fc_{ag}_{air}");
+        let c = final_check_circuit(&dir.0, &stem, si, ml, &vk);
+        let with = |checked: &MlProof| final_check_input(&vk, &proof, checked, &env);
+        c.witness::<Goldilocks>(&with(&proof), &stem).unwrap_or_else(|e| panic!("[{ag}:{air}] the real proof: {e:#}"));
+
+        let mut bad: Vec<(&str, MlProof)> = Vec::new();
+        let mut p = proof.clone();
+        p.zerocheck_round_polys.last_mut().unwrap()[0] += Ext::ONE;
+        bad.push(("zerocheck round", p));
+        let mut p = proof.clone();
+        p.claims[0] += Ext::ONE;
+        bad.push(("claim", p));
+        if vk.params.univariate_skip_bits.min(vk.n_bits as usize) > 0 {
+            let mut p = proof.clone();
+            p.zerocheck_round_polys[0][0] += Ext::ONE;
+            bad.push(("skip value", p));
+        }
+        let bus = vk.bus();
+        if let Some(b) = bus {
+            let mut p = proof.clone();
+            p.bus.as_mut().unwrap().fractional.p_out += Ext::ONE;
+            bad.push(("bus output", p));
+            if let Some(idx) = b.result_airgroupvalue {
+                let mut p = proof.clone();
+                p.airgroup_values[idx as usize] += Ext::ONE;
+                bad.push(("bus result", p));
+            }
+        }
+        for (what, p) in &bad {
+            assert!(c.witness::<Goldilocks>(&with(p), "bad").is_err(), "[{ag}:{air}] a changed {what}");
+        }
+        eprintln!(
+            "[{ag}:{air}] final check matches ({} constraints, bus {:?}; refused: {})",
+            vk.constraints.layout().n_constraints,
+            bus.map(|b| (b.n_terms, b.result_airgroupvalue)),
+            bad.iter().map(|b| b.0).collect::<Vec<_>>().join(", "),
+        );
+    }
+}
+
+/// `ml` with `terms` appended as scalar bus terms, each `(numerator, denominator)` a constant.
+fn with_scalar_terms(ml: &serde_json::Value, terms: &[(u64, u64)]) -> serde_json::Value {
+    let mut dag = ConstraintDag::from_verifierinfo(ml, DagField::Goldilocks).unwrap();
+    let mut node = |n: DagNode| match dag.nodes.iter().position(|m| *m == n) {
+        Some(i) => i as u32,
+        None => {
+            dag.nodes.push(n);
+            dag.nodes.len() as u32 - 1
+        }
+    };
+    let mut roots = Vec::new();
+    for (t, &(num, den)) in terms.iter().enumerate() {
+        for (v, what) in [(num, "numerator"), (den, "denominator")] {
+            let at = node(DagNode::Const { value: v.to_string() });
+            roots.push(DagRoot { node: at, boundary: DagBoundary::EveryRow, label: format!("scalar.{t} {what}") });
+        }
+    }
+    dag.roots.extend(roots);
+    let mut v = ml.clone();
+    v["constraintDag"] = serde_json::to_value(&dag).unwrap();
+    v["rootLayout"]["bus"]["nScalarTerms"] = terms.len().into();
+    v
+}
+
+/// The scalar bus terms in the bus result check, on a key given constant scalar terms: the circuit accepts exactly when
+/// `verify_air` does (a zero numerator keeps the proof valid, a non-zero one or a zero denominator does not).
+#[test]
+#[ignore = "needs PIL2_PROVING_KEY and PIL2_BASIC_PROOFS"]
+fn ml_scalar_terms_match_native() {
+    if circom_exec().is_none() {
+        return;
+    }
+    let env = env_ml_airs();
+    let dir = Scratch::new("ml_scalar_terms");
+    let ((ag, air, _, proof), (si, ml)) =
+        env.airs.iter().zip(&env.sources).find(|((_, _, vk, _), _)| vk.bus().is_some()).expect("an air with a bus");
+    // the proof as proven: verify_air also opens WHIR, which a regrind breaks
+    let cases: [(&[(u64, u64)], bool); 4] =
+        [(&[(0, 3)], true), (&[(0, 3), (0, 5), (0, 7)], true), (&[(0, 3), (1, 5)], false), (&[(0, 3), (0, 0)], false)];
+    for (i, (terms, ok)) in cases.into_iter().enumerate() {
+        let ml = with_scalar_terms(ml, terms);
+        let vk = load_ml_key(si, &ml.to_string()).unwrap();
+        let words = proof.to_flat(&vk).unwrap();
+        let native =
+            verify_air(&vk, &words, &env.publics, &proof.const_root, MlSeed::Global(env.gc), &env.proof_values);
+        assert_eq!(native.is_ok(), ok, "[{ag}:{air}] {terms:?}: native ({:?})", native.err());
+        let c = final_check_circuit(&dir.0, &format!("sc{i}"), si, &ml, &vk);
+        let got = c.witness::<Goldilocks>(&final_check_input(&vk, proof, proof, &env), "w");
+        assert_eq!(got.is_ok(), ok, "[{ag}:{air}] {terms:?}: circuit");
     }
 }

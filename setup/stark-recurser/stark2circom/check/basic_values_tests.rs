@@ -36,7 +36,7 @@ pub(super) struct Instance {
 pub(super) struct BasicProofs {
     _hash: String,
     pub publics: Vec<u64>,
-    _proof_values: Vec<u64>,
+    pub proof_values: Vec<u64>,
     pub global_challenge: [u64; 3],
     pub instances: Vec<Instance>,
 }
