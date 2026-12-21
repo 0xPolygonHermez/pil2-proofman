@@ -13,9 +13,9 @@ use serde::{Deserialize, Serialize};
 use proofman_common::hash_family::uni_verify_fn;
 use proofman_common::{ProofCtx, ProofType, ProofmanError, ProofmanResult, Setup, SetupCtx};
 use proofman_fields::{Goldilocks, PrimeField64};
-use proofman_verifier::global::{BasicInstance, GlobalAir, GlobalVerifierKey, UniAir};
+use proofman_verifier::global::{verify_basic, BasicInstance, GlobalAir, GlobalError, GlobalVerifierKey, UniAir};
 use proofman_verifier::AirConstraints;
-use proofman_verifier::multilinear::Ext;
+use proofman_verifier::multilinear::{verify_air, Ext, MlSeed};
 
 use crate::{ext_values_by_stage, AirIrCache};
 
@@ -123,9 +123,8 @@ fn uni_air<F: PrimeField64>(
     })
 }
 
-/// Verify `proofs` against the proving key loaded in `pctx`/`sctx`: the global challenge from the
-/// instances' contributions, each instance with its own verifier, then the global constraints.
-/// Writes the publics, proof values and global challenge into `pctx`.
+/// Verify `proofs` against the proving key loaded in `pctx`/`sctx` with the crate's `verify_basic`: the global
+/// challenge from the instances' contributions, each instance with its own verifier, then the global constraints.
 pub fn verify_basic_proofs<F>(
     pctx: &ProofCtx<F>,
     sctx: &SetupCtx<F>,
@@ -136,157 +135,76 @@ where
     F: PrimeField64,
 {
     let invalid = |m: String| Err(ProofmanError::InvalidProof(m));
-    #[cfg(feature = "ml-negtest")]
-    let (proofs, trust_recomputed) = negtest::tamper(proofs.clone(), sctx)?;
-    #[cfg(feature = "ml-negtest")]
-    let proofs = &proofs;
     if proofs.hash != pctx.global_info.hash.as_str() {
         return invalid(format!("proven with {}, the key is {}", proofs.hash, pctx.global_info.hash.as_str()));
     }
-    {
-        let mut publics = pctx.get_publics();
-        if proofs.publics.len() != publics.len() {
-            return invalid(format!("{} publics, the key declares {}", proofs.publics.len(), publics.len()));
-        }
-        publics.iter_mut().zip(&proofs.publics).for_each(|(p, &v)| *p = F::from_u64(v));
-        let mut proof_values = pctx.get_proof_values();
-        if proofs.proof_values.len() != proof_values.len() {
-            return invalid(format!(
-                "{} proof values, the key holds {}",
-                proofs.proof_values.len(),
-                proof_values.len()
-            ));
-        }
-        proof_values.iter_mut().zip(&proofs.proof_values).for_each(|(p, &v)| *p = F::from_u64(v));
+    let n_packed = pctx.get_proof_values().len();
+    if proofs.proof_values.len() != n_packed {
+        return invalid(format!("{} proof values, the key holds {n_packed}", proofs.proof_values.len()));
     }
     let gvk = global_key(pctx, sctx)?;
     let publics: Vec<Goldilocks> = proofs.publics.iter().map(|&v| Goldilocks::new(v)).collect();
     let stages: Vec<u8> = gvk.tables.proof_values_stage.iter().map(|&st| st as u8).collect();
-    let proof_values = ext_values_by_stage(&pctx.get_proof_values(), &stages)?;
+    let packed: Vec<Goldilocks> = proofs.proof_values.iter().map(|&v| Goldilocks::new(v)).collect();
+    let proof_values = ext_values_by_stage(&packed, &stages)?;
     let instances: Vec<BasicInstance> = (proofs.instances.iter())
         .map(|inst| {
             let (BasicProof::Univariate(words) | BasicProof::Multilinear(words)) = &inst.proof;
             BasicInstance { airgroup_id: inst.airgroup_id, air_id: inst.air_id, words }
         })
         .collect();
+    let line = |i: usize| -> String {
+        let inst = &proofs.instances[i];
+        let name = sctx.get_setup(inst.airgroup_id, inst.air_id).map_or("?", |s| s.air_name.as_str());
+        format!("Proof of {name} (instance {i} of the file)")
+    };
 
-    // ── Global challenge: [rootC | root1 | circuitType | stage-1 airvalues], hashed and summed per airgroup.
-    let global_challenge = gvk
-        .basic_challenge(&publics, &proof_values, &instances)
-        .map_err(|e| ProofmanError::InvalidProof(e.to_string()))?;
-    #[cfg(feature = "ml-negtest")]
-    let expected =
-        if trust_recomputed { global_challenge.map(|v| v.as_canonical_u64()) } else { proofs.global_challenge };
-    #[cfg(not(feature = "ml-negtest"))]
-    let expected = proofs.global_challenge;
-    if global_challenge.map(|v| v.as_canonical_u64()) != expected {
-        return invalid("the global challenge does not follow from the instances' contributions".into());
-    }
-    let gc = global_challenge;
-    let mut global_challenge = global_challenge.map(|v| F::from_u64(v.as_canonical_u64()));
-    pctx.set_global_challenge(2, &mut global_challenge);
-
-    // ── Each instance, by its own system.
-    let mut valid = true;
     let mut uni_airs: HashMap<(usize, usize), UniAir> = HashMap::new();
-    let mut airgroup_values: Vec<(usize, Vec<Ext>)> = Vec::with_capacity(proofs.instances.len());
-    for (i, inst) in proofs.instances.iter().enumerate() {
-        let setup = sctx.get_setup(inst.airgroup_id, inst.air_id)?;
-        if (matches!(inst.proof, BasicProof::Multilinear(_))) != setup.stark_info.multilinear {
-            return invalid(format!("{}: a proof of the other system", setup.air_name));
+    let mut i = 0;
+    let verified = verify_basic(&gvk, &publics, &proof_values, &instances, |inst, gc| {
+        let proof = &proofs.instances[i].proof;
+        let setup = sctx.get_setup(inst.airgroup_id, inst.air_id).map_err(|e| e.to_string())?;
+        if matches!(proof, BasicProof::Multilinear(_)) != setup.stark_info.multilinear {
+            return Err(format!("{}: a proof of the other system", setup.air_name));
         }
-        let verified = match &inst.proof {
-            BasicProof::Univariate(words) => {
-                let air = match uni_airs.entry((inst.airgroup_id, inst.air_id)) {
-                    Entry::Occupied(e) => Ok(e.into_mut()),
-                    Entry::Vacant(e) => uni_air(pctx, setup, inst.airgroup_id, inst.air_id).map(|a| e.insert(a)),
-                };
-                air.map_err(|e| Some(ProofmanError::InvalidSetup(e))).and_then(|air| {
-                    (air.verify)(words, &publics, &air.const_root, &proof_values, &gc, &air.info, &air.constraints)
-                        .ok_or(None)
-                })
-            }
-            BasicProof::Multilinear(words) => {
-                ir_cache.key(setup).and_then(|k| crate::ml_verify_proof(pctx, setup, &k, words)).map_err(Some)
-            }
+        let values = if setup.stark_info.multilinear {
+            let key = ir_cache.key(setup).map_err(|e| e.to_string())?;
+            let vk = setup.get_vk();
+            let root = std::array::from_fn(|k| Goldilocks::new(vk[k]));
+            let seed = MlSeed::Global(Ext::from_array(gc));
+            let proof = verify_air(&key, inst.words, &publics, &root, seed, &proof_values)
+                .map_err(|e| format!("{}: multilinear proof rejected: {e}", setup.air_name))?;
+            proof.airgroup_values
+        } else {
+            let air = match uni_airs.entry((inst.airgroup_id, inst.air_id)) {
+                Entry::Occupied(e) => e.into_mut(),
+                Entry::Vacant(e) => e.insert(uni_air(pctx, setup, inst.airgroup_id, inst.air_id)?),
+            };
+            (air.verify)(inst.words, &publics, &air.const_root, &proof_values, gc, &air.info, &air.constraints)
+                .ok_or_else(|| format!("{}: univariate proof rejected", setup.air_name))?
         };
-        let line = format!("Proof of {} (instance {i} of the file)", setup.air_name);
-        match verified {
-            Ok(values) => {
-                tracing::info!("    {}", format!("\u{2713} {line} was verified").bright_green().bold());
-                airgroup_values.push((inst.airgroup_id, values));
-            }
-            Err(e) => {
-                if let Some(e) = e {
-                    tracing::error!("{e}");
-                }
-                tracing::info!("··· {}", format!("\u{2717} {line} was not verified").bright_red().bold());
-                valid = false;
-            }
+        tracing::info!("    {}", format!("\u{2713} {} was verified", line(i)).bright_green().bold());
+        i += 1;
+        Ok(values)
+    });
+    match verified {
+        Ok(gc) if gc.map(|v| v.as_canonical_u64()) != proofs.global_challenge => {
+            return invalid("the global challenge does not follow from the instances' contributions".into());
         }
-    }
-
-    // ── Global constraints, on the airgroup values aggregated.
-    let by_instance: Vec<(usize, &[Ext])> = airgroup_values.iter().map(|(ag, v)| (*ag, v.as_slice())).collect();
-    let failing = gvk
-        .aggregate(&by_instance)
-        .and_then(|aggregated| gvk.failing_constraints(&publics, &gc, &proof_values, &aggregated));
-    let labels = pctx.global_info.global_constraint_labels();
-    match failing {
-        Ok(ids) => {
-            for id in ids {
-                let line = labels.get(id).filter(|l| l.len() <= 100).map_or("", String::as_str);
-                tracing::info!("    · Global Constraint #{id} {} -> {line}", "is invalid".bright_red());
-                valid = false;
-            }
+        Ok(_) => {}
+        Err(GlobalError::Instance { index, reason }) => {
+            tracing::error!("{reason}");
+            tracing::info!("··· {}", format!("\u{2717} {} was not verified", line(index)).bright_red().bold());
+            return invalid("Basic proofs were not verified".into());
         }
-        Err(e) => {
-            tracing::error!("{e}");
-            valid = false;
+        Err(GlobalError::Constraint(id)) => {
+            let labels = pctx.global_info.global_constraint_labels();
+            let label = labels.get(id).filter(|l| l.len() <= 100).map_or("", String::as_str);
+            tracing::info!("    · Global Constraint #{id} {} -> {label}", "is invalid".bright_red());
+            return invalid("Basic proofs were not verified".into());
         }
-    }
-    if !valid {
-        return invalid("Basic proofs were not verified".into());
+        Err(e) => return invalid(e.to_string()),
     }
     tracing::info!("··· {}", "\u{2713} All proofs were successfully verified".bright_green().bold());
     Ok(())
-}
-
-/// Test-only tampering of a loaded file, picked by `PROOFMAN_ML_NEGTEST`: `file-root` (an ML
-/// instance's root1), `file-regc` (the same, with the derived challenge accepted as the file's),
-/// `file-uni` (a word of a univariate proof), `file-public` (a public).
-#[cfg(feature = "ml-negtest")]
-mod negtest {
-    use super::{BasicProof, BasicProofs};
-    use proofman_common::{ProofmanResult, SetupCtx};
-    use proofman_fields::PrimeField64;
-
-    pub fn tamper<F: PrimeField64>(mut proofs: BasicProofs, sctx: &SetupCtx<F>) -> ProofmanResult<(BasicProofs, bool)> {
-        let mode = std::env::var("PROOFMAN_ML_NEGTEST").unwrap_or_default();
-        match mode.as_str() {
-            "file-root" | "file-regc" => {
-                let inst = proofs.instances.iter_mut().find(|i| matches!(i.proof, BasicProof::Multilinear(_)));
-                let inst = inst.expect("an ML instance");
-                let si = &sctx.get_setup(inst.airgroup_id, inst.air_id)?.stark_info;
-                // root1 follows the airgroup values and the air values
-                let len = |m: &Option<Vec<_>>| m.as_ref().map_or(0, Vec::len);
-                let at = 3 * (len(&si.airgroupvalues_map) + len(&si.airvalues_map));
-                let BasicProof::Multilinear(words) = &mut inst.proof else { unreachable!() };
-                words[at] = (words[at] + 1) % proofman_fields::Goldilocks::ORDER_U64;
-            }
-            "file-uni" => {
-                let words = proofs.instances.iter_mut().find_map(|i| match &mut i.proof {
-                    BasicProof::Univariate(w) => Some(w),
-                    _ => None,
-                });
-                let words = words.expect("a univariate instance");
-                let mid = words.len() / 2;
-                words[mid] ^= 1;
-            }
-            "file-public" => proofs.publics[0] += 1,
-            _ => return Ok((proofs, false)),
-        }
-        tracing::warn!("ml-negtest: tampering ({mode})");
-        Ok((proofs, mode == "file-regc"))
-    }
 }

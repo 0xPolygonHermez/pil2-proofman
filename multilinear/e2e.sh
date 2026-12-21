@@ -5,7 +5,7 @@
 #
 # Run from the repo root. Each case: setup, `prove -y`, `verify-proofs` on the basic_proofs.bin
 # it wrote, `verify-constraints`. The negative cases rebuild proofman-cli with `ml-negtest` and
-# expect each tampering, in the prover's verifier or in the file, to be rejected.
+# expect each tampering in the prover's verifier to be rejected; a tampered file is gen_verifiers' case.
 # Overwrites examples/{hashes,fibonacci-square}/build and the generated pil-helpers.
 set -uo pipefail
 
@@ -196,16 +196,6 @@ for mode in root proof airgroup drop; do
         drop) pattern="Not all global constraints were verified" ;;
     esac
     expect_fail "fib_mixed.neg.$mode" "$pattern" negtest $mode fib_prove neg_$mode
-done
-# The file: tampered after loading, so the prover's own proof is intact.
-run "fib_mixed.neg.file.prove" fib_prove neg_file
-for mode in file-root file-regc file-uni file-public; do
-    case $mode in
-        file-root | file-public) pattern="does not follow from the instances" ;;
-        file-regc) pattern="multilinear proof rejected" ;;
-        file-uni) pattern="was not verified" ;;
-    esac
-    expect_fail "fib_mixed.neg.$mode" "$pattern" negtest $mode verify_file neg_file $FIB/build/provingKey
 done
 # Leave a normal build behind.
 build
