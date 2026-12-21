@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use super::tests::{circom_exec, gl_libs, Scratch};
 use super::witness::{compile, Backend, Circom};
-use crate::stark2circom::circom_verifier::lib_params::{key_functions, parse_stark_info, KeyData, KeyOpts};
+use crate::stark2circom::circom_verifier::lib_params::{key_functions, parse_stark_info, KeyData, KeyOpts, Val};
 use crate::stark2circom::circuit_templates::vadcop_inputs::vadcop_data;
 
 // proofman's `BasicProofs`, as `basic_proofs.bin` holds it after its magic (bincode reads by position).
@@ -75,6 +75,7 @@ fn basic_values_are_the_native_contribution() {
     let dir = Scratch::new("basic_values");
 
     let mut seen = BTreeSet::new();
+    let mut keys = Vec::new();
     for inst in proofs.instances.iter().filter(|i| seen.insert((i.airgroup_id, i.air_id))) {
         let (ag, air) = (inst.airgroup_id, inst.air_id);
         let base = paths.get_air_setup_path(ag, air, &ProofType::Basic).display().to_string();
@@ -119,6 +120,22 @@ fn basic_values_are_the_native_contribution() {
         let got: Vec<u64> = (0..expected.len()).map(out).collect();
         assert_eq!(got, expected, "[{ag}:{air}] multilinear={multilinear}");
         eprintln!("[{ag}:{air}] multilinear={multilinear}: {} vadcop values match", expected.len());
+        keys.push(key);
     }
     assert!(!seen.is_empty(), "no instances");
+
+    // Every key's data in one library: each key reads each of its own scalars.
+    let reads: String = keys
+        .iter()
+        .enumerate()
+        .flat_map(|(k, key)| key.fields.iter().filter(|f| matches!(f.1, Val::N(_))).map(move |f| (k, f.0)))
+        .map(|(k, name)| format!("    x += key_{name}({k});\n"))
+        .collect();
+    let main = format!(
+        "pragma circom 2.1.0;\n{}template Reads() {{\n    var x = 0;\n{reads}    signal output out <== x;\n}}\n\
+         component main = Reads();\n",
+        key_functions(&keys)
+    );
+    compile(&Circom { exec: &exec, libs: &libs }, &dir.0, "all_keys", &main, "goldilocks", Backend::Wasm)
+        .unwrap_or_else(|e| panic!("every key's data: {e:#}"));
 }

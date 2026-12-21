@@ -78,11 +78,11 @@ impl Val {
     }
 }
 
-fn n(v: impl ToString) -> Val {
+pub(crate) fn n(v: impl ToString) -> Val {
     Val::N(v.to_string())
 }
 
-fn a<T: ToString>(v: &[T]) -> Val {
+pub(crate) fn a<T: ToString>(v: &[T]) -> Val {
     Val::A(v.iter().map(T::to_string).collect())
 }
 
@@ -484,11 +484,11 @@ impl KeyData {
         Ok(KeyData { suffix, fields })
     }
 
-    /// A multilinear key: the [`N_SHARED`] fields, its stage roots by stage (-1 for one it does not commit) and
-    /// a -1 for the quotient root it has none of.
+    /// A multilinear key: the [`N_SHARED`] fields (its stage roots by stage, -1 for one it does not commit, and a -1
+    /// for the quotient root it has none of), then its own ([`super::lib_ml::ML_FIELDS`]).
     pub fn ml(vk: &MlVerifierKey) -> Result<Self> {
         let layout = MlProofLayout::new(vk).map_err(|e| anyhow!("{e}"))?;
-        let at = |name: &str| layout.section(name).map_or(-1, |(at, _)| at as i64);
+        let at = |name: &str| super::lib_ml::offset(&layout, name);
         if vk.cols_per_stage.first().is_none_or(|&c| c == 0) {
             bail!("a multilinear key with no stage-1 columns has no root1 to contribute");
         }
@@ -500,7 +500,7 @@ impl KeyData {
             committed += i64::from(c > 0);
         }
         stage_root.push(-1);
-        let fields = vec![
+        let mut fields = vec![
             ("proofSize", n(layout.words())),
             ("nPublics", n(vk.n_publics)),
             ("nProofValues", n(vk.proofvalue_stages.len())),
@@ -513,26 +513,56 @@ impl KeyData {
             ("OFF_STAGE_ROOT", a(&stage_root)),
         ];
         debug_assert!(fields.iter().map(|f| f.0).eq(FIELDS[..N_SHARED].iter().copied()));
+        fields.extend(super::lib_ml::ml_fields(vk, &layout)?);
         Ok(KeyData { suffix: String::new(), fields })
     }
 }
 
-/// The data of the circuit's keys: `function key_<name>(k)` per [`FIELDS`] entry every key has, returning
-/// `keys[k]`'s value (one key: the value; more: one branch per key, the last one unconditional). No keys, no
-/// functions.
+/// The data of the circuit's keys: `function key_<name>(k)` per name any key has, returning `keys[k]`'s value (one
+/// key: the value; more: one branch per key that has it, the last one unconditional when every key has it, else an
+/// `assert(0)`, so a key reading a name it lacks fails to compile). No keys, no functions.
 pub(crate) fn key_functions(keys: &[KeyData]) -> String {
-    let Some((last, rest)) = keys.split_last() else {
-        return String::new();
-    };
-    let mut out = String::new();
-    let shared = keys.iter().map(|k| k.fields.len()).min().unwrap_or(0);
-    for (i, name) in FIELDS[..shared].iter().enumerate() {
-        let mut body = String::new();
-        for (k, key) in rest.iter().enumerate() {
-            body += &format!("if (k == {k}) {{ return {}; }} ", key.fields[i].1.literal());
+    let mut names: Vec<&str> = Vec::new();
+    for (name, _) in keys.iter().flat_map(|k| &k.fields) {
+        if !names.contains(name) {
+            names.push(name);
         }
-        body += &format!("return {};", last.fields[i].1.literal());
+    }
+    let mut out = String::new();
+    for name in names {
+        let has: Vec<(usize, String)> = keys
+            .iter()
+            .enumerate()
+            .filter_map(|(k, key)| key.fields.iter().find(|f| f.0 == name).map(|f| (k, f.1.literal())))
+            .collect();
+        let every = has.len() == keys.len();
+        let ((last_k, last), rest) = has.split_last().expect("a name some key has");
+        let mut body: String = rest.iter().map(|(k, v)| format!("if (k == {k}) {{ return {v}; }} ")).collect();
+        if !every {
+            body += &format!("if (k == {last_k}) {{ return {last}; }} assert(0); ");
+        }
+        body += &format!("return {last};");
         out += &format!("function key_{name}(k) {{ {body} }}\n");
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(fields: &[(&'static str, u64)]) -> KeyData {
+        KeyData { suffix: String::new(), fields: fields.iter().map(|&(name, v)| (name, n(v))).collect() }
+    }
+
+    /// Each key answers its own names; a key without one fails to compile instead of reading another's.
+    #[test]
+    fn key_functions_emits_each_keys_names() {
+        let keys = [key(&[("x", 1), ("y", 2)]), key(&[("x", 3), ("z", 4)])];
+        let out = key_functions(&keys);
+        assert!(out.contains("function key_x(k) { if (k == 0) { return 1; } return 3; }"), "{out}");
+        assert!(out.contains("function key_y(k) { if (k == 0) { return 2; } assert(0); return 2; }"), "{out}");
+        assert!(out.contains("function key_z(k) { if (k == 1) { return 4; } assert(0); return 4; }"), "{out}");
+        assert_eq!(key_functions(&keys[..1]), "function key_x(k) { return 1; }\nfunction key_y(k) { return 2; }\n");
+    }
 }
