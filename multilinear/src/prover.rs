@@ -1,86 +1,23 @@
 //! The multilinear STARK prover.
 
-use proofman_fields::{Field, Goldilocks, PrimeField64};
-use serde::{Deserialize, Serialize};
+use proofman_fields::{Field, Goldilocks};
 use proofman_util::{timer_start_debug, timer_stop_and_log_debug};
 
-use crate::pcs::{combine_columns, PcsCommitment, PcsOpening};
+use crate::pcs::{combine_columns, PcsCommitment};
 use crate::pcs::{MlPcs, Pcs};
 use crate::eq::{eq_evals, skip_kernel_table};
 use crate::error::MlError;
 use crate::hypercube::{dot_base_ext, dot_base_ext_rotated, Ext};
-use crate::ir::{AirIr, MlShape};
-use crate::logup_gkr::{BusProof, BusProver};
+use crate::ir::AirIr;
+use crate::logup_gkr::BusProver;
 use crate::reduction::{SparseReduction, REDUCTION_STREAM_ROUNDS};
 use crate::sumcheck::SumcheckOracle;
-use crate::transcript::{Grind, MlTranscript};
+use crate::transcript::Grind;
 use crate::constraints::MlVerifierKey;
 use crate::zerocheck::{KernelSpec, ZerocheckOracle};
-
-/// A multilinear STARK proof for one AIR instance.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct MlProof {
-    /// Airgroup identifier.
-    pub airgroup_id: u32,
-    /// AIR identifier.
-    pub air_id: u32,
-    /// Number of bits in the hypercube (number of rows = 2^n_bits).
-    pub n_bits: u32,
-    /// Merkle roots of the witness stage commitments, in stage order.
-    pub stage_roots: Vec<[Goldilocks; 4]>,
-    /// Merkle root of the fixed-column commitment.
-    pub const_root: [Goldilocks; 4],
-    /// Merkle roots of the custom (fixed) commitments, in `AirIr::custom_commits` order.
-    pub custom_roots: Vec<[Goldilocks; 4]>,
-    /// Zerocheck round polynomials (evaluations at `0..=max_degree+1`).
-    pub zerocheck_round_polys: Vec<Vec<Ext>>,
-    /// The LogUp-GKR bus phase (present iff the AIR was compiled with a bus).
-    pub bus: Option<BusProof>,
-    /// Claimed weighted-sum openings, one per verifying-key claim.
-    pub claims: Vec<Ext>,
-    /// Opening-reduction round polynomials.
-    pub reduction_round_polys: Vec<Vec<Ext>>,
-    /// Every committed column's value at the reduction point `u`, in global column order.
-    pub column_evals: Vec<Ext>,
-    /// Proof-of-work nonce before the batching challenge `δ` (0 at 0 bits).
-    pub batching_nonce: u64,
-    /// Merkle root of the committed batched column `Φ = Σ_j δ^j f_j`.
-    pub phi_root: [Goldilocks; 4],
-    pub opening: PcsOpening,
-    pub publics: Vec<Goldilocks>,
-    /// Air values (per-instance prover messages), in global order.
-    pub air_values: Vec<Ext>,
-    /// Proof values (proof-level prover messages, shared by every instance),
-    /// in global order.
-    pub proof_values: Vec<Ext>,
-    /// Airgroup values (enter cross-instance global constraints), in global order.
-    pub airgroup_values: Vec<Ext>,
-}
-
-/// How an instance transcript starts (`SPEC.md` §5).
-#[derive(Debug, Clone, Copy)]
-pub enum MlSeed {
-    /// Inside a proof, as the univariate `genProof`: the global challenge, which
-    /// already binds rootC, root1, the publics and the stage-1 air and proof values.
-    Global(Ext),
-    /// A proof on its own: those are absorbed instead.
-    SelfContained,
-}
-
-impl MlProof {
-    pub fn save(&self, path: &std::path::Path) -> Result<(), MlError> {
-        let bytes = bincode::serde::encode_to_vec(self, bincode::config::standard())
-            .map_err(|e| MlError::Io(format!("serializing proof: {e}")))?;
-        std::fs::write(path, bytes).map_err(|e| MlError::Io(format!("writing {}: {e}", path.display())))
-    }
-
-    pub fn load(path: &std::path::Path) -> Result<Self, MlError> {
-        let bytes = std::fs::read(path).map_err(|e| MlError::Io(format!("reading {}: {e}", path.display())))?;
-        let (proof, _) = bincode::serde::decode_from_slice(&bytes, bincode::config::standard())
-            .map_err(|e| MlError::Io(format!("decoding proof: {e}")))?;
-        Ok(proof)
-    }
-}
+pub use proofman_verifier::multilinear::{
+    absorb_late_values, challenge_ids_for_stage, powers, stage2_challenges, start_transcript, MlProof, MlSeed,
+};
 
 /// Generate a proof that `witness` satisfies `ir`'s constraints.
 #[allow(clippy::too_many_arguments)]
@@ -397,82 +334,4 @@ pub fn prove_air(
         airgroup_values: airgroup_values.to_vec(),
         proof_values: proof_values.to_vec(),
     })
-}
-
-/// The transcript up to the stage-2 challenges and the instance's own roots (`SPEC.md` §5),
-/// and those challenges in `challenge_stages` order (zero for the other stages).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn start_transcript(
-    ir: &MlShape,
-    seed: MlSeed,
-    const_root: Option<&[Goldilocks; 4]>,
-    custom_roots: &[[Goldilocks; 4]],
-    root1: Option<&[Goldilocks; 4]>,
-    publics: &[Goldilocks],
-    air_values: &[Ext],
-    proof_values: &[Ext],
-) -> (MlTranscript, Vec<Ext>) {
-    let mut t = MlTranscript::new(ir.params.hash);
-    match seed {
-        MlSeed::Global(global_challenge) => t.absorb_ext(&global_challenge),
-        MlSeed::SelfContained => {
-            t.absorb_root(const_root.unwrap_or(&[Goldilocks::ZERO; 4]));
-            if !publics.is_empty() {
-                t.absorb_root(&crate::transcript::digest(ir.params.hash, publics));
-            }
-            if let Some(root) = root1 {
-                t.absorb_root(root);
-            }
-            absorb_by_stage(&mut t, &ir.airvalue_stages, air_values, |st| st == 1);
-            absorb_by_stage(&mut t, &ir.proofvalue_stages, proof_values, |st| st == 1);
-        }
-    }
-    let mut challenges = vec![Ext::ZERO; ir.challenge_stages.len()];
-    for id in challenge_ids_for_stage(ir, 2) {
-        challenges[id] = t.challenge();
-    }
-    if let MlSeed::Global(_) = seed {
-        // Names the air after the challenges every air shares, as `genProof`.
-        t.absorb(&[Goldilocks::from_u64(ir.circuit_type)]);
-    }
-    for root in custom_roots {
-        t.absorb_root(root);
-    }
-    (t, challenges)
-}
-
-/// The values no seed binds: air values past stage 1 and every airgroup value (the bus result).
-pub(crate) fn absorb_late_values(t: &mut MlTranscript, ir: &MlShape, air_values: &[Ext], airgroup_values: &[Ext]) {
-    absorb_by_stage(t, &ir.airvalue_stages, air_values, |st| st > 1);
-    absorb_by_stage(t, &ir.airgroupvalue_stages, airgroup_values, |_| true);
-}
-
-fn absorb_by_stage(t: &mut MlTranscript, stages: &[u8], values: &[Ext], keep: impl Fn(u8) -> bool) {
-    for (v, &st) in values.iter().zip(stages) {
-        if keep(st) {
-            t.absorb_ext(v);
-        }
-    }
-}
-
-/// The stage-2 challenges an instance derives from `global_challenge` (proofman's `set_global_challenge`).
-pub fn stage2_challenges(ir: &MlShape, global_challenge: Ext) -> Vec<Ext> {
-    start_transcript(ir, MlSeed::Global(global_challenge), None, &[], None, &[], &[], &[]).1
-}
-
-/// Indices of the challenges the multilinear protocol actually derives:
-/// those of stages `2..=n_stages`. Later stages (quotient/evals/FRI batching)
-/// belong to the univariate protocol and stay zero.
-pub(crate) fn challenge_ids_for_stage(ir: &MlShape, stage: u8) -> impl Iterator<Item = usize> + '_ {
-    ir.challenge_stages.iter().enumerate().filter(move |&(_, &st)| st == stage).map(|(i, _)| i)
-}
-
-pub(crate) fn powers(base: Ext, n: usize) -> Vec<Ext> {
-    let mut out = Vec::with_capacity(n);
-    let mut cur = Ext::ONE;
-    for _ in 0..n {
-        out.push(cur);
-        cur *= base;
-    }
-    out
 }

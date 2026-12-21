@@ -3,20 +3,30 @@
 mod constraints;
 mod eq;
 mod error;
+mod flat;
+mod gkr;
 mod kernels;
+mod proof;
+mod replay;
 mod shape;
 mod sumcheck;
 mod transcript;
 mod vk;
+mod whir;
 
 pub use constraints::*;
 pub use eq::*;
 pub use error::*;
+pub use flat::*;
+pub use gkr::*;
 pub use kernels::*;
+pub use proof::*;
+pub use replay::*;
 pub use shape::*;
 pub use sumcheck::*;
 pub use transcript::*;
 pub use vk::*;
+pub use whir::*;
 
 use proofman_fields::{CubicExtensionField, Field, Goldilocks};
 

@@ -946,33 +946,4 @@ mod tests {
         forged.const_root = other;
         assert!(verify(&ir, &forged, &publics, Some(&other), MlSeed::SelfContained, None).is_err());
     }
-
-    #[test]
-    fn proof_serialization_roundtrip() {
-        let n_bits = 4;
-        let ir = fib_ir(n_bits, test_params());
-        let (witness, consts, publics) = fib_trace(n_bits);
-        let proof = prove_air(
-            &ir,
-            &test_key(&ir),
-            &witness,
-            &consts,
-            None,
-            &[],
-            None,
-            &publics,
-            MlSeed::SelfContained,
-            &[],
-            &[],
-            &[],
-        )
-        .expect("prove");
-
-        let dir = std::env::temp_dir().join("ml_proof_test");
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("fib.mlproof.bin");
-        proof.save(&path).expect("save");
-        let loaded = MlProof::load(&path).expect("load");
-        verify(&ir, &loaded, &publics, None, MlSeed::SelfContained, None).expect("verify loaded proof");
-    }
 }

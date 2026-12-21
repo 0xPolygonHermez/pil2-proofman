@@ -13,7 +13,7 @@ use constraint_dag::{ColRef, ConstraintDag, DagBoundary, DagError, DagField, Low
 use proofman_fields::Goldilocks;
 use serde::{Deserialize, Serialize};
 
-use super::{ext_u, kernel_index_of_boundary, Boundary, Ext, KernelSpec, MlError, MlShape};
+use super::{bus_layout, ext_u, kernel_index_of_boundary, Boundary, Ext, KernelSpec, MlError, MlShape};
 
 /// The LogUp-GKR bus as the verifier sees it: how many terms, and where its result goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -267,12 +267,4 @@ impl MlConstraints {
             Leaf::AirgroupValue(k) => s.airgroup_values.get(k as usize).copied(),
         })
     }
-}
-
-/// Row/term layout of the fraction-tree input: `index = row + t·2^n_bits` over
-/// `M = terms.len().next_power_of_two()` terms — term bits in the high
-/// variables, so the padded terms (`0/1`) are a virtual tail the prover never stores.
-pub fn bus_layout(n_terms: usize) -> (usize, usize) {
-    let cap = n_terms.next_power_of_two();
-    (cap, cap.trailing_zeros() as usize)
 }
