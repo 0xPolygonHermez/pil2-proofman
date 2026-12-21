@@ -53,32 +53,30 @@ template EvalPol(n) {
     signal input x[3];
     signal output out[3];
 
-    // Split n in batches of 4 coefficients
-    // From 1 to 4 coefficients-> 1 
-    // From 5 to 8 coefficients -> 2
-    // ...
-    // Note: if n = 0 -> 0
-    var nEvs4 = (n + 3)\4;
+    // Gate i takes pol[4i..4i+3] and, as coefs[4], the gate above's result; the top gate takes pol[4·top + 4]
+    // itself, so ceil((n − 1)/4) gates (none for n ≤ 1).
+    var nEvs4 = 0;
+    if (n > 1) {
+        nEvs4 = (n - 2) \ 4 + 1;
+    }
 
     component evs4[nEvs4];
 
-    // Calculate the evaluations of the polynomials using EvPol4
-    for (var i=nEvs4-1; i>=0; i--) {
+    for (var i = nEvs4 - 1; i >= 0; i--) {
         evs4[i] = EvPol4();
-        for (var j=0; j<4; j++) {
-            // Add the coefficients for the EvPol. If there are not enough inputs to fulfill the 4 slots, add zeros
-            if (i*4+j < n) {
-                evs4[i].coefs[j] <== pol[i*4+j];
+        for (var j = 0; j < 4; j++) {
+            if (i * 4 + j < n) {
+                evs4[i].coefs[j] <== pol[i * 4 + j];
             } else {
-                evs4[i].coefs[j] <== [0,0,0];
+                evs4[i].coefs[j] <== [0, 0, 0];
             }
         }
-        // For the first iteration we will set the coefficient of the highest term to zero. Otherwise we will use the result 
-        // of the previous evaluation.
-        if (i == nEvs4-1) {
-            evs4[i].coefs[4] <== [0,0,0];
+        if (i < nEvs4 - 1) {
+            evs4[i].coefs[4] <== evs4[i + 1].out;
+        } else if (i * 4 + 4 < n) {
+            evs4[i].coefs[4] <== pol[i * 4 + 4];
         } else {
-            evs4[i].coefs[4] <== evs4[i+1].out;
+            evs4[i].coefs[4] <== [0, 0, 0];
         }
         evs4[i].x <== x;
     }
@@ -91,9 +89,10 @@ template EvalPol(n) {
         }
     }
 
-    // If n = 0 the evaluation is zero. Otherwise it is the evaluation of the polynomial
-    if (n==0) {
-        out <== [0,0,0];
+    if (n == 0) {
+        out <== [0, 0, 0];
+    } else if (n == 1) {
+        out <== pol[0];
     } else {
         out <== evs4[0].out;
     }
