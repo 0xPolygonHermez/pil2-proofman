@@ -23,8 +23,8 @@
 }
 
 // Calls fn with a null pointer to the CPU class of the active hash family. Every such class has the
-// same static interface (linearHash, permute, merkletree, merkletreeReduce, grinding), so a call
-// site is written once for all of them.
+// same static interface (linearHash, merkleNode, permute, merkletree, merkletreeReduce, grinding),
+// so a call site is written once for all of them.
 template <class Fn>
 inline void withCpuHashFamily(const char *what, Fn &&fn) {
     switch (get_hash_family()) {

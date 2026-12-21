@@ -42,8 +42,10 @@ BH_HD uint32_t bswap(uint32_t x)
 struct Core
 {
     static constexpr uint32_t RATE = 8;
-    // Children of a Merkle node.
+    // Children of a Merkle node: two digests are one block.
     static constexpr uint32_t TREE_ARITY = 2;
+    // A node is that block compressed alone. True makes it the padded hash: two compressions.
+    static constexpr bool NODE_PADDED = false;
 
     struct State
     {
@@ -156,6 +158,14 @@ struct Core
         compress(st.h, w);
     }
 
+    // The state as the digest's 32 bytes, read as 4 little-endian u64.
+    BH_HD static void digest(const State &st, uint64_t out[4])
+    {
+        BH_UNROLL
+        for (uint32_t j = 0; j < 4; ++j)
+            out[j] = (uint64_t)bswap(st.h[2 * j]) | ((uint64_t)bswap(st.h[2 * j + 1]) << 32);
+    }
+
     // Padding: 0x80 right after the message, zeros, then the bit length as a big-endian u64 in
     // the last 8 bytes of a block. With 7 tail words there is no room left for the length.
     BH_HD static void finalize(State &st, const uint64_t blk[RATE], uint32_t ntail, uint64_t total, uint64_t out[4])
@@ -177,9 +187,7 @@ struct Core
         w[14] = (uint32_t)(bits >> 32);
         w[15] = (uint32_t)bits;
         compress(st.h, w);
-        BH_UNROLL
-        for (uint32_t j = 0; j < 4; ++j)
-            out[j] = (uint64_t)bswap(st.h[2 * j]) | ((uint64_t)bswap(st.h[2 * j + 1]) << 32);
+        digest(st, out);
     }
 };
 

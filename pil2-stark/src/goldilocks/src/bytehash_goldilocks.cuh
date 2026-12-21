@@ -47,15 +47,15 @@ __global__ void bh_linearHashKernel(uint64_t *__restrict__ out, const uint64_t *
 }
 
 // Internal node: its ARITY child digests are contiguous in `cursor`. ARITY is a template parameter
-// so the message length is a constant and the padding is resolved at compile time (SHA-256: the
-// whole message schedule of its padding block).
+// so the node's length is a constant: its blocks, and a padding when the core has one, are
+// resolved at compile time.
 template <class C, uint32_t ARITY>
 __global__ void bh_merkleNodeKernel(uint64_t *cursor, uint64_t nextN, uint64_t nextIndex, uint64_t pending)
 {
     const uint64_t tid = (uint64_t)blockIdx.x * blockDim.x + threadIdx.x;
     if (tid >= nextN) return;
     uint64_t dig[4];
-    bytehash::hash_le64<C>(&cursor[nextIndex + tid * (ARITY * 4ull)], ARITY * 4u, dig);
+    bytehash::hash_node<C>(&cursor[nextIndex + tid * (ARITY * 4ull)], ARITY * 4u, dig);
     uint64_t *o = &cursor[nextIndex + (pending + tid) * 4ull];
 #pragma unroll
     for (int i = 0; i < 4; ++i) o[i] = dig[i];
@@ -92,7 +92,7 @@ __global__ void bh_subtreeLevel1Kernel(uint64_t *d_tree, const uint64_t *d_trace
 #pragma unroll
     for (uint32_t c = 0; c < ARITY; ++c)
         bytehash::hash_words<C>(nCols, BhRowWords{d_trace, r0 + c, nRows, nCols, layout}, kids + 4 * c);
-    bytehash::hash_le64<C>(kids, ARITY * 4u, dig);
+    bytehash::hash_node<C>(kids, ARITY * 4u, dig);
     uint64_t *o = d_tree + ((s << sh) + i) * 4ull;
 #pragma unroll
     for (int w = 0; w < 4; ++w) o[w] = dig[w];
@@ -110,7 +110,7 @@ __global__ void bh_subtreeLevelKernel(uint64_t *d_tree, uint64_t childOff, uint6
     if (t >= nQueries * per) return;
     const uint64_t s = d_queries[t >> sh] >> (LG * K), i = t & (per - 1);
     uint64_t dig[4];
-    bytehash::hash_le64<C>(&d_tree[childOff + ((s << (sh + LG)) + ARITY * i) * 4ull], ARITY * 4u, dig);
+    bytehash::hash_node<C>(&d_tree[childOff + ((s << (sh + LG)) + ARITY * i) * 4ull], ARITY * 4u, dig);
     uint64_t *o = d_tree + levelOff + ((s << sh) + i) * 4ull;
 #pragma unroll
     for (int w = 0; w < 4; ++w) o[w] = dig[w];

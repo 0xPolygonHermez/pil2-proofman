@@ -152,8 +152,55 @@ void checkCanonicalInput()
     }
 }
 
-// merkletree against the definition: leaf = H(row), node = H(its children), each level padded
-// with zero digests up to a multiple of the arity.
+// SHA-256 tree nodes when they are the compression alone over the children (NODE_PADDED false):
+// n words of the stream 7i + 3.
+// From tests/bytehash_golden.py, a pure-Python compression that it checks against hashlib.
+struct GoldenNode
+{
+    uint32_t n;
+    uint64_t out[4];
+};
+
+const GoldenNode kSha256GoldenNodes[] = {
+    {8,  {6490625544983568441ULL, 18081771834186824099ULL, 17961885020298832840ULL, 1049990028784439878ULL}},
+    {12, {7314112153684455018ULL, 5342034752842931652ULL, 14411101521876826341ULL, 6091195658591887192ULL}},
+    {16, {17098559992063545422ULL, 6131140903966353900ULL, 9518012733446718988ULL, 1773255105806819682ULL}},
+};
+
+// A tree node of 2, 3 and 4 children is what the core states (NODE_PADDED): the padded hash of the
+// children, or the compression alone, whose digests `alone` holds. Children are hashed as their
+// canonical values, and the verifier's entry (merkleNode) agrees.
+template <class C>
+void checkNode(const GoldenNode *alone)
+{
+    const uint32_t sizes[] = {8, 12, 16};
+    for (uint32_t k = 0; k < 3; ++k)
+    {
+        const uint32_t n = sizes[k];
+        std::vector<uint64_t> in = makeStream(n);
+        uint64_t want[4];
+        if constexpr (C::NODE_PADDED)
+        {
+            bytehash::hash_le64<C>(in.data(), n, want);
+        }
+        else
+        {
+            ASSERT_EQ(alone[k].n, n);
+            for (int i = 0; i < 4; ++i) want[i] = alone[k].out[i];
+        }
+        uint64_t dig[4];
+        bytehash::hash_node<C>(in.data(), n, dig);
+        for (int i = 0; i < 4; ++i) ASSERT_EQ(dig[i], want[i]) << "node n=" << n << " word=" << i;
+
+        for (uint32_t i = 0; i < n; i += 3) in[i] += bytehash::GL_P;
+        Goldilocks::Element node[4];
+        ByteHashGoldilocks<C>::merkleNode(node, (Goldilocks::Element *)in.data(), n);
+        for (int i = 0; i < 4; ++i) ASSERT_EQ(node[i].fe, want[i]) << "merkleNode n=" << n << " word=" << i;
+    }
+}
+
+// merkletree against the definition: leaf = H(row), node = hash_node(its children), each level
+// padded with zero digests up to a multiple of the arity.
 template <class C>
 void checkMerkleTree(uint64_t nRows, uint64_t nCols, uint64_t arity)
 {
@@ -178,7 +225,7 @@ void checkMerkleTree(uint64_t nRows, uint64_t nCols, uint64_t arity)
         numElems += cur.size();
         std::vector<uint64_t> next(cur.size() / arity);
         for (uint64_t i = 0; i < next.size() / 4; ++i)
-            bytehash::hash_le64<C>(&cur[i * arity * 4], (uint32_t)(arity * 4), &next[i * 4]);
+            bytehash::hash_node<C>(&cur[i * arity * 4], (uint32_t)(arity * 4), &next[i * 4]);
         level.back() = cur;
         level.push_back(next);
     }
@@ -221,6 +268,7 @@ void checkGrinding()
 
 TEST(ByteHash, Sha256MatchesHashlib) { checkGolden<sha256core::Core>(kSha256Golden); }
 TEST(ByteHash, Sha256HashesTheCanonicalValue) { checkCanonicalInput<sha256core::Core>(); }
+TEST(ByteHash, Sha256MerkleNode) { checkNode<sha256core::Core>(kSha256GoldenNodes); }
 TEST(ByteHash, Sha256MerkleTree)
 {
     for (uint64_t nCols : {1ull, 7ull, 8ull, 9ull, 38ull})
@@ -230,6 +278,7 @@ TEST(ByteHash, Sha256GrindingFindsTheMinimalNonce) { checkGrinding<sha256core::C
 
 TEST(ByteHash, Keccak256MatchesTheReference) { checkGolden<keccakcore::Core>(kKeccak256Golden); }
 TEST(ByteHash, Keccak256HashesTheCanonicalValue) { checkCanonicalInput<keccakcore::Core>(); }
+TEST(ByteHash, Keccak256MerkleNode) { checkNode<keccakcore::Core>(nullptr); }
 TEST(ByteHash, Keccak256MerkleTree)
 {
     for (uint64_t nCols : {1ull, 16ull, 17ull, 18ull, 38ull})

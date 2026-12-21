@@ -207,7 +207,7 @@ void MerkleTreeGL::calculateRootFromProof(Goldilocks::Element (&value)[4], std::
     uint64_t currIdx = idx % arity;
     idx = idx / arity;
 
-    // A node is the hash of its children.
+    // A node is the commitment hash's node function over its children.
     constexpr uint64_t maxArity = 4;
     if (arity > maxArity) {
         zklog.error("MerkleTreeGL::calculateRootFromProof: Unsupported arity (at most 4)");
@@ -223,7 +223,7 @@ void MerkleTreeGL::calculateRootFromProof(Goldilocks::Element (&value)[4], std::
     }
     std::memcpy(&inputs[currIdx*nFieldElements], value, nFieldElements * sizeof(Goldilocks::Element));
     withCpuHashFamily("MerkleTreeGL::calculateRootFromProof", [&](auto *h) {
-        std::remove_pointer_t<decltype(h)>::linearHash(value, inputs, arity * nFieldElements);
+        std::remove_pointer_t<decltype(h)>::merkleNode(value, inputs, arity * nFieldElements);
     });
 
     calculateRootFromProof(value, mp, idx, offset + 1);

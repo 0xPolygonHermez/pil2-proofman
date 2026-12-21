@@ -22,6 +22,12 @@ public:
 
     static void linearHash(Goldilocks::Element *output, Goldilocks::Element *input, uint64_t size);
 
+    // A tree node from the `size` words of its children: their hash.
+    static void merkleNode(Goldilocks::Element *output, Goldilocks::Element *input, uint64_t size)
+    {
+        linearHash(output, input, size);
+    }
+
     static void permuteTrunc(Goldilocks::Element (&output)[CAPACITY], const Goldilocks::Element (&input)[8]);
 
     static void permute(Goldilocks::Element (&output)[8], const Goldilocks::Element (&input)[8]);

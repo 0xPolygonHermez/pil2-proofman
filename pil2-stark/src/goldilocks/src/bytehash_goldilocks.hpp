@@ -31,6 +31,14 @@ public:
         for (int i = 0; i < 4; ++i) output[i].fe = dig[i];
     }
 
+    // A tree node from the `size` words of its children (bytehash::hash_node).
+    static void merkleNode(Goldilocks::Element *output, Goldilocks::Element *input, uint64_t size)
+    {
+        uint64_t dig[4];
+        bytehash::hash_node<C>(reinterpret_cast<const uint64_t *>(input), (uint32_t)size, dig);
+        for (int i = 0; i < 4; ++i) output[i].fe = dig[i];
+    }
+
     static void permute(Goldilocks::Element (&output)[8], const Goldilocks::Element (&input)[8])
     {
         uint64_t out8[8];
@@ -132,14 +140,8 @@ private:
 
 #pragma omp parallel for num_threads(num_threads)
             for (uint64_t i = 0; i < nextN; i++)
-            {
-                uint64_t dig[4];
-                bytehash::hash_le64<C>(
-                    reinterpret_cast<const uint64_t *>(&cursor[nextIndex + i * (arity * CAPACITY)]),
-                    (uint32_t)(arity * CAPACITY), dig);
-                Goldilocks::Element *outp = &cursor[nextIndex + (pending + extraZeros + i) * CAPACITY];
-                for (int j = 0; j < 4; ++j) outp[j].fe = dig[j];
-            }
+                merkleNode(&cursor[nextIndex + (pending + extraZeros + i) * CAPACITY],
+                           &cursor[nextIndex + i * (arity * CAPACITY)], arity * CAPACITY);
 
             nextIndex += (pending + extraZeros) * CAPACITY;
             pending = nextN;

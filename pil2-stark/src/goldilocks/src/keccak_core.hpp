@@ -39,6 +39,7 @@ struct Core
     static constexpr uint32_t RATE = 17;
     // Children of a Merkle node: four digests are 16 words, one rate block with its padding.
     static constexpr uint32_t TREE_ARITY = 4;
+    static constexpr bool NODE_PADDED = true;
 
     struct State
     {

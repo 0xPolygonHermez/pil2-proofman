@@ -26,6 +26,9 @@
 //                              raw digest words
 //   STATE_WORDS, pack(State, w[]), unpack(State&, w[])
 //                              the state as words, to carry it between launches
+//   NODE_PADDED                whether a Merkle node is the padded hash of its children. A core
+//                              where it is false also provides digest(State, out[4]): the raw
+//                              digest words of a state
 // ---------------------------------------------------------------------------
 
 #include <cstdint>
@@ -80,6 +83,33 @@ template <class C>
 BH_HD void hash_le64(const uint64_t *in, uint32_t n, uint64_t out[4])
 {
     hash_words<C>(n, PtrWords{in}, out);
+}
+
+// Digest of a Merkle node, from the n words of its children. The tree fixes n, so no padding has
+// to tell two lengths apart: a core with NODE_PADDED false compresses the words alone, in
+// zero-filled blocks, and the node is the state they leave.
+template <class C>
+BH_HD void hash_node(const uint64_t *in, uint32_t n, uint64_t out[4])
+{
+    if constexpr (C::NODE_PADDED)
+    {
+        hash_le64<C>(in, n, out);
+    }
+    else
+    {
+        typename C::State st;
+        C::init(st);
+        uint64_t blk[C::RATE];
+        for (uint32_t idx = 0; idx < n; idx += C::RATE)
+        {
+            BH_UNROLL
+            for (uint32_t i = 0; i < C::RATE; ++i) blk[i] = (idx + i < n) ? to_canonical(in[idx + i]) : 0ull;
+            C::absorb(st, blk);
+        }
+        C::digest(st, out);
+        BH_UNROLL
+        for (uint32_t i = 0; i < DIGEST_U64; ++i) out[i] = to_canonical(out[i]);
+    }
 }
 
 // XOF block `ob` of the message whose digest is d.
