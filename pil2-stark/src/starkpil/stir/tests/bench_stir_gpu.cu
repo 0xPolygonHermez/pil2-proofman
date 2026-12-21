@@ -79,7 +79,7 @@ bool blake3PowOk(const uint64_t *c, uint64_t nonce, uint32_t bits)
     if (bits == 0) return true;
     Goldilocks::Element x[8] = {}, out[8];
     x[0].fe = c[0]; x[1].fe = c[1]; x[2].fe = c[2]; x[3] = Goldilocks::fromU64(nonce);
-    Blake3Goldilocks::permute(out, x);
+    Blake3Goldilocks::xof8(out, x);
     return Goldilocks::toU64(out[0]) < (1ULL << (64 - bits));
 }
 

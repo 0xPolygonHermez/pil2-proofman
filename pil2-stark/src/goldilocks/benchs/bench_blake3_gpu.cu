@@ -434,7 +434,7 @@ static void GRINDING_GPU_BLAKE3_BENCH(benchmark::State &state)
 
         const uint64_t v_in[8] = {h_in[0], h_in[1], h_in[2], h_nonce, 0, 0, 0, 0};
         uint64_t v_out[8];
-        blake3core::permute8(v_in, v_out);
+        blake3core::xof8(v_in, v_out);
         if (v_out[0] >= (1ULL << (64 - n_bits)))
         {
             state.SkipWithError("BLAKE3 grinding nonce does not satisfy the bit requirement");

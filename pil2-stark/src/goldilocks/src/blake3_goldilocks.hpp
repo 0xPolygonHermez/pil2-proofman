@@ -28,9 +28,7 @@ public:
         linearHash(output, input, size);
     }
 
-    static void permuteTrunc(Goldilocks::Element (&output)[CAPACITY], const Goldilocks::Element (&input)[8]);
-
-    static void permute(Goldilocks::Element (&output)[8], const Goldilocks::Element (&input)[8]);
+    static void xof8(Goldilocks::Element (&output)[8], const Goldilocks::Element (&input)[8]);
 
     static void merkletree(Goldilocks::Element *tree, Goldilocks::Element *input,
                            uint64_t num_cols, uint64_t num_rows, uint64_t arity,

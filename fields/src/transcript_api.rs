@@ -70,7 +70,7 @@ pub fn hash_state<F: PrimeField64>(hash_id: &str, state: &mut [F]) {
             transcript.put(state);
             state.copy_from_slice(&transcript.get_state());
         }
-        // Width 8 is `blake3core::permute8`: absorb the eight words, squeeze the whole
+        // Width 8 is `blake3core::xof8`: absorb the eight words, squeeze the whole
         // XOF block back. Same one compression as the width-4 form, twice the output,
         // which is what lets the lattice chain run at half the rounds.
         ("blake3", BLAKE3_TRANSCRIPT_XOF_WORDS) => {

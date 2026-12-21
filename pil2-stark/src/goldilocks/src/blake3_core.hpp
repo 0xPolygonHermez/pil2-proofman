@@ -10,8 +10,8 @@
 // Conventions (match the bench-validated implementation):
 //   * Inputs are whole Goldilocks u64 words, little-endian.
 //   * A BLAKE3 block is 64 bytes = 8 u64 words; a chunk is 1024 bytes = 128 u64.
-//   * Leaf/node digest = first 32 bytes (4 u64). Transcript "permute" = 64-byte
-//     XOF output (8 u64).
+//   * Leaf/node digest = first 32 bytes (4 u64). The XOF of 8 words (xof8) = one
+//     64-byte XOF block (8 u64).
 // ---------------------------------------------------------------------------
 
 #include <cstdint>
@@ -139,7 +139,7 @@ B3_HD void compress_in_place(uint32_t cv[8], const uint32_t block[16],
     for (int i = 0; i < 8; ++i) cv[i] = st[i] ^ st[i + 8];
 }
 
-// XOF output (16-word output) -- used by the transcript "permute".
+// XOF output (16-word output) -- used by xof_words.
 B3_HD void compress_xof(const uint32_t cv[8], const uint32_t block[16],
                         uint8_t block_len, uint64_t counter, uint8_t flags,
                         uint32_t out[16])
@@ -250,9 +250,9 @@ B3_HD void hash_le64(const uint64_t *in, uint32_t n_u64, uint64_t out[4])
     pack4(node, out);
 }
 
-// Transcript "permute": n_u64 in -> n_u64 canonical u64 out, a BLAKE3 XOF over
-// the n_u64-word (single-chunk) input, squeezing n_u64 words back.
-B3_HD void permute_xof(const uint64_t *in, uint32_t n_u64, uint64_t *out)
+// n_u64 in -> n_u64 canonical u64 out: a BLAKE3 XOF over the n_u64-word
+// (single-chunk) input, squeezing n_u64 words back.
+B3_HD void xof_words(const uint64_t *in, uint32_t n_u64, uint64_t *out)
 {
     uint32_t cv[8];
     for (int i = 0; i < 8; ++i) cv[i] = b3_iv(i);
@@ -309,8 +309,8 @@ B3_HD void permute_xof(const uint64_t *in, uint32_t n_u64, uint64_t *out)
     }
 }
 
-// Width-8 permutation (grinding + arity-2 transcript).
-B3_HD void permute8(const uint64_t in[8], uint64_t out[8]) { permute_xof(in, 8, out); }
+// The XOF of 8 words, 8 words out (grinding).
+B3_HD void xof8(const uint64_t in[8], uint64_t out[8]) { xof_words(in, 8, out); }
 
 
 // Incremental BLAKE3 over Goldilocks words, for the Fiat-Shamir transcript.

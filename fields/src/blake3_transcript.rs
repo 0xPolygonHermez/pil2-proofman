@@ -42,7 +42,7 @@ const XOF_BLOCK_WORDS: usize = 8;
 /// the digest width, and publicsHash / evalsHash / lastPolFRIHash all depend on it.
 pub const BLAKE3_TRANSCRIPT_STATE_WORDS: usize = 4;
 
-/// Words a full XOF block carries, i.e. the width of `blake3core::permute8`.
+/// Words a full XOF block carries, i.e. the width of `blake3core::xof8`.
 pub const BLAKE3_TRANSCRIPT_XOF_WORDS: usize = XOF_BLOCK_WORDS;
 
 pub struct Blake3Transcript<F: PrimeField64> {
@@ -123,7 +123,7 @@ impl<F: PrimeField64> Blake3Transcript<F> {
             .collect()
     }
 
-    /// A full 64-byte XOF block: the same eight words `blake3core::permute8` squeezes.
+    /// A full 64-byte XOF block: the same eight words `blake3core::xof8` squeezes.
     ///
     /// `get_state` reads only the first four, because that is the digest width the C++
     /// `TranscriptGL::getState` returns. Anything that wants a width-8 permutation --

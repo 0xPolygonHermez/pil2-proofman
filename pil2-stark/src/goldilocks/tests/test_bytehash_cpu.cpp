@@ -125,8 +125,8 @@ void checkGolden(const GoldenXof (&golden)[N])
         if (g.n == 8)
         {
             uint64_t p8[8];
-            bytehash::permute8<C>(in.data(), p8);
-            for (int i = 0; i < 8; ++i) ASSERT_EQ(p8[i], g.out[i]) << "permute8 word=" << i;
+            bytehash::xof8<C>(in.data(), p8);
+            for (int i = 0; i < 8; ++i) ASSERT_EQ(p8[i], g.out[i]) << "xof8 word=" << i;
         }
     }
 }

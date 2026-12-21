@@ -14,8 +14,8 @@ using stir::FE;
 using Stir = STIR<Goldilocks::Element>;
 using Proof = StirProof<Goldilocks::Element>;
 
-// The proof of work of the query messages, in the shape the STARK uses: permute
-// [c_0, c_1, c_2, nonce, 0, 0, 0, 0] and require the first output limb below 2^{64−grindingBits}.
+// The proof of work of the query messages, in the shape the STARK uses: the XOF of
+// [c_0, c_1, c_2, nonce, 0, 0, 0, 0], and require the first output limb below 2^{64−grindingBits}.
 inline bool powOk(const uint64_t *challenge, uint64_t nonce, uint32_t grindingBits)
 {
     if (grindingBits == 0) return true;   // 1 << 64 is UB below, and zero bits means no work to check
@@ -24,7 +24,7 @@ inline bool powOk(const uint64_t *challenge, uint64_t nonce, uint32_t grindingBi
     std::memset(in, 0, sizeof(in));
     std::memcpy(&in[0], challenge, FIELD_EXTENSION * sizeof(uint64_t));
     std::memcpy(&in[FIELD_EXTENSION], &nonce, sizeof(uint64_t));
-    Blake3Goldilocks::permute(out, in);
+    Blake3Goldilocks::xof8(out, in);
     return Goldilocks::toU64(out[0]) < (uint64_t(1) << (64 - grindingBits));
 }
 

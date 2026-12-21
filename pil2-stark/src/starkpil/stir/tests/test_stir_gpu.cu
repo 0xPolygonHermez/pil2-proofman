@@ -439,7 +439,7 @@ using GpuGrindFn = void (*)(uint64_t *, uint64_t *, const uint64_t *, uint32_t, 
 uint64_t firstLimbB3(const uint64_t *c, uint64_t n)
 {
     uint64_t in[8] = {c[0], c[1], c[2], n, 0, 0, 0, 0}, out[8];
-    blake3core::permute8(in, out);
+    blake3core::xof8(in, out);
     return out[0];
 }
 uint64_t cpuMinimalNonce(uint64_t (*firstLimb)(const uint64_t *, uint64_t), const uint64_t *c, uint32_t bits)

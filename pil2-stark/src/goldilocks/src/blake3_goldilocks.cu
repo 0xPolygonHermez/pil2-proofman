@@ -185,7 +185,7 @@ struct B3GrindHash
     __device__ uint64_t operator()(uint64_t n) const
     {
         uint64_t in8[8] = {c0, c1, c2, n, 0, 0, 0, 0}, out8[8];
-        blake3core::permute8(in8, out8);
+        blake3core::xof8(in8, out8);
         return out8[0];
     }
 };

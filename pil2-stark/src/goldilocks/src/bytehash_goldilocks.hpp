@@ -39,10 +39,10 @@ public:
         for (int i = 0; i < 4; ++i) output[i].fe = dig[i];
     }
 
-    static void permute(Goldilocks::Element (&output)[8], const Goldilocks::Element (&input)[8])
+    static void xof8(Goldilocks::Element (&output)[8], const Goldilocks::Element (&input)[8])
     {
         uint64_t out8[8];
-        bytehash::permute8<C>(reinterpret_cast<const uint64_t *>(&input[0]), out8);
+        bytehash::xof8<C>(reinterpret_cast<const uint64_t *>(&input[0]), out8);
         for (int i = 0; i < 8; ++i) output[i].fe = out8[i];
     }
 

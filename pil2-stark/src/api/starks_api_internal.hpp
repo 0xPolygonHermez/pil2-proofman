@@ -23,7 +23,7 @@
 }
 
 // Calls fn with a null pointer to the CPU class of the active hash family. Every such class has the
-// same static interface (linearHash, merkleNode, permute, merkletree, merkletreeReduce, grinding),
+// same static interface (linearHash, merkleNode, xof8, merkletree, merkletreeReduce, grinding),
 // so a call site is written once for all of them.
 template <class Fn>
 inline void withCpuHashFamily(const char *what, Fn &&fn) {
@@ -42,9 +42,9 @@ inline void runGrinding(uint64_t &nonce,
     });
 }
 
-inline void runGrindingPermute(Goldilocks::Element (&out)[8],
-                               const Goldilocks::Element (&in)[8]) {
-    withCpuHashFamily("runGrindingPermute", [&](auto *h) { std::remove_pointer_t<decltype(h)>::permute(out, in); });
+inline void runGrindingXof(Goldilocks::Element (&out)[8],
+                           const Goldilocks::Element (&in)[8]) {
+    withCpuHashFamily("runGrindingXof", [&](auto *h) { std::remove_pointer_t<decltype(h)>::xof8(out, in); });
 }
 
 extern ProofDoneCallback proof_done_callback;

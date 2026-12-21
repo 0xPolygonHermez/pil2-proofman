@@ -126,9 +126,9 @@ BH_HD void xof_block(const uint64_t d[4], uint64_t ob, uint64_t out[4])
     hash_words<C>(5, PtrWords{m}, out);
 }
 
-// Width-8 "permutation" (grinding): the first two XOF blocks of the 8 input words.
+// The XOF of 8 words, 8 words out (grinding): its first two blocks.
 template <class C>
-BH_HD void permute8(const uint64_t in[8], uint64_t out[8])
+BH_HD void xof8(const uint64_t in[8], uint64_t out[8])
 {
     hash_le64<C>(in, 8, out);
     xof_block<C>(out, 1, out + 4);
