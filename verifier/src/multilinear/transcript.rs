@@ -10,6 +10,7 @@ use proofman_fields::{
 };
 
 use super::{Ext, MlError, MlHashFamily};
+use crate::common::{self, draw_queries, Sponge};
 
 pub struct MlTranscript {
     inner: TranscriptDyn<Goldilocks>,
@@ -74,8 +75,7 @@ impl MlTranscript {
         n_bits: u64,
         site: PowSite,
     ) -> (Grind, Vec<u64>) {
-        let challenge = self.challenge();
-        let positions = self.positions_from(&challenge, nonce, n, n_bits);
+        let (challenge, positions) = draw_queries(self, Goldilocks::from_u64(nonce), n, n_bits);
         self.absorb(&[Goldilocks::from_u64(nonce)]);
         (Grind { challenge, nonce, bits, site }, positions)
     }
@@ -93,9 +93,23 @@ impl MlTranscript {
 
 /// A 4-cell digest of `vals`: a fresh transcript's state after absorbing them (`calculateHash`).
 pub fn digest(hash: MlHashFamily, vals: &[Goldilocks]) -> [Goldilocks; 4] {
-    let mut t = new_transcript::<Goldilocks>(hash.id());
-    t.put(vals);
-    t.get_state()[..4].try_into().expect("a transcript state has at least 4 cells")
+    match hash {
+        MlHashFamily::Blake3 => common::digest::<Blake3Transcript<Goldilocks>>(vals),
+    }
+}
+
+impl Sponge for MlTranscript {
+    fn absorb(&mut self, vals: &[Goldilocks]) {
+        MlTranscript::absorb(self, vals);
+    }
+
+    fn squeeze(&mut self) -> Ext {
+        self.challenge()
+    }
+
+    fn positions(&self, c: &Ext, nonce: Goldilocks, n: u64, n_bits: u64) -> Vec<u64> {
+        self.positions_from(c, nonce.as_canonical_u64(), n, n_bits)
+    }
 }
 
 /// Where a proof-of-work sits in the protocol.

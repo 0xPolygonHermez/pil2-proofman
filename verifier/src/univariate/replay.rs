@@ -3,40 +3,18 @@
 
 use alloc::vec::Vec;
 
-use proofman_fields::{CubicExtensionField, Field, Goldilocks, TranscriptLike};
+use proofman_fields::{Goldilocks, TranscriptLike};
 
 use super::stir::StirParams;
-
-type E3 = CubicExtensionField<Goldilocks>;
-
-fn squeeze<T: TranscriptLike<Goldilocks>>(t: &mut T) -> E3 {
-    let mut c = CubicExtensionField { value: [Goldilocks::ZERO; 3] };
-    t.get_field(&mut c.value);
-    c
-}
-
-/// Absorb `vals`, skipping an empty put: BLAKE3's rewinds its XOF even then.
-fn put<T: TranscriptLike<Goldilocks>>(t: &mut T, vals: &[Goldilocks]) {
-    if !vals.is_empty() {
-        t.put(vals);
-    }
-}
+use crate::common::{digest, draw_queries, global_seed, Sponge, E3};
 
 /// Absorb the first four words of `vals`' own transcript state.
 fn put_committed<T: TranscriptLike<Goldilocks>>(t: &mut T, vals: &[Goldilocks]) {
-    let mut inner = T::new_transcript();
-    inner.put(vals);
-    t.put(&inner.get_state()[0..4]);
+    t.put(&digest::<T>(vals));
 }
 
 fn flatten(e3s: &[E3]) -> Vec<Goldilocks> {
     e3s.iter().flat_map(|e| e.value).collect()
-}
-
-/// The query challenge, and the indices it and `nonce` draw.
-fn draw_queries<T: TranscriptLike<Goldilocks>>(t: &mut T, nonce: Goldilocks, n: u64, n_bits: u64) -> (E3, Vec<u64>) {
-    let c = squeeze(t);
-    (c, proofman_fields::query_positions::<Goldilocks, T>(&c.value, nonce, n, n_bits))
 }
 
 /// What the transcript starts from: a key's constant root, publics and root1, or a basic proof's global challenge
@@ -56,32 +34,32 @@ pub(crate) fn prefix_transcript<T: TranscriptLike<Goldilocks>>(
     evals: &[E3],
 ) -> (T, Vec<E3>) {
     let mut t = T::new_transcript();
-    let global = match seed {
+    let mut challenges = Vec::with_capacity(challenge_stages.len());
+    let in_stage = |stage: u32| challenge_stages.iter().filter(move |&&s| s == stage).count();
+    // the global seed draws stage 2's challenges itself
+    let first_drawn = match seed {
         Seed::Key { root_c, publics } => {
             t.put(root_c);
             if !publics.is_empty() {
                 put_committed(&mut t, publics);
             }
             t.put(&roots[0]);
-            None
+            2
         }
         Seed::Global { challenge, circuit_type } => {
-            t.put(&challenge.value);
-            Some(circuit_type)
+            challenges = global_seed(&mut t, &challenge, in_stage(2), circuit_type);
+            3
         }
     };
-    let mut challenges = Vec::with_capacity(challenge_stages.len());
     let mut draw = |t: &mut T, stage: u32| {
-        for _ in challenge_stages.iter().filter(|&&s| s == stage) {
-            challenges.push(squeeze(t));
+        for _ in 0..in_stage(stage) {
+            challenges.push(t.squeeze());
         }
     };
     let n_stages = roots.len() as u32 - 1;
     for s in 2..=n_stages + 1 {
-        draw(&mut t, s);
-        // the air's identity, after the stage-2 (bus) challenges every air shares
-        if let (Some(circuit_type), 2) = (global, s) {
-            t.put(&[Goldilocks::new(circuit_type)]);
+        if s >= first_drawn {
+            draw(&mut t, s);
         }
         t.put(&roots[s as usize - 1]);
         for (_, words) in stage_values.iter().filter(|(st, _)| *st == s) {
@@ -120,7 +98,7 @@ pub(crate) fn fri_transcript<T: TranscriptLike<Goldilocks>>(
     let mut folds = Vec::with_capacity(roots.len());
     for root in roots {
         t.put(root);
-        folds.push(squeeze(t));
+        folds.push(t.squeeze());
     }
     put_committed(t, &flatten(final_pol));
     let (query, queries) = draw_queries(t, nonce, n_queries, steps[0]);
@@ -159,19 +137,19 @@ pub(crate) fn stir_transcript<T: TranscriptLike<Goldilocks>>(
 ) -> StirTranscript {
     let m = params.m();
     t.put(&roots[0]);
-    let r_fold0 = squeeze(t);
+    let r_fold0 = t.squeeze();
     let mut rounds = Vec::with_capacity(m - 1);
     for i in 1..m {
         t.put(&roots[i]);
-        let r_out = squeeze(t);
+        let r_out = t.squeeze();
         t.put(&betas[i - 1].value);
-        let r_fold = squeeze(t);
-        let r_comb = squeeze(t);
+        let r_fold = t.squeeze();
+        let r_comb = t.squeeze();
         let (query, queries) =
             draw_queries(t, Goldilocks::new(nonces[i - 1]), params.num_queries[i - 1], params.log_domain_sizes[i - 1]);
-        put(t, &flatten(&ans[i - 1]));
-        put(t, &flatten(&shake[i - 1]));
-        let rho = squeeze(t);
+        t.absorb(&flatten(&ans[i - 1]));
+        t.absorb(&flatten(&shake[i - 1]));
+        let rho = t.squeeze();
         rounds.push(StirRound { r_out, r_fold, r_comb, query, queries, rho });
     }
     put_committed(t, &flatten(final_pol));

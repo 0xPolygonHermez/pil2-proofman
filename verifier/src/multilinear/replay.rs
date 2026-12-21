@@ -5,7 +5,9 @@ use alloc::format;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use proofman_fields::{Field, Goldilocks, PrimeField64};
+use proofman_fields::{Field, Goldilocks};
+
+use crate::common::global_seed;
 
 use super::{
     block_query_counts, bus_layout, digest, fold_schedule, gkr_steps, Ext, FractionalSumcheckProof, Grind, MlError,
@@ -26,8 +28,9 @@ pub fn start_transcript(
     proof_values: &[Ext],
 ) -> (MlTranscript, Vec<Ext>) {
     let mut t = MlTranscript::new(ir.params.hash);
-    match seed {
-        MlSeed::Global(global_challenge) => t.absorb_ext(&global_challenge),
+    let n_stage2 = challenge_ids_for_stage(ir, 2).count();
+    let drawn = match seed {
+        MlSeed::Global(global_challenge) => global_seed(&mut t, &global_challenge, n_stage2, ir.circuit_type),
         MlSeed::SelfContained => {
             t.absorb_root(const_root.unwrap_or(&[Goldilocks::ZERO; 4]));
             if !publics.is_empty() {
@@ -38,15 +41,12 @@ pub fn start_transcript(
             }
             absorb_by_stage(&mut t, &ir.airvalue_stages, air_values, |st| st == 1);
             absorb_by_stage(&mut t, &ir.proofvalue_stages, proof_values, |st| st == 1);
+            t.challenges(n_stage2)
         }
-    }
+    };
     let mut challenges = vec![Ext::ZERO; ir.challenge_stages.len()];
-    for id in challenge_ids_for_stage(ir, 2) {
-        challenges[id] = t.challenge();
-    }
-    if let MlSeed::Global(_) = seed {
-        // Names the air after the challenges every air shares, as `genProof`.
-        t.absorb(&[Goldilocks::from_u64(ir.circuit_type)]);
+    for (id, c) in challenge_ids_for_stage(ir, 2).zip(drawn) {
+        challenges[id] = c;
     }
     for root in custom_roots {
         t.absorb_root(root);

@@ -11,6 +11,8 @@ use super::constraints::{AirConstraints, DagValues};
 use super::deep::{deep_denominators_inv, DeepQueryConsts};
 use super::fri::{fri_verify, parse_fri_section, FriSection};
 use super::info::{expected_proof_size_bytes, LdtInfo, VerifierInfo};
+use crate::common::stage1_padded;
+
 use super::layout::{last_level_ok, last_level_words, merkle_proof_levels, sibling_words, Reader};
 use super::multiproof::{expand_checked, Proven, MULTIPROOF_CHALLENGE_STAGES};
 use super::replay::{fri_transcript, prefix_transcript, stir_transcript, LdtTranscript, Seed};
@@ -202,12 +204,9 @@ where
     // A stage-1 value is one field element: its padding limbs are zero, one encoding per proof.
     let airgroup_values = r.e3s(info.airgroup_values_stage.len());
     let air_values = r.e3s(info.air_values_stage.len());
-    let padded = |vals: &[E3], stages: &[u32]| {
-        vals.iter()
-            .zip(stages)
-            .any(|(v, &st)| st == 1 && (v.value[1] != Goldilocks::ZERO || v.value[2] != Goldilocks::ZERO))
-    };
-    if padded(&airgroup_values, &info.airgroup_values_stage) || padded(&air_values, &info.air_values_stage) {
+    if stage1_padded(&airgroup_values, &info.airgroup_values_stage)
+        || stage1_padded(&air_values, &info.air_values_stage)
+    {
         v_error!("a stage-1 value has a non-zero padding limb");
         return None;
     }
