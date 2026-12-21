@@ -25,14 +25,15 @@ the environment at prove time.
 | `last_level_verification` | the AIR's univariate `lastLevelVerification` | stark struct |
 | `univariate_skip_bits` | `min(4, n)`, raised to ≤ 6 while the lift `leaves·2^(n−l)` > 2^27 | `ml_skip_bits` |
 | `hash` | `blake3` (the only family since 1.6.0) | |
-| `n_ood_samples` | `1` (the runtime implements exactly one) | |
+| `n_ood_samples` | `1`: the prover draws one; the verifier and the security check refuse any other | |
 
 The schedule comes from a cost study of the recursive verifier: blake3
 compressions, measured on 12 ZisK AIR shapes against a model validated on real
 proofs. `k₁` sets Φ's fibre width (§4); the setup picks it per AIR and folds 4 bits per
 block after it.
 
-The setup refuses an AIR unless both of these reach 128 bits:
+The setup refuses an AIR with witness stages after stage 1 (`write_ml_artifacts`),
+and unless both of these reach 128 bits:
 
 - the WHIR soundness (`Pcs::total_security_bits`);
 - the PIOP soundness (`ml_piop_security_bits`, Schwartz–Zippel over `E`). This
@@ -139,7 +140,7 @@ zerocheck, fused with the bus input layer (degree d = max(constraint, bus term))
     (leaf index row + t·2^n: term bits high, padding = a virtual tail)
     if l = skip bits > 0:  absorb v (d·(2^l−1)+1 evals at Z=0..);  squeeze γ_skip
     n−l Gruen rounds:      absorb [g(1)..g(d)]; squeeze λ_t
-absorb  claims, in claim_pairs order;  squeeze γ
+absorb  claims, in the key's claim order;  squeeze γ
 n reduction rounds: absorb [g(1), g(2)]; squeeze u_t                    → point u
 absorb  every column's value at u (global order)
 grind   batching bits
@@ -155,11 +156,11 @@ tail: n−Σk rounds: absorb [g(1), g(2)]; squeeze
 
 `K = n + log₂(next_pow2(#bus terms))`. Kernels come in canonical order: one
 `Rot(s)` per opening offset, `Point(0)` if there is a first-row constraint,
-`Point(N−1)` if there is a last-row one (`zerocheck::build_kernels`). The bus
+`Point(N−1)` if there is a last-row one (`kernels::kernels`). The bus
 terms read the same `Rot(s)` claims as the constraints.
 
 **Claims.** Only the `(column, kernel)` pairs something reads are sent
-(`zerocheck::claim_pairs`, kernel-major then by column): each leaf the
+(`MlConstraints::claims`, kept in the key; kernel-major then by column): each leaf the
 constraints and bus terms reference at its offset's `Rot` kernel, and each
 boundary constraint's cone columns at its corner. With `γ_k = γ^k` over that
 order, the reduction proves `Σ_b Σ_k γ_k·K_k(b)·w_k(b) = Σ_k γ_k·claim_k` and
@@ -186,34 +187,42 @@ with probability `ρ`, and an undetected `ρ` only adds to WHIR's distance. On Z
 ties fibre stage trees with a per-AIR `k₁` on the total, but cuts the widest AIRs
 (Keccakf ~30%) and the verifier's per-query arithmetic; `stats --ml` prints both.
 
-## 6. Proof (`MlProof`, bincode)
+## 6. Proof (flat, `MlProofLayout`)
 
-| Field | Content |
-|---|---|
-| `airgroup_id, air_id, n_bits` | statement |
-| `stage_roots` | commitments (§4); the fixed root is the key's rootC and a custom root its publics, as univariate: neither is in the flat proof |
-| `zerocheck_round_polys` | the skip round (if `l > 0`), then `n−l` Gruen rounds |
-| `bus` | `BusProof` (the GKR layers), if there is a bus |
-| `claims` | one per `claim_pairs` entry: `w̃_col` under its kernel; corner claims are plain trace reads |
-| `reduction_round_polys` | `n × [g(1), g(2)]` |
-| `column_evals` | `w̃_j(u)` for every committed column, global order |
-| `batching_nonce`, `phi_root` | §5 |
-| `opening` | `WhirOpeningProof`: `stage_last_levels`, `phi_last_level`, `blocks[R]`, `tail_round_polys`, `final_poly` |
-| `publics, air_values, airgroup_values, proof_values` | statement / aggregation |
+The proof is a flat `u64` word array, sections in this order; each is laid out
+row-major over its dims, an `E` element as 3 limbs. Field words must be
+canonical (below the prime); nonces are any `u64`. The key fixes every
+section's dims (`MlProofLayout::new`), so a proof of another shape is refused.
+Publics and proof values are not in it (they come with the statement); nor
+are the fixed root (the key's rootC) and the custom roots (publics).
 
-`WhirBlock` contains:
+| Section | Dims | Content |
+|---|---|---|
+| `airgroup_values`, `air_values` | `[#, 3]` | statement; a stage-1 value is base-field, limbs 1, 2 = 0 |
+| `stage_roots` | `[committed stages, 4]` | §4 |
+| `gkr_p_out`, `gkr_q_out` | `[3]` each | bus only |
+| `gkr{i}_rounds`, `gkr{i}_claims` | `[j, 2^a, 3]`, `[2·2^a, 3]` | per step `(j, a)` of `gkr_steps(K)`, bus only |
+| `zc_skip` | `[l>0, d·(2^l−1)+1, 3]` | the skip round |
+| `zc_rounds` | `[n−l, d, 3]` | Gruen rounds |
+| `claims` | `[#claims, 3]` | one per key claim: `w̃_col` under its kernel; corner claims are plain trace reads |
+| `reduction_rounds` | `[n, 2, 3]` | |
+| `column_evals` | `[total cols, 3]` | `w̃_j(u)`, global order |
+| `batching_nonce`, `phi_root` | `[1]`, `[4]` | §5 |
+| `last_level{m}`, `phi_last_level` | | stored last levels: each committed matrix (stages, fixed, custom), then Φ |
+| per block `i = 1..R` | | `whir{i}_rounds [k,2,3]`, `whir{i}_folding_nonces [k]`; `i < R`: `whir{i}_root`, `whir{i}_last_level`, `whir{i}_ood_nonce`, `whir{i}_ood_answer`; `i = R`: `final_poly [2^(n−Σk), 3]`; then `whir{i}_query_nonce` |
+| block 1 queries | | `whir1_rows{m} [t, cols]`, `whir1_row_paths{m}`, `whir1_phi_leaves [t, 2^k₁, 3]`, `whir1_phi_paths` |
+| block `i ≥ 2` queries | | `whir{i}_leaves [t, 2^kᵢ, 3]`, `whir{i}_paths` |
+| `tail_rounds` | `[n−Σk, 2, 3]` | |
 
-- `round_polys[k]` and `folding_nonces[k]`;
-- `fold_root`, `fold_last_level`, `ood_nonce` and `ood_answer` (empty on the last block);
-- `pow_nonce`;
-- `query_openings[tᵢ]`: a `First { rows, row_paths, phi_leaf, phi_path }`
-  opening on block 1, a `Fold { leaf, path }` opening afterwards.
+## 7. Verifier checks (`verify_air`, `whir_check`)
 
-## 7. Verifier checks (`verify_air`, `Whir::verify`)
-
-1. Shape: the proof against the IR.
+1. The key: one committed stage, one OOD sample (what the prover does);
+   constraints read stage-2 challenges only (`MlVerifierKey::new`). The proof:
+   publics and proof values of the key's shape, the flat words of its layout
+   (§6), stage-1 air and airgroup values with zero padding limbs.
 2. Transcript replay (§5).
-3. Bus: the GKR layer checks, which give the fused zerocheck its point and target.
+3. Bus: `q_out ≠ 0`, then the GKR layer checks, which give the fused zerocheck
+   its point and target.
 4. Zerocheck: the round checks, then the final claim against the constraints and
    the β-weighted bus terms evaluated on the claims.
 5. Boundary constraints on the corner claims; the bus result

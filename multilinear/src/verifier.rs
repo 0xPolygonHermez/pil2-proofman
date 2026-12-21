@@ -69,6 +69,22 @@ mod tests {
         verify(&ir, &proof, &publics, None, MlSeed::SelfContained, None).expect("verify");
     }
 
+    /// A key asking for two OOD samples is refused: the prover draws one.
+    #[test]
+    fn two_ood_samples_are_refused() {
+        let n_bits = 5;
+        let ir = fib_ir(n_bits, test_params());
+        let (witness, consts, publics) = fib_trace(n_bits);
+        let mut key = test_key(&ir);
+        let seed = MlSeed::SelfContained;
+        let proof =
+            prove_air(&ir, &key, &witness, &consts, None, &[], None, &publics, seed, &[], &[], &[]).expect("prove");
+        let words = proof.to_flat(&key).unwrap();
+        key.params.n_ood_samples = 2;
+        let r = verify_air(&key, &words, &publics, &proof.const_root, seed, &proof.proof_values);
+        assert!(matches!(r, Err(MlError::Unsupported(_))));
+    }
+
     /// Full prove→verify with the univariate skip enabled (`l = 1..3`), which
     /// exercises the skip round, the skip-kernel opening, and shifted (offset-1)
     /// reads through the skip block.
@@ -414,6 +430,17 @@ mod tests {
                 .expect("prove");
         verify(&ir, &proof, &[], None, seed, None).expect("verify");
         assert_eq!(proof.airgroup_values[0], Ext::ZERO, "balanced lookup must have zero bus result");
+    }
+
+    /// A key whose constraints read a challenge of a stage the transcript never draws is refused.
+    #[test]
+    fn non_stage_2_challenge_is_refused() {
+        let ir = lookup_ir(5, test_params(), false);
+        let mut shape = ir.shape.clone();
+        assert!(shape.challenge_stages.contains(&2));
+        shape.challenge_stages.iter_mut().for_each(|s| *s = 3);
+        let r = crate::MlVerifierKey::new(shape, crate::constraints::from_ir::test_constraints(&ir));
+        assert!(matches!(r, Err(MlError::Malformed(_))));
     }
 
     /// Bus + univariate skip: the bus reduction point coexists with the skip-form

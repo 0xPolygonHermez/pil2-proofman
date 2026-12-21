@@ -7,7 +7,30 @@
 //! subgroup of F, and `m` a positive integer.
 
 use crate::hypercube::{fold_mle, Ext};
-pub use proofman_verifier::multilinear::{interpolate_at, lagrange_eval, verifier_sumcheck_round};
+pub use proofman_verifier::multilinear::{interpolate_at, verifier_sumcheck_round};
+
+/// Evaluate at `x` the polynomial of degree `< nodes.len()` interpolating the
+/// points `(nodes[i], values[i])`, via direct Lagrange. Nodes must be distinct;
+/// `x` may coincide with a node (returns that value, no division by zero).
+/// `O(n²)`; used to resample the univariate-skip round polynomial from cheap
+/// evaluation nodes onto the canonical `0..deg` grid.
+pub fn lagrange_eval(nodes: &[Ext], values: &[Ext], x: Ext) -> Ext {
+    let n = nodes.len();
+    let mut acc = Ext::ZERO;
+    for i in 0..n {
+        let mut num = values[i];
+        let mut den = Ext::ONE;
+        for (j, &nj) in nodes.iter().enumerate() {
+            if i == j {
+                continue;
+            }
+            num *= x - nj;
+            den *= nodes[i] - nj;
+        }
+        acc += num * den.inverse();
+    }
+    acc
+}
 
 /// A prover-side oracle producing sumcheck round polynomials.
 pub trait SumcheckOracle {

@@ -57,6 +57,9 @@ pub fn verify_air(
     if vk.n_stages() != 1 {
         return Err(MlError::Unsupported(format!("{} witness stages; only stage 1 is proven", vk.n_stages())));
     }
+    if vk.params.n_ood_samples != 1 {
+        return Err(MlError::Unsupported(format!("{} OOD samples; the prover draws one", vk.params.n_ood_samples)));
+    }
     if publics.len() != vk.n_publics as usize || proof_values.len() != vk.proofvalue_stages.len() {
         return Err(MlError::Malformed("public inputs or proof values of another shape".into()));
     }

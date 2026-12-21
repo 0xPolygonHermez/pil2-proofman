@@ -24,6 +24,9 @@ fn whir_phases(
     let sched = |e| SecurityError::Schedule(format!("{e}"));
     let ks = fold_schedule(p, n).map_err(sched)?;
     let ts = block_query_counts(p, ks.len()).map_err(sched)?;
+    if p.n_ood_samples != 1 {
+        return Err(SecurityError::Schedule(format!("{} OOD samples; the prover draws one", p.n_ood_samples)));
+    }
     if p.log_blowup == 0 || batch == 0 {
         return Err(SecurityError::Schedule(format!("blowup 2^{} with {batch} columns", p.log_blowup)));
     }
@@ -39,7 +42,7 @@ fn whir_phases(
         }
     }
     let q = goldilocks_cubic_field_size();
-    let (g, w) = (&p.grinding, p.n_ood_samples as u64);
+    let (g, w) = (&p.grinding, 1u64);
     let list = |i: usize| Rational::int(regime.list_size(mu[i]));
     let mut out = Vec::new();
     let mut push = |label: String, e: Rational, g: u32| out.push((label, with_grinding(e, g).security_bits()));
@@ -194,8 +197,11 @@ mod tests {
         let (n, blowup, ks, batch) = CASES[0];
         let (_, p) = solved(n, blowup, ks, batch);
         assert!(matches!(report_ml(&p, n, batch, 0.5, 1000), Err(SecurityError::Gap(_))));
-        let mut bad = p;
+        let mut bad = p.clone();
         bad.whir_query_schedule.push(1);
         assert!(matches!(report_ml(&bad, n, batch, 0.004, 1000), Err(SecurityError::Schedule(_))));
+        let mut two_ood = p;
+        two_ood.n_ood_samples = 2;
+        assert!(matches!(report_ml(&two_ood, n, batch, 0.004, 1000), Err(SecurityError::Schedule(_))));
     }
 }

@@ -390,6 +390,12 @@ pub fn ml_verifier(
     Ok((json, key))
 }
 
+/// The prover and the verifiers commit stage 1 only, so a key with later witness stages is refused.
+fn ensure_one_stage(key: &MlVerifierKey) -> Result<()> {
+    ensure!(key.n_stages() == 1, "{} witness stages; the multilinear protocol commits stage 1 only", key.n_stages());
+    Ok(())
+}
+
 /// Pipeline step after the multilinear tail: `<AIR>.mlinfo.bin`, `<AIR>.mlverifier.json`, `<AIR>.mlconst.bin` and
 /// the native verifier `<AIR>.verifier.rs`.
 pub fn write_ml_artifacts(ctx: &mut PipelineCtx, hash: MlHashFamily) -> Result<()> {
@@ -401,6 +407,7 @@ pub fn write_ml_artifacts(ctx: &mut PipelineCtx, hash: MlHashFamily) -> Result<(
         .map_err(|e| anyhow!("{label}: the multilinear prover cannot take it: {e}"))?;
     let (mut verifier, mut key) =
         ml_verifier(&sys.cs, &sys.im, &ctx.pil_info()?.0).map_err(|e| anyhow!("{label}: {e}"))?;
+    ensure_one_stage(&key).map_err(|e| anyhow!("{label}: {e}"))?;
     let gap;
     (key.params, gap) = ml_params(ss, &key, ml_skip_bits(&ir), hash)?;
     ir.params = key.params.clone();
@@ -715,6 +722,16 @@ mod tests {
         r.cs.proof_values.push(v);
         let err = build_air_ir(&r.cs, &r.im, &r.layout, (ag, ai), MlParams::default()).unwrap_err();
         assert!(err.to_string().contains("only stage-1 proof values"), "{err}");
+    }
+
+    /// A GKR air's key commits stage 1 only; the plain side's gsum at stage 2 is refused.
+    #[test]
+    fn later_witness_stages_refused() {
+        ensure_one_stage(&ir_and_key("simple_gkr.pil", "SimpleLeft").1).unwrap();
+        let (r, _, _) = setup_air("simple.pil", "SimpleLeft", false);
+        let si = serde_json::from_str(&crate::output::json::to_json_string(&r.starkinfo).unwrap()).unwrap();
+        let (_, key) = ml_verifier(&r.cs, &r.im, &si).expect("the verifying key");
+        assert!(ensure_one_stage(&key).unwrap_err().to_string().contains("2 witness stages"));
     }
 
     /// The verifiers' DAG (`ml_verifier_json`, resolved as proofman resolves it) and the prover's `AirIr` give

@@ -35,6 +35,10 @@ impl core::ops::DerefMut for MlVerifierKey {
 impl MlVerifierKey {
     /// The key of the AIR `constraints` constrains, its columns laid out as `shape`.
     pub fn new(shape: MlShape, constraints: MlConstraints) -> Result<Self, MlError> {
+        // The transcript draws stage-2 challenges only; any other would read 0.
+        if let Some(k) = constraints.challenges().find(|&k| shape.challenge_stages.get(k) != Some(&2)) {
+            return Err(MlError::Malformed(format!("constraint reads challenge {k}, not a stage-2 one")));
+        }
         let claims = constraints.claims(&key_kernels(&shape, &constraints), &shape)?;
         let degree = constraints.degree();
         Ok(Self { shape, claims, degree, constraints })

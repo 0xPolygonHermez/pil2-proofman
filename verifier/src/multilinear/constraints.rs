@@ -182,6 +182,13 @@ impl MlConstraints {
         self.boundaries.contains(&b)
     }
 
+    /// The challenges some root reads.
+    pub fn challenges(&self) -> impl Iterator<Item = usize> + '_ {
+        let roots: Vec<usize> = (0..self.dag.n_roots()).collect();
+        let leaves = self.dag.cone_leaves(&roots).expect("roots in range");
+        leaves.into_iter().filter_map(|l| if let Leaf::Challenge(k) = *l { Some(k as usize) } else { None })
+    }
+
     /// Round degree of the fused zerocheck + bus-input sumcheck: every-row constraints and bus terms, at least 1.
     #[allow(clippy::suspicious_arithmetic_impl)] // degrees add as max and multiply as sum
     pub fn degree(&self) -> usize {
