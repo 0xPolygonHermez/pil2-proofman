@@ -25,6 +25,8 @@ pub mod syntax;
 pub mod values;
 pub mod witness;
 #[cfg(test)]
+mod basic_values_tests;
+#[cfg(test)]
 mod data_tests;
 #[cfg(test)]
 mod tests;

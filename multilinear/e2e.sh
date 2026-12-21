@@ -143,6 +143,12 @@ gen_verifiers() {
         cargo test --release -p proofman-verifier --features generated-verifier-test --test generated_global_verifier
 }
 
+# basic_values <out> <proving key>: circom's BasicValues on one proof of each air mints its native vadcop values.
+basic_values() {
+    PIL2_PROVING_KEY=$(realpath "$2") PIL2_BASIC_PROOFS="$OUT/$1/basic_proofs.bin" \
+        cargo test --release -p pil2-stark-recurser basic_values -- --ignored
+}
+
 build
 
 # --- hashes: every air multilinear ---
@@ -151,7 +157,8 @@ for hash in blake3; do
     run "$c.setup" setup_hashes main_gkr.pil $hash || continue
     expect_flags $c $HASHES/build Blake2b=True Blake3=True Sha2=True
     run "$c.prove" hashes_prove $c && run "$c.verify" verify_file $c $HASHES/build/provingKey \
-        && run "$c.gen_verifiers" gen_verifiers $c $HASHES/build/provingKey
+        && run "$c.gen_verifiers" gen_verifiers $c $HASHES/build/provingKey \
+        && run "$c.basic_values" basic_values $c $HASHES/build/provingKey
     run "$c.vc" hashes_vc
 done
 
@@ -165,6 +172,7 @@ for spec in "fib_ml:build_gkr.pil:blake3:FibonacciSquare=True Module=True" \
     expect_flags $c $FIB/build $flags
     run "$c.prove" fib_prove $c && run "$c.verify" verify_file $c $FIB/build/provingKey
     run "$c.gen_verifiers" gen_verifiers $c $FIB/build/provingKey
+    run "$c.basic_values" basic_values $c $FIB/build/provingKey
     run "$c.vc" fib_vc
 done
 

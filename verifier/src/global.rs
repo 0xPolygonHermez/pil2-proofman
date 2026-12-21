@@ -66,7 +66,7 @@ pub struct GlobalAir {
 impl GlobalAir {
     /// What an instance contributes from its flat proof, `[rootC | root1 | circuitType | stage-1 airvalues]`
     /// (both systems open with the airgroup values, the air values, 3 words each, then root1).
-    fn contributed(&self, words: &[u64]) -> Result<Vec<Goldilocks>, GlobalError> {
+    pub fn contributed(&self, words: &[u64]) -> Result<Vec<Goldilocks>, GlobalError> {
         let at = 3 * (self.n_airgroup_values + self.airvalue_stages.len());
         let root1 = words.get(at..at + 4).ok_or_else(|| GlobalError::Malformed("proof too short".into()))?;
         let airvalues = (self.airvalue_stages.iter().enumerate().filter(|&(_, &st)| st == 1))

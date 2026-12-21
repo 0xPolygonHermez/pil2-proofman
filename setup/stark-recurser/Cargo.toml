@@ -28,6 +28,8 @@ tracing = { workspace = true }
 num-bigint = { workspace = true }
 
 [dev-dependencies]
+# Reads `basic_proofs.bin` (check/basic_values_tests.rs).
+bincode = { workspace = true }
 # The curve of the test ptaus (pilfflonk/tests/data/ptau.rs).
 proofman-starks-lib-c = { workspace = true }
 rand = { workspace = true }

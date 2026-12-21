@@ -4,10 +4,11 @@
 
 use std::collections::HashMap;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use proofman_common::deep::{col_groups, fri_ev_groups};
 use proofman_common::proof_inputs::{proof_inputs, Origin};
 use proofman_common::{EvMapEType, LowDegreeTest, StarkInfo};
+use proofman_verifier::multilinear::{MlProofLayout, MlVerifierKey};
 use serde_json::Value;
 
 use super::gl_field::{gl_exp, GL_INV_W, GL_W};
@@ -87,7 +88,19 @@ fn a<T: ToString>(v: &[T]) -> Val {
 
 /// The data the static library reads as `key_<name>(k)` (key `k` of the compilation), in emission order.
 /// The one declared table: `lib_gl::tests` checks the library uses exactly these names.
+/// The first [`N_SHARED`] are the ones a multilinear key also has ([`KeyData::ml`]).
 pub(crate) const FIELDS: &[&str] = &[
+    // Shared by both proof systems: what the vadcop templates read of a basic proof.
+    "proofSize",
+    "nPublics",
+    "nProofValues",
+    "nAirValues",
+    "nAirgroupValues",
+    "AIR_VALUE_STAGE",
+    "offAirgroupValues",
+    "offAirValues",
+    "nStages",
+    "OFF_STAGE_ROOT",
     // Shape of the key's proof: sizes, counts and per-stage tables.
     "nBits",
     "nBitsExt",
@@ -99,11 +112,6 @@ pub(crate) const FIELDS: &[&str] = &[
     "qDeg",
     "qPolEv",
     "nEvals",
-    "nPublics",
-    "nAirValues",
-    "nAirgroupValues",
-    "nProofValues",
-    "nStages",
     "nChallenges",
     "circuitType",
     "nRoots",
@@ -112,20 +120,15 @@ pub(crate) const FIELDS: &[&str] = &[
     "enableInput",
     "nTrees",
     "CHALLENGES_PER_STAGE",
-    "AIR_VALUE_STAGE",
     "AIRGROUP_VALUE_STAGE",
     "L0_TREE_START",
     "ROOT_C",
     // Offsets of each section in the proof's flat word array.
-    "proofSize",
-    "offAirgroupValues",
-    "offAirValues",
     "offEvals",
     "offFinal",
     "offNonce",
     "offBetas",
     "offNonces",
-    "OFF_STAGE_ROOT",
     "OFF_L0_VALUES",
     "OFF_L0_SIBLINGS",
     "OFF_L0_LAST_LEVELS",
@@ -160,6 +163,9 @@ pub(crate) const FIELDS: &[&str] = &[
     "STIR_NUM_QUERIES",
     "STIR_GRINDING_BITS",
 ];
+
+/// How many of [`FIELDS`] both proof systems have.
+pub(crate) const N_SHARED: usize = 10;
 
 /// How a key's verifier is used by the circuit that includes it.
 #[derive(Default)]
@@ -394,6 +400,17 @@ impl KeyData {
         let st = |v: Option<&Vec<u64>>| v.cloned().unwrap_or_default();
         let root_c = o.const_root.clone().unwrap_or_else(|| ["0".into(), "0".into(), "0".into(), "0".into()]);
         let fields = vec![
+            // Shared by both proof systems.
+            ("proofSize", n(off.size)),
+            ("nPublics", n(si.n_publics)),
+            ("nProofValues", n(len(&si.proofvalues_map))),
+            ("nAirValues", n(len(&si.airvalues_map))),
+            ("nAirgroupValues", n(len(&si.airgroupvalues_map))),
+            ("AIR_VALUE_STAGE", a(&stages(&si.airvalues_map))),
+            ("offAirgroupValues", n(off.of("airgroupvalues"))),
+            ("offAirValues", n(off.of("airvalues"))),
+            ("nStages", n(n_stages)),
+            ("OFF_STAGE_ROOT", a(&off.all((1..=q).map(|s| format!("root{s}"))))),
             // Shape of the key's proof: sizes, counts and per-stage tables.
             ("nBits", n(ss.n_bits)),
             ("nBitsExt", n(ss.n_bits_ext)),
@@ -405,11 +422,6 @@ impl KeyData {
             ("qDeg", n(si.q_deg)),
             ("qPolEv", n(q_pol_ev)),
             ("nEvals", n(si.ev_map.len())),
-            ("nPublics", n(si.n_publics)),
-            ("nAirValues", n(len(&si.airvalues_map))),
-            ("nAirgroupValues", n(len(&si.airgroupvalues_map))),
-            ("nProofValues", n(len(&si.proofvalues_map))),
-            ("nStages", n(n_stages)),
             ("nChallenges", n(challenges.len())),
             ("circuitType", n(circuit_type)),
             ("nRoots", n(o.roots.map_or(0, |r| r.0))),
@@ -418,20 +430,15 @@ impl KeyData {
             ("enableInput", n(u64::from(o.enable_input))),
             ("nTrees", n(trees.len())),
             ("CHALLENGES_PER_STAGE", a(&ch)),
-            ("AIR_VALUE_STAGE", a(&stages(&si.airvalues_map))),
             ("AIRGROUP_VALUE_STAGE", a(&stages(&si.airgroupvalues_map))),
             ("L0_TREE_START", a(&s0)),
             ("ROOT_C", a(&root_c)),
             // Offsets of each section in the proof's flat word array.
-            ("proofSize", n(off.size)),
-            ("offAirgroupValues", n(off.of("airgroupvalues"))),
-            ("offAirValues", n(off.of("airvalues"))),
             ("offEvals", n(off.of("evals"))),
             ("offFinal", n(off.of("finalPol"))),
             ("offNonce", n(off.of("nonce"))),
             ("offBetas", n(off.of("betas"))),
             ("offNonces", n(off.of("nonces"))),
-            ("OFF_STAGE_ROOT", a(&off.all((1..=q).map(|s| format!("root{s}"))))),
             ("OFF_L0_VALUES", a(&s0_of("vals"))),
             ("OFF_L0_SIBLINGS", a(&s0_of("siblings"))),
             ("OFF_L0_LAST_LEVELS", a(&s0_of("last_levels"))),
@@ -476,16 +483,50 @@ impl KeyData {
         debug_assert!(fields.iter().map(|f| f.0).eq(FIELDS.iter().copied()));
         Ok(KeyData { suffix, fields })
     }
+
+    /// A multilinear key: the [`N_SHARED`] fields, its stage roots by stage (-1 for one it does not commit) and
+    /// a -1 for the quotient root it has none of.
+    pub fn ml(vk: &MlVerifierKey) -> Result<Self> {
+        let layout = MlProofLayout::new(vk).map_err(|e| anyhow!("{e}"))?;
+        let at = |name: &str| layout.section(name).map_or(-1, |(at, _)| at as i64);
+        if vk.cols_per_stage.first().is_none_or(|&c| c == 0) {
+            bail!("a multilinear key with no stage-1 columns has no root1 to contribute");
+        }
+        let roots = at("stage_roots");
+        let mut committed = 0;
+        let mut stage_root = Vec::new();
+        for &c in &vk.cols_per_stage {
+            stage_root.push(if c == 0 { -1 } else { roots + 4 * committed });
+            committed += i64::from(c > 0);
+        }
+        stage_root.push(-1);
+        let fields = vec![
+            ("proofSize", n(layout.words())),
+            ("nPublics", n(vk.n_publics)),
+            ("nProofValues", n(vk.proofvalue_stages.len())),
+            ("nAirValues", n(vk.airvalue_stages.len())),
+            ("nAirgroupValues", n(vk.airgroupvalue_stages.len())),
+            ("AIR_VALUE_STAGE", a(&vk.airvalue_stages)),
+            ("offAirgroupValues", n(at("airgroup_values"))),
+            ("offAirValues", n(at("air_values"))),
+            ("nStages", n(vk.cols_per_stage.len())),
+            ("OFF_STAGE_ROOT", a(&stage_root)),
+        ];
+        debug_assert!(fields.iter().map(|f| f.0).eq(FIELDS[..N_SHARED].iter().copied()));
+        Ok(KeyData { suffix: String::new(), fields })
+    }
 }
 
-/// The data of the circuit's keys: `function key_<name>(k)` per [`FIELDS`] entry, returning `keys[k]`'s
-/// value (one key: the value; more: one branch per key, the last one unconditional). No keys, no functions.
+/// The data of the circuit's keys: `function key_<name>(k)` per [`FIELDS`] entry every key has, returning
+/// `keys[k]`'s value (one key: the value; more: one branch per key, the last one unconditional). No keys, no
+/// functions.
 pub(crate) fn key_functions(keys: &[KeyData]) -> String {
     let Some((last, rest)) = keys.split_last() else {
         return String::new();
     };
     let mut out = String::new();
-    for (i, name) in FIELDS.iter().enumerate() {
+    let shared = keys.iter().map(|k| k.fields.len()).min().unwrap_or(0);
+    for (i, name) in FIELDS[..shared].iter().enumerate() {
         let mut body = String::new();
         for (k, key) in rest.iter().enumerate() {
             body += &format!("if (k == {k}) {{ return {}; }} ", key.fields[i].1.literal());

@@ -20,7 +20,7 @@ fn library() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("stark2circom/circom_verifier")
 }
 
-fn circom_exec() -> Option<String> {
+pub(super) fn circom_exec() -> Option<String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let exec = root.join("setup/circom").join(if cfg!(target_os = "macos") { "circom_mac" } else { "circom" });
     let have = |cmd: &str, arg: &str| Command::new(cmd).arg(arg).output().is_ok_and(|o| o.status.success());
@@ -34,15 +34,15 @@ fn circom_exec() -> Option<String> {
     Some(exec.to_string_lossy().into_owned())
 }
 
-fn gl_libs() -> Vec<String> {
+pub(super) fn gl_libs() -> Vec<String> {
     ["helper_circuits", "circuits.gl"].map(|l| library().join(l).to_string_lossy().into_owned()).to_vec()
 }
 
 /// A directory of the test's own, removed when dropped.
-struct Scratch(PathBuf);
+pub(super) struct Scratch(pub(super) PathBuf);
 
 impl Scratch {
-    fn new(name: &str) -> Self {
+    pub(super) fn new(name: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("check_templates_{name}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
