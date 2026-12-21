@@ -5,6 +5,8 @@ use alloc::vec::Vec;
 
 use proofman_fields::Goldilocks;
 
+use crate::common::stage1_padded;
+
 use super::{
     boolean_point, check_bus_phase, check_grinds, constraint_weights, eq_eval, gruen_round, interpolate_at,
     kernel_index_of_boundary, ml_transcript, powers, skip_kernel_eval, verifier_sumcheck_round, whir_check, Boundary,
@@ -58,34 +60,19 @@ pub fn verify_air(
     if publics.len() != vk.n_publics as usize || proof_values.len() != vk.proofvalue_stages.len() {
         return Err(MlError::Malformed("public inputs or proof values of another shape".into()));
     }
-    let proof = MlProof::from_flat(vk, words, publics, proof_values)?;
+    let proof = MlProof::from_flat(vk, words, const_root, publics, proof_values)?;
     let ch = ml_transcript(vk, &proof, seed)?;
-    check_air(vk, &proof, const_root, &ch)?;
+    check_air(vk, &proof, &ch)?;
     Ok(proof)
 }
 
 /// The checks of [`verify_air`] on a decoded proof and its replayed transcript.
-fn check_air(
-    vk: &MlVerifierKey,
-    proof: &MlProof,
-    const_root: &[Goldilocks; 4],
-    ch: &MlChallenges,
-) -> Result<(), MlError> {
+fn check_air(vk: &MlVerifierKey, proof: &MlProof, ch: &MlChallenges) -> Result<(), MlError> {
     let cons = &vk.constraints;
-    let has_const_commitment = vk.n_const_cols > 0;
-    let actual = if has_const_commitment { proof.const_root } else { [Goldilocks::new(0); 4] };
-    if actual != *const_root {
-        return Err(MlError::Malformed("const-column commitment does not match the verifying key".into()));
-    }
-    // A custom root is fixed by its publics, as univariate (`stark_verify.hpp`).
-    for (cc, root) in vk.custom_commits.iter().zip(&proof.custom_roots) {
-        if cc.publics.iter().zip(root).any(|(&i, r)| proof.publics.get(i as usize) != Some(r)) {
-            return Err(MlError::Malformed(format!("custom commit '{}' root differs from its publics", cc.name)));
-        }
-    }
-    // Stage-1 air values are base field; contributions bind only coordinate 0.
-    if proof.air_values.iter().zip(&vk.airvalue_stages).any(|(v, &st)| st <= 1 && *v != Ext::from_base(v.value[0])) {
-        return Err(MlError::Malformed("stage-1 air value outside the base field".into()));
+    if stage1_padded(&proof.air_values, &vk.airvalue_stages)
+        || stage1_padded(&proof.airgroup_values, &vk.airgroupvalue_stages)
+    {
+        return Err(MlError::Malformed("a stage-1 value has a non-zero padding limb".into()));
     }
 
     let n = vk.n_bits as usize;
@@ -214,7 +201,7 @@ fn check_air(
     // --- WHIR opening of `Φ̃(u)` over the committed matrices: stages, the fixed one, the custom ones.
     let mut roots: Vec<[Goldilocks; 4]> = proof.stage_roots.clone();
     let mut stage_n_cols: Vec<usize> = vk.cols_per_stage.iter().filter(|&&c| c > 0).map(|&c| c as usize).collect();
-    if has_const_commitment {
+    if vk.n_const_cols > 0 {
         roots.push(proof.const_root);
         stage_n_cols.push(vk.n_const_cols as usize);
     }

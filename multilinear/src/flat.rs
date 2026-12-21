@@ -36,19 +36,19 @@ mod tests {
         let flat = proof.to_flat(&vk).unwrap();
         let layout = MlProofLayout::new(&vk).unwrap();
         assert_eq!(flat.len(), layout.words());
-        let back = MlProof::from_flat(&vk, &flat, publics, &proof.proof_values).unwrap();
+        let back = MlProof::from_flat(&vk, &flat, &proof.const_root, publics, &proof.proof_values).unwrap();
         assert_eq!(bytes(&back), bytes(proof));
         let const_root = if vk.n_const_cols > 0 { proof.const_root } else { [Goldilocks::new(0); 4] };
         verify_air(&vk, &flat, publics, &const_root, seed, &proof.proof_values).expect("the flat proof verifies");
 
-        assert!(MlProof::from_flat(&vk, &flat[1..], publics, &[]).is_err(), "a short proof");
+        assert!(MlProof::from_flat(&vk, &flat[1..], &proof.const_root, publics, &[]).is_err(), "a short proof");
         let (at, _) = layout.section("claims").unwrap();
         let mut bad = flat.clone();
         bad[at] = Goldilocks::ORDER_U64;
-        assert!(MlProof::from_flat(&vk, &bad, publics, &[]).is_err(), "a non-canonical word");
+        assert!(MlProof::from_flat(&vk, &bad, &proof.const_root, publics, &[]).is_err(), "a non-canonical word");
         let mut long = flat.clone();
         long.push(0);
-        assert!(MlProof::from_flat(&vk, &long, publics, &[]).is_err(), "a long proof");
+        assert!(MlProof::from_flat(&vk, &long, &proof.const_root, publics, &[]).is_err(), "a long proof");
         let mut short_round = proof.clone();
         short_round.reduction_round_polys[0].pop();
         assert!(short_round.to_flat(&vk).is_err(), "a proof of another shape");

@@ -191,7 +191,7 @@ ties fibre stage trees with a per-AIR `k₁` on the total, but cuts the widest A
 | Field | Content |
 |---|---|
 | `airgroup_id, air_id, n_bits` | statement |
-| `stage_roots`, `const_root`, `custom_roots` | commitments (§4) |
+| `stage_roots` | commitments (§4); the fixed root is the key's rootC and a custom root its publics, as univariate: neither is in the flat proof |
 | `zerocheck_round_polys` | the skip round (if `l > 0`), then `n−l` Gruen rounds |
 | `bus` | `BusProof` (the GKR layers), if there is a bus |
 | `claims` | one per `claim_pairs` entry: `w̃_col` under its kernel; corner claims are plain trace reads |

@@ -9,10 +9,11 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use proofman_fields::{last_level_nodes, merkle_path_levels, Goldilocks, PrimeField64};
+use proofman_fields::{last_level_nodes, merkle_path_levels, Field, Goldilocks, PrimeField64};
 
 use super::{
-    block_query_counts, fold_schedule, gkr_steps, Ext, MlError, MlProof, MlVerifierKey, WhirBlock, WhirOracleOpening,
+    block_query_counts, fold_schedule, gkr_steps, Ext, MlCustomCommit, MlError, MlProof, MlVerifierKey, WhirBlock,
+    WhirOracleOpening,
 };
 
 /// A section of the flat proof: `dims` row-major, the last one the words of an element (3 for an extension
@@ -69,15 +70,28 @@ impl MlProof {
         Ok(w.words)
     }
 
-    /// The proof `words` (`to_flat`) of an instance of `vk`, with the proof's `publics` and `proof_values`.
+    /// The proof `words` (`to_flat`) of an instance of `vk`, with the proof's `publics` and `proof_values`. The
+    /// fixed and custom roots are not sent, as univariate: `const_root` is the key's, the custom ones are publics.
     pub fn from_flat(
         vk: &MlVerifierKey,
         words: &[u64],
+        const_root: &[Goldilocks; 4],
         publics: &[Goldilocks],
         proof_values: &[Ext],
     ) -> Result<Self, MlError> {
         let mut w = Walker { mode: Mode::Decode, words: words.to_vec(), pos: 0, sections: Vec::new() };
         let mut proof = empty_proof(vk, publics, proof_values);
+        proof.const_root = if vk.n_const_cols > 0 { *const_root } else { [Goldilocks::ZERO; 4] };
+        let root = |cc: &MlCustomCommit| {
+            let r = cc.publics.map(|i| publics.get(i as usize).copied());
+            Some([r[0]?, r[1]?, r[2]?, r[3]?])
+        };
+        proof.custom_roots = vk
+            .custom_commits
+            .iter()
+            .map(root)
+            .collect::<Option<_>>()
+            .ok_or_else(|| MlError::Malformed("a custom commit's root is not among the publics".into()))?;
         walk(vk, &mut proof, &mut w)?;
         if w.pos != words.len() {
             return Err(MlError::Malformed(format!("flat proof of {} words, the layout {}", words.len(), w.pos)));
@@ -263,10 +277,6 @@ fn walk(vk: &MlVerifierKey, p: &mut MlProof, w: &mut Walker) -> Result<(), MlErr
     w.sec("airgroup_values", vec![vk.airgroupvalue_stages.len(), 3], [&mut p.airgroup_values])?;
     w.sec("air_values", vec![vk.airvalue_stages.len(), 3], [&mut p.air_values])?;
     w.sec("stage_roots", vec![committed.count(), 4], [&mut p.stage_roots])?;
-    if has_const {
-        w.one("const_root", &mut p.const_root)?;
-    }
-    w.sec("custom_roots", vec![vk.custom_commits.len(), 4], [&mut p.custom_roots])?;
 
     if vk.bus().is_none() && p.bus.is_some() {
         return Err(MlError::Malformed("a bus phase for an air without a bus".into()));

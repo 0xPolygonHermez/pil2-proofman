@@ -219,7 +219,7 @@ mod tests {
         verify(&ir, &reused, &publics, None, MlSeed::SelfContained, None).expect("reused proof must verify");
     }
 
-    /// A custom commit's root must equal the publics it names, as univariate.
+    /// A custom commit's root is the publics it names, as univariate: other publics fail its openings.
     #[test]
     fn custom_root_bound_to_publics() {
         use crate::pcs::Whir;
@@ -256,6 +256,24 @@ mod tests {
         verify(&ir, &proof, &publics, None, seed, None).expect("verify");
         proof.air_values[0].value[1] = Goldilocks::ONE;
         assert!(verify(&ir, &proof, &publics, None, seed, None).is_err());
+    }
+
+    /// A stage-1 airgroup value is one field element too, as univariate.
+    #[test]
+    fn stage1_airgroup_value_outside_base_field_rejected() {
+        let n_bits = 5;
+        let mut ir = fib_ir(n_bits, test_params());
+        ir.airgroupvalue_stages = vec![1];
+        let (witness, consts, publics) = fib_trace(n_bits);
+        let seed = MlSeed::Global(Ext::from_base(Goldilocks::TWO));
+        let prove = |agv: Ext| {
+            prove_air(&ir, &test_key(&ir), &witness, &consts, None, &[], None, &publics, seed, &[], &[agv], &[])
+                .expect("prove")
+        };
+        verify(&ir, &prove(Ext::from_base(Goldilocks::TWO)), &publics, None, seed, None).expect("verify");
+        // proven as sent: only the encoding check refuses it
+        let padded = Ext::from_array(&[Goldilocks::TWO, Goldilocks::ZERO, Goldilocks::ONE]);
+        assert!(verify(&ir, &prove(padded), &publics, None, seed, None).is_err());
     }
 
     #[test]
@@ -607,13 +625,9 @@ mod tests {
         let vk = proof.const_root;
         verify(&ir, &proof, &publics, Some(&vk), MlSeed::SelfContained, None).expect("verify with its verkey");
 
+        // The root is the key's, not the proof's: under another key the openings fail.
         let mut other = vk;
         other[0] += Goldilocks::ONE;
         assert!(verify(&ir, &proof, &publics, Some(&other), MlSeed::SelfContained, None).is_err());
-
-        // Forging the root to the expected key breaks the openings instead.
-        let mut forged = proof.clone();
-        forged.const_root = other;
-        assert!(verify(&ir, &forged, &publics, Some(&other), MlSeed::SelfContained, None).is_err());
     }
 }
