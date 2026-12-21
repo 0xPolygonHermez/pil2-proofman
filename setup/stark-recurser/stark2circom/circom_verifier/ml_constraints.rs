@@ -11,6 +11,7 @@ use proofman_common::{ml_ev_cols, StarkInfo};
 use proofman_verifier::multilinear::{challenge_ids_for_stage, Boundary, ClaimIndex, MlRootLayout, MlVerifierKey};
 
 use super::constraint_roots::constraint_roots;
+use super::lib_params::KeyData;
 
 /// The passes, in `Ml<Pass>RootsAt` names.
 const PASSES: [&str; 2] = ["Constraints", "Scalar"];
@@ -151,8 +152,13 @@ pub(crate) fn ml_constraint_templates(
     Ok(out)
 }
 
-/// `template Ml<Pass>RootsAt(k)` of each pass: key `k`'s `MlRoots{suffix}{Pass}`, `suffixes[k]` its suffix.
-pub(crate) fn ml_key_dispatch(suffixes: &[String]) -> String {
+/// `template Ml<Pass>RootsAt(k)` of each pass over the multilinear keys among `keys` (none: nothing): key `k`'s
+/// `MlRoots{suffix}{Pass}`.
+pub(crate) fn ml_key_dispatch(keys: &[KeyData]) -> String {
+    let ml: Vec<(usize, &KeyData)> = keys.iter().enumerate().filter(|(_, key)| key.ml).collect();
+    if ml.is_empty() {
+        return String::new();
+    }
     let sizes = ["key_nConstraints(k) + 2 * key_nBusTerms(k)", "2 * key_nScalarTerms(k)"];
     let mut out = String::new();
     for (pass, size) in PASSES.iter().zip(sizes) {
@@ -166,14 +172,11 @@ pub(crate) fn ml_key_dispatch(suffixes: &[String]) -> String {
              signal input airgroupvalues[nonEmpty(key_nAirgroupValues(k))][3];\n    \
              signal output roots[{size}][3];\n\n"
         );
-        for (k, s) in suffixes.iter().enumerate() {
+        for &(k, key) in &ml {
+            let s = &key.suffix;
             let call =
                 format!("roots <== MlRoots{s}{pass}()(claims, ch2, publics, proofvalues, airvalues, airgroupvalues);");
-            out += &if suffixes.len() == 1 {
-                format!("    {call}\n")
-            } else {
-                format!("    if (k == {k}) {{ {call} }}\n")
-            };
+            out += &if keys.len() == 1 { format!("    {call}\n") } else { format!("    if (k == {k}) {{ {call} }}\n") };
         }
         out += "}\n";
     }

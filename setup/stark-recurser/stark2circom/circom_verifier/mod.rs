@@ -20,7 +20,6 @@ pub(crate) mod lib_params;
 pub(crate) mod constraint_roots;
 pub(crate) mod lib_gl;
 pub(crate) mod lib_ml;
-#[allow(dead_code)] // StarkVerifierML (Task 9) wires it into the setup
 pub(crate) mod ml_constraints;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -81,7 +80,8 @@ pub fn gen_stark_verifier(
 }
 
 /// The main's access to the keys it verifies, key `k` being `keys[k]`: their data `key_<name>(k)` and,
-/// for GL keys, `ConstraintRootsAt(k)` (a BN128 key's `ConstraintEval` is called directly).
+/// for GL keys, `ConstraintRootsAt(k)` (a BN128 key's `ConstraintEval` is called directly) or, for multilinear
+/// ones, `Ml<Pass>RootsAt(k)`.
 pub fn key_dispatch(keys: &[KeyData], gl: bool) -> String {
     if keys.is_empty() {
         return String::new();
@@ -90,7 +90,9 @@ pub fn key_dispatch(keys: &[KeyData], gl: bool) -> String {
         "// The data of the keys this circuit verifies (lib_params.rs): key_<name>(k) is key k's <name>.\n",
     );
     out += &lib_params::key_functions(keys);
-    if gl {
+    out += &ml_constraints::ml_key_dispatch(keys);
+    let uni: Vec<(usize, &KeyData)> = keys.iter().enumerate().filter(|(_, key)| !key.ml).collect();
+    if gl && !uni.is_empty() {
         out += "
 // Key k's constraints at xi.
 template ConstraintRootsAt(k) {
@@ -109,12 +111,11 @@ template ConstraintRootsAt(k) {
             )
         };
         // One key: its roots; more: one branch per key.
-        match keys {
-            [key] => out += &format!("    {}\n", call(&key.suffix)),
-            _ => {
-                for (k, key) in keys.iter().enumerate() {
-                    out += &format!("    if (k == {k}) {{ {} }}\n", call(&key.suffix));
-                }
+        if keys.len() == 1 {
+            out += &format!("    {}\n", call(&keys[0].suffix));
+        } else {
+            for (k, key) in uni {
+                out += &format!("    if (k == {k}) {{ {} }}\n", call(&key.suffix));
             }
         }
         out += "}\n";

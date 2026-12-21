@@ -1,20 +1,60 @@
-//! A multilinear key's data past the shared prefix ([`ML_FIELDS`], emitted by `KeyData::ml`): its shape, the bus and
-//! WHIR schedules, the grinding bits per site and where each section of its flat proof (`MlProofLayout`) starts.
-//! Names a univariate key also has keep its meaning; an offset is -1 for a section the key's proof has none of.
+//! The multilinear verifier of one key ([`gen_stark_verifier_ml`]): its constraints (`MlRoots<sfx><Pass>`) and its
+//! data past the shared prefix ([`ML_FIELDS`], emitted by `KeyData::ml`): its shape, the bus and WHIR schedules, the
+//! grinding bits per site and where each section of its flat proof (`MlProofLayout`) starts. Names a univariate key
+//! also has keep its meaning; an offset is -1 for a section the key's proof has none of. Everything else is the static
+//! `StarkVerifierML(k)` (`helper_circuits/verifier/ml/ml_verifier.circom`).
 
 use anyhow::{anyhow, bail, Result};
+use proofman_common::hash_family::HashFamily;
+use proofman_common::load_ml_key;
+use serde_json::Value;
 use proofman_verifier::multilinear::{
     block_fiber_bits, block_query_counts, challenge_ids_for_stage, fold_schedule, gkr_steps, KernelSpec, MlProofLayout,
     MlVerifierKey,
 };
 
-use super::lib_params::{a, n, Val};
+use super::lib_gl::key_suffix;
+use super::lib_params::{a, n, parse_stark_info, KeyData, KeyOpts, Val};
+use super::ml_constraints::ml_constraint_templates;
+use super::{KeyVerifier, Pil2CircomOptions};
+
+/// Generate the multilinear verifier constraints and data of a starkinfo and its `mlverifier.json`.
+#[cfg_attr(not(test), allow(dead_code))] // the setup calls it from Task 11 (recursion)
+pub(crate) fn gen_stark_verifier_ml(
+    const_root: Option<&[String; 4]>,
+    si: &Value,
+    mlverifier: &Value,
+    opts: &Pil2CircomOptions,
+) -> Result<KeyVerifier> {
+    let sfx = key_suffix(si);
+    let info = parse_stark_info(si)?;
+    let vk = load_ml_key(&info, &mlverifier.to_string()).map_err(|e| anyhow!("{e}"))?;
+    let roots = ml_constraint_templates(&sfx, &info, mlverifier, &vk)?;
+    let o = KeyOpts {
+        verkey_input: opts.verkey_input,
+        enable_input: opts.enable_input,
+        const_root: const_root.cloned(),
+        ..Default::default()
+    };
+    let data = KeyData::ml(&vk, &o, sfx)?;
+    let family = match opts.hash {
+        HashFamily::Blake3 => "blake3",
+    };
+    let circom = format!(
+        "pragma circom 2.1.0;\npragma custom_templates;\n\ninclude \"verifier/family_ml_{family}.circom\";\n{roots}"
+    );
+    Ok(KeyVerifier { circom, data })
+}
 
 /// The names [`ml_fields`] emits, in order.
 pub(crate) const ML_FIELDS: &[&str] = &[
     // Shape.
     "nBits",
     "circuitType",
+    // How the circuit takes the key: rootC as an input or ROOT_C, and an enable input (as a univariate key).
+    "verkeyInput",
+    "enableInput",
+    "ROOT_C",
     "arity",
     "lastLevels",
     "nStage2Challenges",
@@ -89,7 +129,11 @@ pub(crate) fn offset(layout: &MlProofLayout, name: &str) -> i64 {
 }
 
 /// The [`ML_FIELDS`] of `vk`, whose flat proof is `layout`.
-pub(crate) fn ml_fields(vk: &MlVerifierKey, layout: &MlProofLayout) -> Result<Vec<(&'static str, Val)>> {
+pub(crate) fn ml_fields(vk: &MlVerifierKey, layout: &MlProofLayout, o: &KeyOpts) -> Result<Vec<(&'static str, Val)>> {
+    // verify_air refuses these
+    if vk.n_stages() != 1 || vk.params.n_ood_samples != 1 {
+        bail!("a multilinear key with {} stages and {} OOD samples", vk.n_stages(), vk.params.n_ood_samples);
+    }
     let off = |name: &str| n(offset(layout, name));
     let offs = |r: std::ops::Range<usize>, name: fn(usize) -> String| {
         a(&r.map(|i| offset(layout, &name(i))).collect::<Vec<_>>())
@@ -123,6 +167,9 @@ pub(crate) fn ml_fields(vk: &MlVerifierKey, layout: &MlProofLayout) -> Result<Ve
     let fields = vec![
         ("nBits", n(nb)),
         ("circuitType", n(vk.circuit_type)),
+        ("verkeyInput", n(u64::from(o.verkey_input))),
+        ("enableInput", n(u64::from(o.enable_input))),
+        ("ROOT_C", a(&o.const_root.clone().unwrap_or_else(|| ["0".into(), "0".into(), "0".into(), "0".into()]))),
         ("arity", n(params.hash.arity())),
         ("lastLevels", n(params.last_level_verification)),
         ("nStage2Challenges", n(challenge_ids_for_stage(vk, 2).count())),

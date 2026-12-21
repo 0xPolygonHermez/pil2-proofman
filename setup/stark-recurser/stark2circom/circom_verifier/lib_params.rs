@@ -185,6 +185,8 @@ pub(crate) struct KeyOpts {
 #[derive(Debug)]
 pub struct KeyData {
     pub(crate) suffix: String,
+    /// A multilinear key (`StarkVerifierML`, its roots through `Ml<Pass>RootsAt`).
+    pub(crate) ml: bool,
     pub(crate) fields: Vec<(&'static str, Val)>,
 }
 
@@ -481,12 +483,12 @@ impl KeyData {
             ("STIR_GRINDING_BITS", a(&st(stir.map(|s| &s.grinding_bits_queries)))),
         ];
         debug_assert!(fields.iter().map(|f| f.0).eq(FIELDS.iter().copied()));
-        Ok(KeyData { suffix, fields })
+        Ok(KeyData { suffix, ml: false, fields })
     }
 
     /// A multilinear key: the [`N_SHARED`] fields (its stage roots by stage, -1 for one it does not commit, and a -1
     /// for the quotient root it has none of), then its own ([`super::lib_ml::ML_FIELDS`]).
-    pub fn ml(vk: &MlVerifierKey) -> Result<Self> {
+    pub(crate) fn ml(vk: &MlVerifierKey, o: &KeyOpts, suffix: String) -> Result<Self> {
         let layout = MlProofLayout::new(vk).map_err(|e| anyhow!("{e}"))?;
         let at = |name: &str| super::lib_ml::offset(&layout, name);
         if vk.cols_per_stage.first().is_none_or(|&c| c == 0) {
@@ -513,8 +515,8 @@ impl KeyData {
             ("OFF_STAGE_ROOT", a(&stage_root)),
         ];
         debug_assert!(fields.iter().map(|f| f.0).eq(FIELDS[..N_SHARED].iter().copied()));
-        fields.extend(super::lib_ml::ml_fields(vk, &layout)?);
-        Ok(KeyData { suffix: String::new(), fields })
+        fields.extend(super::lib_ml::ml_fields(vk, &layout, o)?);
+        Ok(KeyData { suffix, ml: true, fields })
     }
 }
 
@@ -552,7 +554,7 @@ mod tests {
     use super::*;
 
     fn key(fields: &[(&'static str, u64)]) -> KeyData {
-        KeyData { suffix: String::new(), fields: fields.iter().map(|&(name, v)| (name, n(v))).collect() }
+        KeyData { suffix: String::new(), ml: false, fields: fields.iter().map(|&(name, v)| (name, n(v))).collect() }
     }
 
     /// Each key answers its own names; a key without one fails to compile instead of reading another's.

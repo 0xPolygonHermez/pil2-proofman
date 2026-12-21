@@ -53,7 +53,7 @@ pub(super) fn env_basic_proofs() -> (String, BasicProofs) {
 fn key_data(base: &str, si: &StarkInfo, si_json: &Value, multilinear: bool) -> KeyData {
     if multilinear {
         let vk = load_ml_key(si, &std::fs::read_to_string(format!("{base}.mlverifier.json")).unwrap()).unwrap();
-        KeyData::ml(&vk).unwrap()
+        KeyData::ml(&vk, &Default::default(), String::new()).unwrap()
     } else {
         KeyData::new(
             &parse_stark_info(si_json).unwrap(),

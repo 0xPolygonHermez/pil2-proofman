@@ -19,8 +19,13 @@ use proofman_verifier::multilinear::{
 use super::basic_values_tests::{env_basic_proofs, BasicProof};
 use super::tests::{circom_exec, gl_libs, Scratch};
 use super::witness::{compile, Backend, Circom, Compiled};
-use crate::stark2circom::circom_verifier::lib_params::{key_functions, KeyData};
+use crate::stark2circom::circom_verifier::lib_params::{key_functions, KeyData, KeyOpts};
 use crate::stark2circom::circom_verifier::ml_constraints::{ml_constraint_templates, ml_key_dispatch};
+
+/// `vk`'s data as a key of its own (no suffix, its fixed root and enable not inputs).
+fn ml_key(vk: &MlVerifierKey) -> KeyData {
+    KeyData::ml(vk, &KeyOpts::default(), String::new()).unwrap()
+}
 
 /// The template's single-challenge outputs.
 const SCALARS: [&str; 6] = ["gkrMu", "alpha", "beta", "skipGamma", "gamma", "delta"];
@@ -73,7 +78,7 @@ fn transcript_circuit(
         let dims = if SCALARS.contains(name) { String::new() } else { format!("[{}]", v.len().max(1)) };
         body += &format!("    signal output {name}{dims}[3] <== t.{name};\n");
     }
-    let key = KeyData::ml(vk).unwrap();
+    let key = ml_key(vk);
     let main = format!(
         "pragma circom 2.1.0;\npragma custom_templates;\ninclude \"hash/blake3/pow.circom\";\n\
          include \"verifier/transcript_blake3.circom\";\ninclude \"verifier/ml/transcript.circom\";\n{}\
@@ -164,7 +169,7 @@ struct MlAirs {
     gc: Ext,
     airs: Vec<(usize, usize, MlVerifierKey, MlProof)>,
     /// Per air its starkinfo and `mlverifier.json`, what the constraint templates are generated from.
-    sources: Vec<(StarkInfo, serde_json::Value)>,
+    sources: Vec<(StarkInfo, serde_json::Value, serde_json::Value)>,
     proof_values: Vec<Ext>,
 }
 
@@ -184,7 +189,8 @@ fn env_ml_airs() -> MlAirs {
         let root_c: [u64; 4] = serde_json::from_str(&read("verkey.json")).unwrap();
         let proof = MlProof::from_flat(&vk, words, &root_c.map(Goldilocks::new), &publics, &[]).unwrap();
         airs.push((ag, air, vk, proof));
-        sources.push((si, serde_json::from_str(&read("mlverifier.json")).unwrap()));
+        let si_json = serde_json::from_str(&read("starkinfo.json")).unwrap();
+        sources.push((si, serde_json::from_str(&read("mlverifier.json")).unwrap(), si_json));
     }
     let stages = airs.first().map_or_else(Vec::new, |a| a.2.proofvalue_stages.iter().map(|&s| u64::from(s)).collect());
     let packed: Vec<Goldilocks> = proofs.proof_values.iter().copied().map(Goldilocks::new).collect();
@@ -475,7 +481,7 @@ fn ml_gkr_matches_native() {
              g.gkrRho <== t.gkrRho;\n    g.gkrMus <== t.gkrMus;\n    g.gkrMu <== t.gkrMu;\n    g.enable <== e;\n    \
              signal output termWeights[{}][3] <== g.termWeights;\n    signal output target[3] <== g.target;\n}}\n\
              component main = Main();\n",
-            key_functions(std::slice::from_ref(&KeyData::ml(&vk).unwrap())),
+            key_functions(std::slice::from_ref(&ml_key(&vk))),
             bus.n_terms,
         );
         let stem = format!("gkr_{ag}_{air}");
@@ -590,7 +596,7 @@ fn ml_reduction_matches_native() {
              component r = MlReduction(0);\n    r.proof <== proof;\n    r.gamma <== t.gamma;\n    r.u <== t.u;\n    \
              r.skipGamma <== t.skipGamma;\n    r.lambdaX <== t.lambdaX;\n    r.enable <== e;\n}}\n\
              component main = Main();\n",
-            key_functions(std::slice::from_ref(&KeyData::ml(&vk).unwrap())),
+            key_functions(std::slice::from_ref(&ml_key(&vk))),
         );
         let stem = format!("red_{ag}_{air}");
         let c = compile(&Circom { exec: &exec, libs: &gl_libs() }, &dir.0, &stem, &main, "goldilocks", Backend::Wasm)
@@ -637,9 +643,9 @@ fn final_check_circuit(dir: &Path, stem: &str, si: &StarkInfo, ml: &serde_json::
          f.ch2 <== t.ch2;\n    f.r <== t.r;\n    f.alpha <== t.alpha;\n    f.beta <== t.beta;\n    \
          f.skipGamma <== t.skipGamma;\n    f.lambdaX <== t.lambdaX;\n    f.gkrMu <== t.gkrMu;\n    f.enable <== e;\n{gkr}}}\n\
          component main = Main();\n",
-        key_functions(std::slice::from_ref(&KeyData::ml(vk).unwrap())),
+        key_functions(std::slice::from_ref(&ml_key(vk))),
         ml_constraint_templates("", si, ml, vk).unwrap(),
-        ml_key_dispatch(&[String::new()]),
+        ml_key_dispatch(std::slice::from_ref(&ml_key(vk))),
     );
     compile(&Circom { exec: &exec, libs: &gl_libs() }, dir, stem, &main, "goldilocks", Backend::Wasm)
         .unwrap_or_else(|e| panic!("{stem}: {e:#}"))
@@ -665,7 +671,7 @@ fn ml_final_check_matches_native() {
     }
     let env = env_ml_airs();
     let dir = Scratch::new("ml_final_check");
-    for ((ag, air, vk, proof), (si, ml)) in env.airs.iter().zip(&env.sources) {
+    for ((ag, air, vk, proof), (si, ml, _)) in env.airs.iter().zip(&env.sources) {
         let (vk, proof) = regrind(vk, proof, env.gc, 0);
         let stem = format!("fc_{ag}_{air}");
         let c = final_check_circuit(&dir.0, &stem, si, ml, &vk);
@@ -741,7 +747,7 @@ fn ml_scalar_terms_match_native() {
     }
     let env = env_ml_airs();
     let dir = Scratch::new("ml_scalar_terms");
-    let ((ag, air, _, proof), (si, ml)) =
+    let ((ag, air, _, proof), (si, ml, _)) =
         env.airs.iter().zip(&env.sources).find(|((_, _, vk, _), _)| vk.bus().is_some()).expect("an air with a bus");
     // the proof as proven: verify_air also opens WHIR, which a regrind breaks
     let cases: [(&[(u64, u64)], bool); 4] =
@@ -889,7 +895,7 @@ fn ml_whir_matches_native() {
              w.u <== t.u;\n    w.whirAlpha <== t.whirAlpha;\n    w.whirOod <== t.whirOod;\n    \
              w.whirQueries <== t.whirQueries;\n    w.whirGamma <== t.whirGamma;\n    w.tail <== t.tail;\n    \
              w.enable <== e;\n}}\ncomponent main = Main();\n",
-            key_functions(std::slice::from_ref(&KeyData::ml(vk).unwrap())),
+            key_functions(std::slice::from_ref(&ml_key(vk))),
         );
         let stem = format!("whir_{ag}_{air}");
         let c = compile(&Circom { exec: &exec, libs: &gl_libs() }, &dir.0, &stem, &main, "goldilocks", Backend::Wasm)
@@ -971,6 +977,83 @@ fn ml_whir_matches_native() {
             "[{ag}:{air}] WHIR matches ({} blocks; refused: {})",
             last + 1,
             bad.iter().map(|b| b.0).collect::<Vec<_>>().join(", ")
+        );
+    }
+}
+
+/// `StarkVerifierML(0)` as the setup generates it (`gen_stark_verifier_ml`, `key_dispatch`), with `StarkVerifierGL`'s
+/// inputs: each multilinear air's proof passes, and one word changed in any section of the flat proof is refused, by the
+/// circuit and by `verify_air` alike.
+#[test]
+#[ignore = "needs PIL2_PROVING_KEY and PIL2_BASIC_PROOFS"]
+fn ml_verifier_matches_native() {
+    use crate::stark2circom::circom_verifier::lib_ml::gen_stark_verifier_ml;
+    use crate::stark2circom::circom_verifier::{key_dispatch, Pil2CircomOptions};
+    use proofman_verifier::multilinear::MlProofLayout;
+    let Some(exec) = circom_exec() else { return };
+    let env = env_ml_airs();
+    let dir = Scratch::new("ml_verifier");
+    for ((ag, air, vk, proof), (_, ml, si)) in env.airs.iter().zip(&env.sources) {
+        let root = proof.const_root.map(|g| g.as_canonical_u64().to_string());
+        let v = gen_stark_verifier_ml(Some(&root), si, ml, &Pil2CircomOptions::default()).unwrap();
+        let main = format!(
+            "{}\n{}\ntemplate Main() {{\n    signal input proof[key_proofSize(0)];\n    \
+             signal input publics[key_nPublics(0)];\n    signal input proofvalues[key_nProofValues(0)][3];\n    \
+             signal input globalChallenge[3];\n    signal output rootC[4];\n    component v = StarkVerifierML(0);\n    \
+             v.proof <== proof;\n    v.publics <== publics;\n    v.proofvalues <== proofvalues;\n    \
+             v.globalChallenge <== globalChallenge;\n    rootC <== v.rootC;\n}}\ncomponent main = Main();\n",
+            v.circom,
+            key_dispatch(std::slice::from_ref(&v.data), true),
+        );
+        let stem = format!("mlv_{ag}_{air}");
+        let c = compile(&Circom { exec: &exec, libs: &gl_libs() }, &dir.0, &stem, &main, "goldilocks", Backend::Wasm)
+            .unwrap_or_else(|e| panic!("{stem}: {e:#}"));
+        let with = |words: &[u64]| {
+            let mut v: serde_json::Value = serde_json::from_str(&input(words, &env.publics, env.gc)).unwrap();
+            v.as_object_mut().unwrap().remove("enable");
+            if !env.proof_values.is_empty() {
+                v["proofvalues"] = ext_json(&env.proof_values);
+            }
+            v.to_string()
+        };
+        let native = |words: &[u64]| {
+            verify_air(vk, words, &env.publics, &proof.const_root, MlSeed::Global(env.gc), &env.proof_values)
+        };
+        let words = proof.to_flat(vk).unwrap();
+        native(&words).unwrap_or_else(|e| panic!("[{ag}:{air}] native: {e}"));
+        let w: Vec<Goldilocks> =
+            c.witness(&with(&words), &stem).unwrap_or_else(|e| panic!("[{ag}:{air}] the real proof: {e:#}"));
+        for (e, r) in proof.const_root.iter().enumerate() {
+            assert_eq!(w[c.wire(&format!("rootC[{e}]")).unwrap()], *r, "[{ag}:{air}] rootC");
+        }
+
+        let layout = MlProofLayout::new(vk).unwrap();
+        let mut at = 0;
+        let mut flipped = Vec::new();
+        for s in &layout.sections {
+            let n = s.words();
+            if n > 0 {
+                let mut bad = words.clone();
+                // the section's last word: a field element moved by one (kept canonical), a nonce by one
+                let i = at + n - 1;
+                bad[i] = if s.field { (bad[i] + 1) % Goldilocks::ORDER_U64 } else { bad[i].wrapping_add(1) };
+                assert!(native(&bad).is_err(), "[{ag}:{air}] {}: native accepts", s.name);
+                assert!(
+                    c.witness::<Goldilocks>(&with(&bad), "bad").is_err(),
+                    "[{ag}:{air}] {}: circuit accepts",
+                    s.name
+                );
+                flipped.push(s.name.as_str());
+            }
+            at += n;
+        }
+        eprintln!(
+            "[{ag}:{air}] verifier matches (const {}, custom {}, air values {}; {} sections refused: {})",
+            vk.n_const_cols,
+            vk.custom_commits.len(),
+            vk.airvalue_stages.len(),
+            flipped.len(),
+            flipped.join(" ")
         );
     }
 }
