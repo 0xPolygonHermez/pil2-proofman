@@ -25,6 +25,7 @@ pub(crate) const ML_FIELDS: &[&str] = &[
     "MATRIX_COLS",
     "nCustom",
     "CUSTOM_ROOT_PUBLICS",
+    "AIRGROUP_VALUE_STAGE",
     // The bus: its terms (0 without a bus) and GKR steps (sumcheck rounds, arity bits).
     "nBusTerms",
     "nGkrSteps",
@@ -110,6 +111,7 @@ pub(crate) fn ml_fields(vk: &MlVerifierKey, layout: &MlProofLayout) -> Result<Ve
         ("MATRIX_COLS", a(&matrix_cols)),
         ("nCustom", n(vk.custom_commits.len())),
         ("CUSTOM_ROOT_PUBLICS", a(&vk.custom_commits.iter().flat_map(|c| c.publics).collect::<Vec<_>>())),
+        ("AIRGROUP_VALUE_STAGE", a(&vk.airgroupvalue_stages)),
         ("nBusTerms", n(bus.as_ref().map_or(0, |b| b.n_terms))),
         ("nGkrSteps", n(steps.len())),
         ("GKR_ROUNDS", a(&steps.iter().map(|s| s.0).collect::<Vec<_>>())),

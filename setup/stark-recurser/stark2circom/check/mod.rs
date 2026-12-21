@@ -29,6 +29,8 @@ mod basic_values_tests;
 #[cfg(test)]
 mod data_tests;
 #[cfg(test)]
+mod ml_tests;
+#[cfg(test)]
 mod query_bits_tests;
 #[cfg(test)]
 mod tests;

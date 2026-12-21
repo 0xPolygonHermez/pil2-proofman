@@ -20,25 +20,33 @@ use crate::stark2circom::circuit_templates::vadcop_inputs::vadcop_data;
 
 // proofman's `BasicProofs`, as `basic_proofs.bin` holds it after its magic (bincode reads by position).
 #[derive(Deserialize)]
-enum BasicProof {
+pub(super) enum BasicProof {
     Univariate(Vec<u64>),
     Multilinear(Vec<u64>),
 }
 
 #[derive(Deserialize)]
-struct Instance {
-    airgroup_id: usize,
-    air_id: usize,
-    proof: BasicProof,
+pub(super) struct Instance {
+    pub airgroup_id: usize,
+    pub air_id: usize,
+    pub proof: BasicProof,
 }
 
 #[derive(Deserialize)]
-struct BasicProofs {
+pub(super) struct BasicProofs {
     _hash: String,
-    _publics: Vec<u64>,
+    pub publics: Vec<u64>,
     _proof_values: Vec<u64>,
-    _global_challenge: [u64; 3],
-    instances: Vec<Instance>,
+    pub global_challenge: [u64; 3],
+    pub instances: Vec<Instance>,
+}
+
+/// The proving key and the basic proofs the env names (`PIL2_PROVING_KEY`, `PIL2_BASIC_PROOFS`).
+pub(super) fn env_basic_proofs() -> (String, BasicProofs) {
+    let pk = std::env::var("PIL2_PROVING_KEY").expect("set PIL2_PROVING_KEY");
+    let bytes = std::fs::read(std::env::var("PIL2_BASIC_PROOFS").expect("set PIL2_BASIC_PROOFS")).unwrap();
+    assert_eq!(&bytes[..8], b"BASICP02", "not a basic proofs file");
+    (pk, bincode::serde::decode_from_slice(&bytes[8..], bincode::config::standard()).unwrap().0)
 }
 
 /// The key data of the air at `base`, from the same files the setup reads.
@@ -61,10 +69,7 @@ fn key_data(base: &str, si: &StarkInfo, si_json: &Value, multilinear: bool) -> K
 #[ignore = "needs PIL2_PROVING_KEY and PIL2_BASIC_PROOFS"]
 fn basic_values_are_the_native_contribution() {
     let Some(exec) = circom_exec() else { return };
-    let pk = std::env::var("PIL2_PROVING_KEY").expect("set PIL2_PROVING_KEY");
-    let bytes = std::fs::read(std::env::var("PIL2_BASIC_PROOFS").expect("set PIL2_BASIC_PROOFS")).unwrap();
-    assert_eq!(&bytes[..8], b"BASICP02", "not a basic proofs file");
-    let proofs: BasicProofs = bincode::serde::decode_from_slice(&bytes[8..], bincode::config::standard()).unwrap().0;
+    let (pk, proofs) = env_basic_proofs();
     let gi: Value =
         serde_json::from_str(&std::fs::read_to_string(Path::new(&pk).join("pilout.globalInfo.json")).unwrap()).unwrap();
     let hash = MlHashFamily::from_id(gi["hash"].as_str().unwrap()).unwrap();
