@@ -516,7 +516,7 @@ template StirVerifyRounds(arity, lastLevels, stirM, STIR_LOG_DOMAIN_SIZES, STIR_
         var vo = stir_valsOff(STIR_NUM_QUERIES, STIR_FOLDING_FACTORS, r);
 
         if (r > 0) {
-            qb[r] = QueryBits(t, logL, STIR_GRINDING_BITS[r], 1);
+            qb[r] = QueryBits(t, logL, STIR_GRINDING_BITS[r]);
             qb[r].challenge <== ldt[ldt_query(1, M, r)];
             qb[r].nonce <== nonces[r];
             qb[r].enable <== enable;

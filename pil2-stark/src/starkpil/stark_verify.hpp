@@ -266,7 +266,7 @@ bool starkVerify(json jproof, StarkInfo& starkInfo, const ConstraintDag& dag, st
         return true;
     };
     auto checkGrinding = [](const uint64_t *c, uint64_t nonce, uint32_t grindingBits) {
-        if (grindingBits == 0) return true;
+        if (grindingBits == 0) return nonce == 0;   // the nonce feeds the query positions
         constexpr uint32_t W = 8;
         Goldilocks::Element result[W];
         Goldilocks::Element x[W] = {};
@@ -321,8 +321,9 @@ bool starkVerify(json jproof, StarkInfo& starkInfo, const ConstraintDag& dag, st
     x[0] = challenge[0]; x[1] = challenge[1]; x[2] = challenge[2];
     x[3] = nonce;
     runGrindingPermute(result, x);
-    if (starkInfo.starkStruct.grindingBitsQueries > 0 &&   // 1 << 64 is UB; 0 bits checks nothing
-        Goldilocks::toU64(result[0]) >= (1ULL << (64 - starkInfo.starkStruct.grindingBitsQueries))) {
+    // At 0 bits only nonce 0 (the nonce feeds the query positions; 1 << 64 is UB).
+    if (starkInfo.starkStruct.grindingBitsQueries == 0 ? Goldilocks::toU64(nonce) != 0
+        : Goldilocks::toU64(result[0]) >= (1ULL << (64 - starkInfo.starkStruct.grindingBitsQueries))) {
         zklog.error("starkVerify: PoW verification failed");
         return false;
     }

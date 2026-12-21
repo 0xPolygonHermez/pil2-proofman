@@ -145,13 +145,9 @@ pub fn check_grinds(grinds: &[Grind], hash: MlHashFamily) -> Result<(), MlError>
     }
 }
 
-/// A canonical nonce passing [`pow_ok`]; at 0 bits only nonce 0.
+/// A canonical nonce passing [`pow_ok`] (at 0 bits only nonce 0).
 fn nonce_ok(c: &Ext, nonce: u64, bits: u32, hash: MlHashFamily) -> bool {
-    if bits == 0 {
-        nonce == 0
-    } else {
-        nonce < Goldilocks::ORDER_U64 && pow_ok(c, nonce, bits, hash)
-    }
+    nonce < Goldilocks::ORDER_U64 && pow_ok(c, nonce, bits, hash)
 }
 
 /// The univariate grinding check ([`grinding_ok`]) with the family's width-8 hash.

@@ -11,8 +11,8 @@ include "proof_shape.circom";
     query word; `TranscriptWordBits` (the field's bitify) splits a word.
 */
 
-// nQueries indices of nBits bits from a fresh transcript over challenge (and nonce), proof of work first.
-template QueryBits(nQueries, nBits, powBits, withNonce) {
+// nQueries indices of nBits bits from a fresh transcript over challenge and nonce, proof of work first.
+template QueryBits(nQueries, nBits, powBits) {
     signal input challenge[3];
     signal input nonce;
     signal input {binary} enable;
@@ -24,16 +24,19 @@ template QueryBits(nQueries, nBits, powBits, withNonce) {
         pow[0].challengeFRIQueries <== challenge;
         pow[0].nonce <== nonce;
         pow[0].enable <== enable;
+    } else {
+        // the nonce feeds the indices: at 0 bits only nonce 0
+        enable * nonce === 0;
     }
 
-    var nIn = withNonce == 1 ? 4 : 3;
+    var nIn = 4;
     var wb = tr_wordBits();
     var totalBits = nQueries * nBits;
     var nFields = (totalBits - 1) \ wb + 1;
     var ops[4] = [0, nIn, 1, nFields];
     component tr = TranscriptEngine(nIn, nFields, 2, ops);
     for (var i = 0; i < 3; i++) { tr.in[i] <== challenge[i]; }
-    if (withNonce == 1) { tr.in[3] <== nonce; }
+    tr.in[3] <== nonce;
 
     // wb bits from each word but the last, the remainder from that one.
     signal {binary} n2b[nFields][wb + 1];
@@ -274,5 +277,5 @@ template StarkVerifierTranscript(nStages, nPublics, nAirValues, nAirgroupValues,
     vf[0] <== challenges[nChallenges - 2];
     vf[1] <== challenges[nChallenges - 1];
 
-    queriesL0 <== QueryBits(nQueries, STEPS[0], powBits, stir == 1 || powBits > 0 ? 1 : 0)(ldt[ldt_query(stir, nFoldTrees, 0)], nonce, enable);
+    queriesL0 <== QueryBits(nQueries, STEPS[0], powBits)(ldt[ldt_query(stir, nFoldTrees, 0)], nonce, enable);
 }

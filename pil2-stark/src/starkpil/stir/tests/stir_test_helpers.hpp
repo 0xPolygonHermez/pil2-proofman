@@ -18,7 +18,7 @@ using Proof = StirProof<Goldilocks::Element>;
 // [c_0, c_1, c_2, nonce, 0, 0, 0, 0] and require the first output limb below 2^{64−grindingBits}.
 inline bool powOk(const uint64_t *challenge, uint64_t nonce, uint32_t grindingBits)
 {
-    if (grindingBits == 0) return true;   // 1 << 64 is UB below, and zero bits means no work to check
+    if (grindingBits == 0) return nonce == 0;   // the nonce feeds the query positions (and 1 << 64 is UB)
 
     Goldilocks::Element in[8], out[8];
     std::memset(in, 0, sizeof(in));

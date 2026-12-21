@@ -12,10 +12,10 @@ pub trait TranscriptLike<F: PrimeField64> {
 }
 
 /// The proof-of-work check: permute `[c₀, c₁, c₂, nonce, 0, …]` with `H` and require cell 0 below
-/// `2^(64−bits)`. 0 bits checks nothing.
+/// `2^(64−bits)`. At 0 bits only nonce 0: the nonce feeds the query positions.
 pub fn grinding_ok<F: PrimeField64, H: crate::Hash<F>>(c: &[F; 3], nonce: F, bits: u64) -> bool {
     if bits == 0 {
-        return true;
+        return nonce == F::ZERO;
     }
     let mut st = H::State::default();
     st.as_mut()[..3].copy_from_slice(c);
@@ -30,4 +30,18 @@ pub fn query_positions<F: PrimeField64, T: TranscriptLike<F>>(c: &[F; 3], nonce:
     tq.put(c);
     tq.put(&[nonce]);
     tq.get_permutations(n, n_bits)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::grinding_ok;
+    use crate::{Blake3_8, Field, Goldilocks};
+
+    #[test]
+    fn zero_bits_admit_only_nonce_zero() {
+        let c = [Goldilocks::new(1), Goldilocks::new(2), Goldilocks::new(3)];
+        assert!(grinding_ok::<Goldilocks, Blake3_8>(&c, Goldilocks::ZERO, 0));
+        // the nonce feeds the query positions: a free one would let the prover pick them
+        assert!(!grinding_ok::<Goldilocks, Blake3_8>(&c, Goldilocks::ONE, 0));
+    }
 }
