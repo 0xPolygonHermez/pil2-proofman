@@ -21,20 +21,27 @@
     exit(-1);
 }
 
+// Calls fn with a null pointer to the CPU class of the active hash family. Every such class has the
+// same static interface (linearHash, permute, merkletree, merkletreeReduce, grinding), so a call
+// site is written once for all of them.
+template <class Fn>
+inline void withCpuHashFamily(const char *what, Fn &&fn) {
+    switch (get_hash_family()) {
+        case HashFamily::Blake3: fn((Blake3Goldilocks *)nullptr); return;
+        default: unsupportedHashFamily(what);
+    }
+}
+
 inline void runGrinding(uint64_t &nonce,
                         const uint64_t *challenge, uint32_t grindingBits) {
-    switch (get_hash_family()) {
-        case HashFamily::Blake3: Blake3Goldilocks::grinding(nonce, challenge, grindingBits); break;
-        default: unsupportedHashFamily("runGrinding");
-    }
+    withCpuHashFamily("runGrinding", [&](auto *h) {
+        std::remove_pointer_t<decltype(h)>::grinding(nonce, challenge, grindingBits);
+    });
 }
 
 inline void runGrindingPermute(Goldilocks::Element (&out)[8],
                                const Goldilocks::Element (&in)[8]) {
-    switch (get_hash_family()) {
-        case HashFamily::Blake3: Blake3Goldilocks::permute(out, in); break;
-        default: unsupportedHashFamily("runGrindingPermute");
-    }
+    withCpuHashFamily("runGrindingPermute", [&](auto *h) { std::remove_pointer_t<decltype(h)>::permute(out, in); });
 }
 
 extern ProofDoneCallback proof_done_callback;

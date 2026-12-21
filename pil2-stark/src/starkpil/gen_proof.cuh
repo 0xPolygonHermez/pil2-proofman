@@ -275,7 +275,8 @@ void genProof_gpu(SetupCtx& setupCtx, gl64_t *d_aux_trace, gl64_t *d_const_pols,
     uint64_t cm1UpperAt = 0;
     if (cm1Upper != nullptr && !recursive && !stirLdt && d_buffers->streamsData[stream_id].pinned_cm1_upper != nullptr &&
         cm1Upper->words.size() <= CM1_UPPER_LEVEL_MAX_WORDS) {
-        const uint64_t fullAt = streamCommitUpperOffset(NExtCm1, CM1_UPPER_LEVEL);
+        const uint32_t arityCm1 = (uint32_t)setupCtx.starkInfo.starkStruct.merkleTreeArity;
+        const uint64_t fullAt = streamCommitUpperOffset(NExtCm1, cm1UpperLevel(arityCm1), arityCm1);
         if (fullAt >= NExtCm1 * HASH_SIZE &&
             fullAt - NExtCm1 * HASH_SIZE + cm1Upper->words.size() == setupCtx.starkInfo.getNumNodesMTCommit(NExtCm1)) {
             cm1UpperAt = fullAt - NExtCm1 * HASH_SIZE;
@@ -502,10 +503,10 @@ void genProof_gpu(SetupCtx& setupCtx, gl64_t *d_aux_trace, gl64_t *d_const_pols,
         if (cm1UpperPinned != nullptr) {
             // Rebuild the lower levels the queries open.
             const uint64_t nColsCm1 = setupCtx.starkInfo.mapSectionsN["cm1"];
-            Blake3GoldilocksGPU::rebuildQueriedSubtreesNoLeaves(
+            rebuildQueriedSubtreesNoLeavesGPU(
                 (uint64_t *)d_nodesCm1, (const uint64_t *)(d_aux_trace + setupCtx.starkInfo.mapOffsets[std::make_pair("cm1", true)]),
                 nColsCm1, NExtCm1, resolveLayout(setupCtx.starkInfo.starkStruct.nBits, nColsCm1), friQueries_gpu,
-                setupCtx.starkInfo.starkStruct.nQueries, CM1_UPPER_LEVEL, stream);
+                setupCtx.starkInfo.starkStruct.nQueries, cm1UpperLevel(setupCtx.starkInfo.starkStruct.merkleTreeArity), stream);
         }
 
         // d_const_tree joins the key: preloaded const trees give the same air a different

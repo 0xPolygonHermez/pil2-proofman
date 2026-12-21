@@ -64,27 +64,30 @@ void closeStreamTimer(TimerGPU &timer, uint64_t instanceId, uint64_t airgroupId,
 void get_proof(DeviceCommitBuffers *d_buffers, uint64_t streamId);
 
 
-// Calls fn with a null pointer to the active hash family's GPU class.
+// Calls fn with a null pointer to the active hash family's GPU class. Every such class has the same
+// static interface (merkletree, linearHash, reduceOneLevel, reduceLevels, merkletreeReduce,
+// rebuildQueriedSubtreesNoLeaves, grinding).
 template <class Fn>
 static void withGpuHashFamily(Fn &&fn)
 {
     switch (get_hash_family()) {
     case HashFamily::Blake3: fn((Blake3GoldilocksGPU *)nullptr); return;
     default:
-        zklog.error(std::string("No GPU Merkle tree for hash family ") + toString(get_hash_family()));
+        zklog.error(std::string("No GPU implementation of hash family ") + toString(get_hash_family()));
         exitProcess();
         exit(-1);
     }
 }
 
-// Can the proof reuse the slot commit's upper stage-1 tree (Cm1UpperTree)? BLAKE3, arity 2, no
-// leaf level, and tall enough that the kept levels include the last-level verification.
-static bool cm1UpperTreeEligible(const StarkInfo &si, StreamCommitHash hash)
+// Can the proof reuse the slot commit's upper stage-1 tree (Cm1UpperTree)? Arity 2 or 4, no leaf
+// level, and tall enough that the kept levels include the last-level verification.
+static bool cm1UpperTreeEligible(const StarkInfo &si)
 {
-    const uint64_t nExt = 1ull << si.starkStruct.nBitsExt;
-    return hash == StreamCommitHash::Blake3 && si.dropLeafLevel && si.starkStruct.merkleTreeArity == 2 &&
-           (nExt >> (CM1_UPPER_LEVEL + si.starkStruct.lastLevelVerification + 1)) > 0 &&
-           streamCommitUpperWords(nExt, CM1_UPPER_LEVEL) <= CM1_UPPER_LEVEL_MAX_WORDS;
+    const uint64_t nExt = 1ull << si.starkStruct.nBitsExt, arity = si.starkStruct.merkleTreeArity;
+    if (!si.dropLeafLevel || (arity != 2 && arity != 4)) return false;
+    const uint32_t lg = arity == 4 ? 2 : 1, K = cm1UpperLevel(arity);
+    return (nExt >> (lg * (K + si.starkStruct.lastLevelVerification) + 1)) > 0 &&
+           streamCommitUpperWords(nExt, K, (uint32_t)arity) <= CM1_UPPER_LEVEL_MAX_WORDS;
 }
 
 void buildMerkleTreeGPU(uint32_t arity, uint64_t *d_tree, uint64_t *d_input,
@@ -114,16 +117,22 @@ void leafSiblingsNoLeavesGPU(uint32_t arity, const uint64_t *d_trace, uint64_t n
     });
 }
 
+void rebuildQueriedSubtreesNoLeavesGPU(uint64_t *d_tree, const uint64_t *d_trace, uint64_t nCols, uint64_t nRows,
+                                       Layout layout, const uint64_t *d_queries, uint64_t nQueries,
+                                       uint32_t upperLevel, cudaStream_t stream)
+{
+    withGpuHashFamily([&](auto *h) {
+        std::remove_pointer_t<decltype(h)>::rebuildQueriedSubtreesNoLeaves(d_tree, d_trace, nCols, nRows, layout,
+                                                                           d_queries, nQueries, upperLevel, stream);
+    });
+}
+
 void runGrindingGPU(uint64_t *d_nonce, uint64_t *d_nonceBlock, const uint64_t *d_in,
                     uint32_t n_bits, cudaStream_t stream)
 {
-    switch (get_hash_family()) {
-    case HashFamily::Blake3: Blake3GoldilocksGPU::grinding(d_nonce, d_nonceBlock, d_in, n_bits, stream); break;
-    default:
-        zklog.error(std::string("No GPU grinding for hash family ") + toString(get_hash_family()));
-        exitProcess();
-        exit(-1);
-    }
+    withGpuHashFamily([&](auto *h) {
+        std::remove_pointer_t<decltype(h)>::grinding(d_nonce, d_nonceBlock, d_in, n_bits, stream);
+    });
 }
 
 uint32_t register_host_memory_gpu(void *ptr, uint64_t size) {
@@ -3337,8 +3346,7 @@ int64_t commit_witness_streaming_gpu(void *d_buffers_, uint64_t slotIdx,
     const uint32_t gl = (uint32_t)(slotIdx / d_buffers->streamCommitSlots);
     const uint64_t j = slotIdx % d_buffers->streamCommitSlots;
     const int gpu = (int)d_buffers->my_gpu_ids[gl];
-    // The slot pipeline has kernels for blake3 (arity 2) -- the caller checks the arity, this
-    // checks the family.
+    // The caller checks the arity; this checks that the family has slot kernels.
     const auto scHashOpt = streamCommitHashFor(get_hash_family());
     if (!scHashOpt) return -15;
 
@@ -3752,9 +3760,12 @@ int64_t commit_witness_streaming_gpu(void *d_buffers_, uint64_t slotIdx,
     // Upper tree levels kept for the instance's proof (Cm1UpperTree), via the slot's pinned area.
     uint64_t upperWords = 0;
     uint64_t *hUpper = nullptr;
+    uint32_t upperLevel = CM1_UPPER_LEVEL;
     if (aii != nullptr && aii->setupCtx != nullptr && d_buffers->streamCommitUpperHost != nullptr &&
-        cm1UpperTreeEligible(aii->setupCtx->starkInfo, scHash)) {
-        upperWords = streamCommitUpperWords(1ull << nBitsExt, CM1_UPPER_LEVEL);
+        cm1UpperTreeEligible(aii->setupCtx->starkInfo)) {
+        const uint32_t arity = (uint32_t)aii->setupCtx->starkInfo.starkStruct.merkleTreeArity;
+        upperLevel = cm1UpperLevel(arity);
+        upperWords = streamCommitUpperWords(1ull << nBitsExt, upperLevel, arity);
         hUpper = d_buffers->streamCommitUpperHost + slotIdx * CM1_UPPER_LEVEL_MAX_WORDS;
     }
 
@@ -3765,7 +3776,7 @@ int64_t commit_witness_streaming_gpu(void *d_buffers_, uint64_t slotIdx,
                                     dColSource, dColLane, dTable, scHash,
                                     hook, hook ? (void *)&slotCtx : nullptr, &timer,
                                     chunkHook, chunkHook ? (void *)&slotCtx : nullptr,
-                                    slotElems, hUpper, CM1_UPPER_LEVEL);
+                                    slotElems, hUpper, upperLevel);
     TimerStopGPU(timer, STARK_GPU_COMMIT);
     if (rc == 0) memcpy(root, hRoot, STREAM_COMMIT_HOST_ROOT_WORDS * sizeof(uint64_t));
     if (rc == 0) {

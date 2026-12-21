@@ -7,6 +7,8 @@
 
 #include <mutex>
 #include <algorithm>
+#include <stdexcept>
+#include <string>
 #include "ntt_goldilocks.cuh"
 #include "cuda_utils.cuh"
 #include "blake3_goldilocks.cuh"
@@ -22,6 +24,28 @@ static constexpr uint32_t SC_TPB = 256;
 static constexpr uint32_t SC_DIGEST = 4;
 static_assert(Blake3GoldilocksGPU::CAPACITY == SC_DIGEST,
               "shared leaf/tree paths assume equal digest widths");
+
+[[noreturn]] static void scUnknownHash(StreamCommitHash hash)
+{
+    throw std::runtime_error("stream commit: no kernels for hash " + std::to_string((uint32_t)hash));
+}
+
+// Per family: the tree's arity and the columns one absorb launch folds (the data region).
+static uint32_t scArity(StreamCommitHash hash)
+{
+    switch (hash) {
+        case StreamCommitHash::Blake3: return Blake3GoldilocksGPU::ARITY;
+    }
+    scUnknownHash(hash);
+}
+
+static uint32_t scChunkCols(StreamCommitHash hash)
+{
+    switch (hash) {
+        case StreamCommitHash::Blake3: return blake3core::BLOCK_U64;
+    }
+    scUnknownHash(hash);
+}
 
 // The blake3 absorb parks the chaining values of completed left subtrees on a stack of state
 // slots; the reference (b3_hash_row) holds CV_STACK of them, far above what SC_MAX_COLS needs.
@@ -421,26 +445,13 @@ static void scReduceTree(uint64_t *d_tree, uint64_t nLeaves, uint32_t arity,
                 scBlake3NodeKernel<<<blks, tpb, 0, s>>>(nextN, nextIndex,
                                                         pending + extraZeros, arity, d_tree);
                 break;
+            default: scUnknownHash(hash);
         }
         CHECKCUDAERR(cudaGetLastError());
         nextIndex += (pending + extraZeros) * SC_DIGEST;
         pending = nextN;
         nextN = (pending + arity - 1) / arity;
     }
-}
-
-uint64_t streamCommitUpperOffset(uint64_t nLeaves, uint32_t upperLevel)
-{
-    uint64_t off = 0;
-    for (uint32_t l = 0; l < upperLevel && (nLeaves >> l) > 1; ++l) off += (nLeaves >> l) * SC_DIGEST;
-    return off;
-}
-
-uint64_t streamCommitUpperWords(uint64_t nLeaves, uint32_t upperLevel)
-{
-    uint64_t words = SC_DIGEST;   // the root
-    for (uint32_t l = upperLevel; (nLeaves >> l) > 1; ++l) words += (nLeaves >> l) * SC_DIGEST;
-    return words;
 }
 
 static uint64_t scTreeNumElements(uint64_t nLeaves, uint32_t arity)
@@ -454,6 +465,21 @@ static uint64_t scTreeNumElements(uint64_t nLeaves, uint32_t arity)
     return total + SC_DIGEST; // root
 }
 
+uint64_t streamCommitUpperOffset(uint64_t nLeaves, uint32_t upperLevel, uint32_t arity)
+{
+    uint64_t off = 0, pending = nLeaves;
+    for (uint32_t l = 0; l < upperLevel && pending > 1; ++l) {
+        off += (pending + (arity - (pending % arity)) % arity) * SC_DIGEST;
+        pending = (pending + arity - 1) / arity;
+    }
+    return off;
+}
+
+uint64_t streamCommitUpperWords(uint64_t nLeaves, uint32_t upperLevel, uint32_t arity)
+{
+    return scTreeNumElements(nLeaves, arity) - streamCommitUpperOffset(nLeaves, upperLevel, arity);
+}
+
 // Cap + the parked chaining values of a row of C blake3 chunks: b3_hash_row's stack after chunk c
 // holds popcount(c + 1) values, at most bitlen(C - 1).
 static uint32_t scBlake3StateCols(uint64_t nCols)
@@ -461,6 +487,15 @@ static uint32_t scBlake3StateCols(uint64_t nCols)
     const uint64_t chunks = (nCols + blake3core::CHUNK_U64 - 1) / blake3core::CHUNK_U64;
     const uint32_t parks = chunks <= 1 ? 0 : scBitLen(chunks - 1);
     return SC_DIGEST + parks * SC_DIGEST;
+}
+
+// State columns a row carries between absorb launches; the first SC_DIGEST end as its leaf.
+static uint32_t scStateCols(StreamCommitHash hash, uint64_t nCols)
+{
+    switch (hash) {
+        case StreamCommitHash::Blake3: return scBlake3StateCols(nCols);
+    }
+    scUnknownHash(hash);
 }
 
 void streamCommitWarmConstants(StreamCommitHash hash)
@@ -473,10 +508,7 @@ void streamCommitWarmConstants(StreamCommitHash hash)
 uint64_t streamCommitSlotElems(const StreamCommitDims &dims, StreamCommitHash hash)
 {
     uint64_t N = 1ull << dims.nBits, NExt = 1ull << dims.nBitsExt;
-    uint32_t wsCols = 0;
-    switch (hash) {
-        case StreamCommitHash::Blake3: wsCols = blake3core::BLOCK_U64 + scBlake3StateCols(dims.nCols); break;
-    }
+    const uint32_t wsCols = scChunkCols(hash) + scStateCols(hash, dims.nCols);
     return SC_MAX_COLS + N * dims.wordsPerRow + (uint64_t)wsCols * NExt + N;
 }
 
@@ -506,10 +538,8 @@ int64_t streamCommitCheck(const StreamCommitDims &dims, const uint8_t *dColSourc
         if (scIndexedSmemBytes(dims) > (size_t)optin) return -8;
     }
 
-    const bool b3 = (hash == StreamCommitHash::Blake3);
-    if (!b3) return -9;
-    const uint32_t arity = Blake3GoldilocksGPU::ARITY;
-    const uint32_t dataCols = blake3core::BLOCK_U64;
+    const uint32_t arity = scArity(hash);
+    const uint32_t dataCols = scChunkCols(hash);
     const uint64_t NExt = 1ull << dims.nBitsExt;
     // Tree carved from the dead data region, never touching the state columns:
     // arity 2 needs 8*NExt - 4 <= 8*NExt.
@@ -528,22 +558,21 @@ int64_t streamCommitPacked(gl64_t *slotBase, const StreamCommitDims &dims,
 {
     if (const int64_t rc = streamCommitCheck(dims, dColSource, dColLane, dTable, hash); rc != 0) return rc;
     const bool indexed = (dColSource != nullptr);
-    // streamCommitCheck refused every family without slot kernels.
-    const uint32_t arity = Blake3GoldilocksGPU::ARITY;
-    const uint32_t chunkCols = blake3core::BLOCK_U64;
-    const uint32_t dataCols = chunkCols;  // data region = one chunk
+    const uint32_t arity = scArity(hash);
+    const uint32_t chunkCols = scChunkCols(hash);
+    const uint32_t dataCols = chunkCols;  // data region = one chunk, per family
 
     const uint64_t N = 1ull << dims.nBits, NExt = 1ull << dims.nBitsExt;
     const uint64_t treeElems = scTreeNumElements(NExt, arity);
 
     // Slot layout (see streamCommitSlotElems).
-    const uint32_t stateCols = scBlake3StateCols(dims.nCols);
+    const uint32_t stateCols = scStateCols(hash, dims.nCols);
     uint64_t *d_widths = (uint64_t *)slotBase;
     uint64_t *d_packed = d_widths + SC_MAX_COLS;
     gl64_t *d_state    = (gl64_t *)(d_packed + N * dims.wordsPerRow);
     gl64_t *d_scratch  = d_state + (uint64_t)(dataCols + stateCols) * NExt;
     gl64_t *d_rate     = d_state;                                // data columns
-    gl64_t *d_cap      = d_state + (uint64_t)dataCols * NExt;    // 4 state columns
+    gl64_t *d_cap      = d_state + (uint64_t)dataCols * NExt;    // state columns, the leaf in the first 4
     gl64_t *d_park     = d_cap + (uint64_t)SC_DIGEST * NExt;     // blake3 two-chunk rows only
     uint64_t *d_tree   = (uint64_t *)d_state;                    // valid only after last absorb
 
@@ -619,6 +648,7 @@ int64_t streamCommitPacked(gl64_t *slotBase, const StreamCommitDims &dims,
                 scBlake3AbsorbChunkKernel<<<ablk, SC_TPB, 0, stream>>>(
                     d_rate, d_cap, d_park, cc, k, nChunks, NExt);
                 break;
+            default: scUnknownHash(hash);
         }
         CHECKCUDAERR(cudaGetLastError());
         SC_CAT_STOP(timer, MERKLE_TREE);
@@ -629,8 +659,8 @@ int64_t streamCommitPacked(gl64_t *slotBase, const StreamCommitDims &dims,
     CHECKCUDAERR(cudaGetLastError());
     scReduceTree(d_tree, NExt, arity, hash, stream);
     SC_CAT_STOP(timer, MERKLE_TREE);
-    if (hUpper != nullptr && arity == 2) {
-        const uint64_t off = streamCommitUpperOffset(NExt, upperLevel);
+    if (hUpper != nullptr) {
+        const uint64_t off = streamCommitUpperOffset(NExt, upperLevel, arity);
         CHECKCUDAERR(cudaMemcpyAsync(hUpper, d_tree + off, (treeElems - off) * sizeof(uint64_t),
                                      cudaMemcpyDeviceToHost, stream));
     }

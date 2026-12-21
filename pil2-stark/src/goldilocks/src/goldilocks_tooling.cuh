@@ -346,6 +346,8 @@ struct AirInstanceInfo {
 // Stage-1 tree levels >= CM1_UPPER_LEVEL, kept by the phase-1 slot commit so the proof uploads them
 // instead of rebuilding the tree.
 constexpr uint32_t CM1_UPPER_LEVEL = 8;
+// The same level counted in the tree's own arity: the subtrees below it hold 2^CM1_UPPER_LEVEL leaves.
+constexpr uint32_t cm1UpperLevel(uint64_t arity) { return arity == 4 ? CM1_UPPER_LEVEL / 2 : CM1_UPPER_LEVEL; }
 constexpr uint64_t CM1_UPPER_LEVEL_MAX_WORDS = 1ull << 20;
 struct Cm1UpperTree {
     uint64_t airgroupId = 0, airId = 0;

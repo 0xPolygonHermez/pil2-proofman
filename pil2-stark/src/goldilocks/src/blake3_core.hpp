@@ -318,6 +318,8 @@ B3_HD void permute8(const uint64_t in[8], uint64_t out[8]) { permute_xof(in, 8, 
 // while a transcript keeps absorbing after each challenge.
 struct Hasher
 {
+    static constexpr uint32_t XOF_WORDS = BLOCK_U64;   // finalize_xof yields one 64-byte block
+
     uint32_t cv[8];
     uint64_t buf[BLOCK_U64];   // held back until more input arrives
     uint32_t buf_len;

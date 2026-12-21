@@ -8,11 +8,8 @@ void TranscriptGL::put(Goldilocks::Element *input, uint64_t size)
     for (uint64_t i = 0; i < size; i++)
     {
         const uint64_t w = Goldilocks::toU64(input[i]);
-        b3.absorb(&w, 1);
+        withStream([&](auto &t) { t.absorb(&w, 1); });
     }
-    b3_xof_valid = false;   // the stream changed; old XOF material is stale
-    b3_offset = 0;
-    b3_ob = 0;
 }
 
 void TranscriptGL::getField(uint64_t* output)
@@ -29,35 +26,25 @@ void TranscriptGL::getState(Goldilocks::Element* output) {
 }
 
 void TranscriptGL::getState(Goldilocks::Element* output, uint64_t nOutputs) {
-    // The BLAKE3 digest so far; does not consume.
-    if (nOutputs > 8) {
-        zklog.error("TranscriptGL::getState: blake3 yields at most 8 words per XOF block");
-        exitProcess();
-        exit(-1);
-    }
-    uint64_t xof[8];
-    b3.finalize_xof(0, xof);
-    for (uint64_t i = 0; i < nOutputs; ++i)
-        output[i] = Goldilocks::fromU64(xof[i]);
+    // The digest of the stream so far; does not consume.
+    withStream([&](auto &t) {
+        if (nOutputs > t.XOF_WORDS) {
+            zklog.error("TranscriptGL::getState: more words than one XOF block of the hash family holds");
+            exitProcess();
+            exit(-1);
+        }
+        uint64_t xof[8];
+        t.state(xof, nOutputs);
+        for (uint64_t i = 0; i < nOutputs; ++i)
+            output[i] = Goldilocks::fromU64(xof[i]);
+    });
 }
 
 Goldilocks::Element TranscriptGL::getFields1()
 {
-    // A refill advances only the output-block counter; the root is unchanged.
-    if (!b3_xof_valid)
-    {
-        b3_ob = 0;
-        b3.finalize_xof(b3_ob, b3_xof);
-        b3_offset = 0;
-        b3_xof_valid = true;
-    }
-    else if (b3_offset == 8)
-    {
-        ++b3_ob;
-        b3.finalize_xof(b3_ob, b3_xof);
-        b3_offset = 0;
-    }
-    return Goldilocks::fromU64(b3_xof[b3_offset++]);
+    uint64_t w = 0;
+    withStream([&](auto &t) { w = t.next(); });
+    return Goldilocks::fromU64(w);
 }
 
 void TranscriptGL::getPermutations(uint64_t *res, uint64_t n, uint64_t nBits)
