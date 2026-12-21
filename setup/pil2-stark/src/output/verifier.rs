@@ -247,8 +247,8 @@ pub fn dag_tables(stark_info: &StarkInfo) -> Result<LowerTables> {
     .map_err(|e| anyhow!("the native verifier's tables: {e:?}"))
 }
 
-/// `fn dag_tables() -> LowerTables` rendering `t` (no value stages).
-fn dag_tables_rust(t: &LowerTables) -> Vec<String> {
+/// `fn dag_tables() -> LowerTables` rendering `t`.
+pub(crate) fn dag_tables_rust(t: &LowerTables) -> Vec<String> {
     let mut lines =
         vec!["#[rustfmt::skip]".to_string(), "fn dag_tables() -> LowerTables {".into(), "    LowerTables {".into()];
     lines.push("        ev_map: vec![".into());
@@ -266,8 +266,10 @@ fn dag_tables_rust(t: &LowerTables) -> Vec<String> {
     lines.push("        ],".into());
     lines.push(format!("        vc: {},", t.vc));
     lines.push(format!("        n_publics: {},", t.n_publics));
+    lines.push(format!("        air_values_stage: vec!{:?},", t.air_values_stage));
+    lines.push(format!("        proof_values_stage: vec!{:?},", t.proof_values_stage));
+    lines.push(format!("        airgroup_values_stage: vec!{:?},", t.airgroup_values_stage));
     lines.push(format!("        ext_dim: {},", t.ext_dim));
-    lines.push("        ..Default::default()".into());
     lines.push("    }".into());
     lines.push("}".into());
     lines

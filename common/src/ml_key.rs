@@ -1,10 +1,9 @@
 //! Loading a multilinear AIR's verifying key: its shape from the starkinfo, its constraints from
 //! `<AIR>.mlverifier.json`.
 
-use constraint_dag::{ColRef, ColType};
+use constraint_dag::{ColRef, ColType, LowerTables};
 use proofman_verifier::multilinear::{
-    global_col, global_const_col, global_custom_col, MlConstraints, MlCustomCommit, MlError, MlParams, MlShape,
-    MlVerifierKey,
+    global_col, global_const_col, global_custom_col, MlCustomCommit, MlError, MlParams, MlShape, MlVerifierKey,
 };
 
 use crate::{PolMap, PublicValues, StarkInfo};
@@ -22,6 +21,12 @@ pub fn load_ml_key(si: &StarkInfo, json: &str) -> Result<MlVerifierKey, MlError>
 pub fn resolve_ml_key(si: &StarkInfo, v: &serde_json::Value, params: MlParams) -> Result<MlVerifierKey, MlError> {
     let shape = ml_shape(si, params)?;
     let tables = si.dag_lower_tables().map_err(MlError::Malformed)?;
+    let ev_cols = ml_ev_cols(si, &shape, &tables);
+    MlVerifierKey::from_resolved(shape, v, tables, &ev_cols)
+}
+
+/// The first global slot and slot count of each evMap column of `tables`, `None` for one the proof does not open.
+pub fn ml_ev_cols(si: &StarkInfo, shape: &MlShape, tables: &LowerTables) -> Vec<Option<(usize, u8)>> {
     let cm = si.cm_pols_map.as_deref().unwrap_or(&[]);
     let col = |r: &ColRef| -> Option<(usize, u8)> {
         match r.col {
@@ -31,19 +36,18 @@ pub fn resolve_ml_key(si: &StarkInfo, v: &serde_json::Value, params: MlParams) -
                 // an extension column's slots stay inside its stage's section
                 let fits = |n: &u32| p.stage_pos + dim <= *n as u64;
                 (stage >= 1 && shape.cols_per_stage.get(stage - 1).is_some_and(fits))
-                    .then(|| (global_col(&shape, stage as u8, p.stage_pos as u32), dim as u8))
+                    .then(|| (global_col(shape, stage as u8, p.stage_pos as u32), dim as u8))
             }
-            ColType::Fixed => (r.id < shape.n_const_cols).then(|| (global_const_col(&shape, r.id), 1)),
+            ColType::Fixed => (r.id < shape.n_const_cols).then(|| (global_const_col(shape, r.id), 1)),
             ColType::Custom => {
                 let c = r.commit_id? as usize;
                 let p = si.custom_commits_map.get(c)?.as_ref()?.get(r.id as usize)?;
                 (c < shape.custom_commits.len() && p.dim <= 1)
-                    .then(|| (global_custom_col(&shape, c as u8, p.stage_pos as u32), 1))
+                    .then(|| (global_custom_col(shape, c as u8, p.stage_pos as u32), 1))
             }
         }
     };
-    let constraints = MlConstraints::from_value(v, tables, col)?;
-    MlVerifierKey::new(shape, constraints)
+    tables.ev_map.iter().map(col).collect()
 }
 
 /// The shape the starkinfo of a multilinear AIR describes, under `params`.

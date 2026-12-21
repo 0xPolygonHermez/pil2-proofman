@@ -390,7 +390,8 @@ pub fn ml_verifier(
     Ok((json, key))
 }
 
-/// Pipeline step after the multilinear tail: `<AIR>.mlinfo.bin`, `<AIR>.mlverifier.json` and `<AIR>.mlconst.bin`.
+/// Pipeline step after the multilinear tail: `<AIR>.mlinfo.bin`, `<AIR>.mlverifier.json`, `<AIR>.mlconst.bin` and
+/// the native verifier `<AIR>.verifier.rs`.
 pub fn write_ml_artifacts(ctx: &mut PipelineCtx, hash: MlHashFamily) -> Result<()> {
     let (Some(sys), Some(ss)) = (&ctx.system, &ctx.stark_struct) else {
         bail!("{}: the mlinfo step runs after the multilinear tail", ctx.label);
@@ -411,6 +412,10 @@ pub fn write_ml_artifacts(ctx: &mut PipelineCtx, hash: MlHashFamily) -> Result<(
     tracing::info!("{}: {status}", ctx.label);
     // rootC of the contribution, as a univariate air's const-tree root
     fs::write(ctx.file("verkey.json"), serde_json::to_string_pretty(&root)?)?;
+    let si = proofman_common::StarkInfo::try_from_value(&ctx.pil_info()?.0)?;
+    let rust = crate::output::ml_verifier::ml_verifier_rust(&key, &verifier, &si, &root)
+        .map_err(|e| anyhow!("{label}: {e}"))?;
+    fs::write(ctx.file("verifier.rs"), rust)?;
     crate::proving_key::pipeline::steps::write_exec(&ctx.file("verkey.bin"), &root)?;
     ctx.const_root = Some(root);
     Ok(())
@@ -817,6 +822,23 @@ mod tests {
                 "{pil}"
             );
         }
+    }
+
+    /// The rendered `<AIR>.verifier.rs` embeds parts that rebuild the setup's key, and refuses a key they do not give.
+    #[test]
+    fn the_rendered_ml_verifier_rebuilds_the_key() {
+        let (r, ..) = setup_air("simple_gkr.pil", "SimpleLeft", true);
+        let si_json = serde_json::from_str(&crate::output::json::to_json_string(&r.starkinfo).unwrap()).unwrap();
+        let (json, key) = ml_verifier(&r.cs, &r.im, &si_json).unwrap();
+        let si = proofman_common::StarkInfo::try_from_value(&si_json).unwrap();
+        let root = [1, 2, 3, 4];
+        let rust = crate::output::ml_verifier::ml_verifier_rust(&key, &json, &si, &root).unwrap();
+        assert!(rust.contains("MlVerifierKey::from_embedded(SHAPE, CONSTRAINTS, dag_tables(), EV_COLS)"), "{rust}");
+        assert!(rust.contains("pub const CONST_ROOT: [u64; 4] = [1, 2, 3, 4];"), "{rust}");
+        let mut other = key.clone();
+        other.degree += 1;
+        let err = crate::output::ml_verifier::ml_verifier_rust(&other, &json, &si, &root).unwrap_err();
+        assert!(err.to_string().contains("not the setup's"), "{err}");
     }
 
     /// The same system with the LogUp-GKR sum bus: one stage, the `@gkr_*` hints lowered into a `BusIr`.
