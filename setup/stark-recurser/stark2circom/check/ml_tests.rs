@@ -9,8 +9,9 @@ use std::path::Path;
 use proofman_common::{load_ml_key, GlobalInfo, ProofType, StarkInfo};
 use proofman_fields::{Field, Goldilocks, PrimeField64};
 use proofman_verifier::multilinear::{
-    block_query_bits, boolean_point, challenge_ids_for_stage, eq_eval, fold_schedule, gruen_round, interpolate_at,
-    ml_transcript, pow_eval, verifier_sumcheck_round, Ext, Grind, MlGrinding, MlProof, MlSeed, MlVerifierKey, PowSite,
+    block_query_bits, boolean_point, challenge_ids_for_stage, check_bus_phase, eq_eval, fold_schedule, gruen_round,
+    interpolate_at, layer_f, mle_eval, ml_transcript, pow_eval, split_claims, verifier_sumcheck_round, Ext, Grind,
+    MlGrinding, MlProof, MlSeed, MlVerifierKey, PowSite,
 };
 
 use super::basic_values_tests::{env_basic_proofs, BasicProof};
@@ -153,18 +154,20 @@ fn regrind(vk: &MlVerifierKey, proof: &MlProof, gc: Ext, bits: u32) -> (MlVerifi
 /// Each multilinear air of the set: its proof's transcript; the same proof with every grind at 2 bits (each
 /// `VerifyPoW` site) and at 0 bits, where a non-zero nonce is refused at each kind of site (Review Focus 4); with a
 /// stage-1 airgroup value, refused padded; and with no skip round (Review Focus 5).
-#[test]
-#[ignore = "needs PIL2_PROVING_KEY and PIL2_BASIC_PROOFS"]
-fn ml_transcript_matches_native() {
-    if circom_exec().is_none() {
-        return;
-    }
+/// The set's multilinear airs, one instance each: `(airgroup, air, key, proof)`, with the set's publics and global
+/// challenge.
+struct MlAirs {
+    publics: Vec<Goldilocks>,
+    gc: Ext,
+    airs: Vec<(usize, usize, MlVerifierKey, MlProof)>,
+}
+
+fn env_ml_airs() -> MlAirs {
     let (pk, proofs) = env_basic_proofs();
     let paths = GlobalInfo::new(Path::new(&pk)).unwrap();
-    let gc = Ext::from_array(&proofs.global_challenge.map(Goldilocks::new));
     let publics: Vec<Goldilocks> = proofs.publics.iter().copied().map(Goldilocks::new).collect();
-    let dir = Scratch::new("ml_transcript");
     let mut seen = BTreeSet::new();
+    let mut airs = Vec::new();
     for inst in proofs.instances.iter().filter(|i| seen.insert((i.airgroup_id, i.air_id))) {
         let BasicProof::Multilinear(words) = &inst.proof else { continue };
         let (ag, air) = (inst.airgroup_id, inst.air_id);
@@ -174,6 +177,20 @@ fn ml_transcript_matches_native() {
         let vk = load_ml_key(&si, &read("mlverifier.json")).unwrap();
         let root_c: [u64; 4] = serde_json::from_str(&read("verkey.json")).unwrap();
         let proof = MlProof::from_flat(&vk, words, &root_c.map(Goldilocks::new), &publics, &[]).unwrap();
+        airs.push((ag, air, vk, proof));
+    }
+    MlAirs { gc: Ext::from_array(&proofs.global_challenge.map(Goldilocks::new)), publics, airs }
+}
+
+#[test]
+#[ignore = "needs PIL2_PROVING_KEY and PIL2_BASIC_PROOFS"]
+fn ml_transcript_matches_native() {
+    if circom_exec().is_none() {
+        return;
+    }
+    let MlAirs { publics, gc, airs } = env_ml_airs();
+    let dir = Scratch::new("ml_transcript");
+    for (ag, air, vk, proof) in airs {
         assert_native(&dir.0, &format!("t_{ag}_{air}"), &vk, &proof, gc);
 
         let (vk2, p) = regrind(&vk, &proof, gc, 2);
@@ -268,6 +285,9 @@ fn ml_sumcheck_matches_native() {
           signal output eqb[3] <== MlEqBool(4, 11)(a);\n\
           signal output eqt[8][3] <== MlEqTable(3)(z3);\n\
           signal output pw[3] <== MlPow(4)(x, a);\n\
+          signal input m8[8][3];\n  signal output mle3[3] <== MlMle(3)(m8, z3);\n\
+          signal output mle1[3] <== MlMle(1)([m8[0], m8[1]], [z3[0]]);\n\
+          component m0 = MlMle(0);\n  m0.evals <== [m8[5]];\n  signal output mle0[3] <== m0.out;\n\
           component p0 = MlPow(0);\n  p0.z <== x;\n  signal output pw0[3] <== p0.out;\n\
           signal output sk[3] <== MlSkipRound(2, 10)(v, rp, sclaim, x, en);\n\
           signal output sk1[3] <== MlSkipRound(1, 4)(v1, rp1, sclaim1, x, en);\n\
@@ -281,7 +301,7 @@ fn ml_sumcheck_matches_native() {
     let (ie, x, claim, r, ch) = (rng.exts(5), rng.ext(), rng.ext(), rng.ext(), rng.ext());
     let (se, sp, rs) = (rng.exts(2), [rng.exts(2), rng.exts(2), rng.exts(2)], rng.exts(3));
     let (gs, gss, gr2, gch) = (rng.exts(3), [rng.exts(3), rng.exts(3)], rng.exts(2), rng.exts(2));
-    let (a, b, z3) = (rng.exts(4), rng.exts(4), rng.exts(3));
+    let (a, b, z3, m8) = (rng.exts(4), rng.exts(4), rng.exts(3), rng.exts(8));
     let (v, rp, v1, rp1, v4, rp4) = (rng.exts(10), rng.exts(2), rng.exts(4), rng.exts(1), rng.exts(31), rng.exts(4));
     let (sclaim, sclaim1, sclaim4) = (skip_lhs(&v, &rp), skip_lhs(&v1, &rp1), skip_lhs(&v4, &rp4));
     let input = |sclaim: Ext, enable: u64| {
@@ -291,7 +311,7 @@ fn ml_sumcheck_matches_native() {
             "ie": ext_json(&ie), "x": one(x), "claim": one(claim), "r": one(r), "ch": one(ch),
             "se": ext_json(&se), "sp": nested(&sp), "rs": ext_json(&rs),
             "gs": ext_json(&gs), "gss": nested(&gss), "gr2": ext_json(&gr2), "gch": ext_json(&gch),
-            "a": ext_json(&a), "b": ext_json(&b), "z3": ext_json(&z3),
+            "a": ext_json(&a), "b": ext_json(&b), "z3": ext_json(&z3), "m8": ext_json(&m8),
             "v": ext_json(&v), "rp": ext_json(&rp), "sclaim": one(sclaim),
             "v1": ext_json(&v1), "rp1": ext_json(&rp1), "sclaim1": one(sclaim1), "enable": enable.to_string(),
             "v4": ext_json(&v4), "rp4": ext_json(&rp4), "sclaim4": one(sclaim4),
@@ -318,6 +338,9 @@ fn ml_sumcheck_matches_native() {
         ("eqb", eq_eval(&boolean_point(11, 4), &a)),
         ("pw", pow_eval(x, &a)),
         ("pw0", Ext::ONE),
+        ("mle3", mle_eval(&m8, &z3)),
+        ("mle1", mle_eval(&m8[..2], &z3[..1])),
+        ("mle0", m8[5]),
         ("sk", interpolate_at(&v, x)),
         ("sk1", interpolate_at(&v1, x)),
         ("sk4", interpolate_at(&v4, x)),
@@ -332,4 +355,114 @@ fn ml_sumcheck_matches_native() {
     let wrong = sclaim + Ext::ONE;
     assert!(c.witness::<Goldilocks>(&input(wrong, 1), "bad").is_err(), "a wrong skip claim is refused");
     assert!(c.witness::<Goldilocks>(&input(wrong, 0), "off").is_ok(), "a disabled skip round checks nothing");
+}
+
+/// `MlLayerF`, `MlSplitClaims` (2 and 4 children) and `MlNonZero` against the native functions.
+#[test]
+fn ml_gkr_pieces_match_native() {
+    let Some(exec) = circom_exec() else { return };
+    let main = "pragma circom 2.1.0;\npragma custom_templates;\ninclude \"verifier/ml/gkr_layer.circom\";\n\
+        template Main() {\n\
+          signal input p2[2][3]; signal input q2[2][3]; signal input p4[4][3]; signal input q4[4][3];\n\
+          signal input lambda[3]; signal input mus[2][3]; signal input nz[3]; signal input enable;\n\
+          enable * (enable - 1) === 0;\n  signal {binary} en <== enable;\n\
+          signal output lf2[3] <== MlLayerF(1)(p2, q2, lambda);\n\
+          signal output lf4[3] <== MlLayerF(2)(p4, q4, lambda);\n\
+          signal output sp2[3]; signal output sq2[3];\n\
+          (sp2, sq2) <== MlSplitClaims(1)([p2[0], p2[1], q2[0], q2[1]], [mus[0]]);\n\
+          signal output sp4[3]; signal output sq4[3];\n\
+          (sp4, sq4) <== MlSplitClaims(2)([p4[0], p4[1], p4[2], p4[3], q4[0], q4[1], q4[2], q4[3]], mus);\n\
+          component z = MlNonZero();\n  z.x <== nz;\n  z.enable <== en;\n\
+        }\ncomponent main = Main();\n";
+    let dir = Scratch::new("ml_gkr_pieces");
+    let c = compile(&Circom { exec: &exec, libs: &gl_libs() }, &dir.0, "gp", main, "goldilocks", Backend::Wasm)
+        .unwrap_or_else(|e| panic!("{e:#}"));
+    let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+    let (p2, q2, p4, q4, lambda, mus, nz) =
+        (rng.exts(2), rng.exts(2), rng.exts(4), rng.exts(4), rng.ext(), rng.exts(2), rng.ext());
+    let input = |nz: Ext, enable: u64| {
+        let one = |x: Ext| ext_json(&[x])[0].clone();
+        serde_json::json!({
+            "p2": ext_json(&p2), "q2": ext_json(&q2), "p4": ext_json(&p4), "q4": ext_json(&q4),
+            "lambda": one(lambda), "mus": ext_json(&mus), "nz": one(nz), "enable": enable.to_string(),
+        })
+        .to_string()
+    };
+    let w: Vec<Goldilocks> = c.witness(&input(nz, 1), "ok").unwrap();
+    let got =
+        |name: &str| Ext::from_array(&std::array::from_fn::<_, 3, _>(|e| w[c.wire(&format!("{name}[{e}]")).unwrap()]));
+    let (v2, v4) = ([p2.clone(), q2.clone()].concat(), [p4.clone(), q4.clone()].concat());
+    let (sp2, sq2) = split_claims(&v2, &mus[..1]);
+    let (sp4, sq4) = split_claims(&v4, &mus);
+    let want = [
+        ("lf2", layer_f(&p2, &q2, lambda)),
+        ("lf4", layer_f(&p4, &q4, lambda)),
+        ("sp2", sp2),
+        ("sq2", sq2),
+        ("sp4", sp4),
+        ("sq4", sq4),
+    ];
+    for (name, want) in want {
+        assert_eq!(got(name), want, "{name}");
+    }
+    assert!(c.witness::<Goldilocks>(&input(Ext::ZERO, 1), "zero").is_err(), "a zero q_out is refused");
+    assert!(c.witness::<Goldilocks>(&input(Ext::ZERO, 0), "off").is_ok(), "a disabled walk checks nothing");
+}
+
+/// `MlGkr` behind `MlVerifierTranscript` on each multilinear air with a bus: the term weights and target are
+/// `check_bus_phase`'s; a changed split value or round message is refused (grinding off, so only by the walk).
+#[test]
+#[ignore = "needs PIL2_PROVING_KEY and PIL2_BASIC_PROOFS"]
+fn ml_gkr_matches_native() {
+    let Some(exec) = circom_exec() else { return };
+    let MlAirs { publics, gc, airs } = env_ml_airs();
+    let dir = Scratch::new("ml_gkr");
+    let mut n_bus = 0;
+    for (ag, air, vk, proof) in airs {
+        let Some(bus) = vk.bus() else { continue };
+        n_bus += 1;
+        // no grinding: a tampered proof can only fail the walk's own checks
+        let (vk, proof) = regrind(&vk, &proof, gc, 0);
+        let ch = ml_transcript(&vk, &proof, MlSeed::Global(gc)).unwrap();
+        let native = check_bus_phase(bus.n_terms, proof.bus.as_ref().unwrap(), ch.bus.as_ref().unwrap()).unwrap();
+        let main = format!(
+            "pragma circom 2.1.0;\npragma custom_templates;\ninclude \"hash/blake3/pow.circom\";\n\
+             include \"verifier/transcript_blake3.circom\";\ninclude \"verifier/ml/transcript.circom\";\n\
+             include \"verifier/ml/gkr.circom\";\n{}\
+             template Main() {{\n    signal input proof[key_proofSize(0)];\n    signal input publics[key_nPublics(0)];\n    \
+             signal input globalChallenge[3];\n    signal input enable;\n    enable * (enable - 1) === 0;\n    \
+             signal {{binary}} e <== enable;\n    component t = MlVerifierTranscript(0);\n    t.proof <== proof;\n    \
+             t.publics <== publics;\n    t.globalChallenge <== globalChallenge;\n    t.enable <== e;\n    \
+             component g = MlGkr(0);\n    g.proof <== proof;\n    g.gkrLambda <== t.gkrLambda;\n    \
+             g.gkrRho <== t.gkrRho;\n    g.gkrMus <== t.gkrMus;\n    g.gkrMu <== t.gkrMu;\n    g.enable <== e;\n    \
+             signal output termWeights[{}][3] <== g.termWeights;\n    signal output target[3] <== g.target;\n}}\n\
+             component main = Main();\n",
+            key_functions(std::slice::from_ref(&KeyData::ml(&vk).unwrap())),
+            bus.n_terms,
+        );
+        let stem = format!("gkr_{ag}_{air}");
+        let c = compile(&Circom { exec: &exec, libs: &gl_libs() }, &dir.0, &stem, &main, "goldilocks", Backend::Wasm)
+            .unwrap_or_else(|e| panic!("{stem}: {e:#}"));
+        let w: Vec<Goldilocks> = c.witness(&input(&proof.to_flat(&vk).unwrap(), &publics, gc), &stem).unwrap();
+        let got = |name: String| {
+            Ext::from_array(&std::array::from_fn::<_, 3, _>(|e| w[c.wire(&format!("{name}[{e}]")).unwrap()]))
+        };
+        for (t, want) in native.term_weights.iter().enumerate() {
+            assert_eq!(got(format!("termWeights[{t}]")), *want, "[{ag}:{air}] termWeights[{t}]");
+        }
+        assert_eq!(got("target".into()), native.target, "[{ag}:{air}] target");
+
+        let mut split = proof.clone();
+        let fr = &mut split.bus.as_mut().unwrap().fractional;
+        *fr.layer_claims.last_mut().unwrap().first_mut().unwrap() += Ext::ONE;
+        let mut round = proof.clone();
+        let fr = &mut round.bus.as_mut().unwrap().fractional;
+        fr.layer_round_polys.iter_mut().rev().find(|r| !r.is_empty()).unwrap()[0][0] += Ext::ONE;
+        for (what, bad) in [("split value", split), ("round message", round)] {
+            let bad = input(&bad.to_flat(&vk).unwrap(), &publics, gc);
+            assert!(c.witness::<Goldilocks>(&bad, "bad").is_err(), "[{ag}:{air}] a changed {what}");
+        }
+        eprintln!("[{ag}:{air}] GKR walk matches ({} terms, {} steps)", bus.n_terms, ch.bus.unwrap().steps.len());
+    }
+    assert!(n_bus > 0, "no multilinear air with a bus");
 }

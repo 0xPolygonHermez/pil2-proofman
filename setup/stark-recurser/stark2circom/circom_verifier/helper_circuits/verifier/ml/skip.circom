@@ -1,7 +1,6 @@
 pragma circom 2.1.0;
 pragma custom_templates;
 
-include "cmul.circom";
 include "fft.circom";
 include "eq.circom";
 include "sumcheck.circom";
@@ -18,12 +17,10 @@ template MlSkipRound(l, nV) {
     signal output out[3];
 
     signal coefs[nV][3] <== MlCoefs(nV)(v);
-    signal eqT[N][3] <== MlEqTable(l)(rP);
-    signal term[N][3];
-    var lhs[3] = [0, 0, 0];
+    // Σ_p eq(p, rP)·v(ω^p) is the multilinear through v(ω^p) at rP; v(ω^p) = Σ_k coefs[k]·ω^(pk) is linear
+    component lhs = MlMle(l);
     var x = 1;
     for (var p = 0; p < N; p++) {
-        // v(ω^p) = Σ_k coefs[k]·ω^(pk), linear: ω^p is a constant
         var vx[3] = [0, 0, 0];
         var xk = 1;
         for (var k = 0; k < nV; k++) {
@@ -32,14 +29,12 @@ template MlSkipRound(l, nV) {
             }
             xk *= x;
         }
-        term[p] <== CMul()(eqT[p], vx);
-        for (var e = 0; e < 3; e++) {
-            lhs[e] += term[p][e];
-        }
+        lhs.evals[p] <== vx;
         x *= roots(l);
     }
+    lhs.point <== rP;
     for (var e = 0; e < 3; e++) {
-        enable * (lhs[e] - claim[e]) === 0;
+        enable * (lhs.out[e] - claim[e]) === 0;
     }
     out <== EvalPol(nV)(coefs, gamma);
 }

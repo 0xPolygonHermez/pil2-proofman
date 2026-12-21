@@ -26,12 +26,13 @@ template MlEq(n) {
     signal input b[n][3];
     signal output out[3];
 
+    var one[3] = [1, 0, 0];
     signal ab[n][3];
     component prod = MlProd(n);
     for (var j = 0; j < n; j++) {
         ab[j] <== CMul()(a[j], b[j]);
         for (var e = 0; e < 3; e++) {
-            prod.f[j][e] <== (e == 0 ? 1 : 0) - a[j][e] - b[j][e] + 2 * ab[j][e];
+            prod.f[j][e] <== one[e] - a[j][e] - b[j][e] + 2 * ab[j][e];
         }
     }
     out <== prod.out;
@@ -42,11 +43,15 @@ template MlEqBool(n, row) {
     signal input z[n][3];
     signal output out[3];
 
+    var one[3] = [1, 0, 0];
     component prod = MlProd(n);
     for (var j = 0; j < n; j++) {
-        var bit = (row >> j) & 1;
         for (var e = 0; e < 3; e++) {
-            prod.f[j][e] <== bit == 1 ? z[j][e] : (e == 0 ? 1 : 0) - z[j][e];
+            if ((row >> j) & 1) {
+                prod.f[j][e] <== z[j][e];
+            } else {
+                prod.f[j][e] <== one[e] - z[j][e];
+            }
         }
     }
     out <== prod.out;
@@ -64,7 +69,12 @@ template MlEqTable(n) {
     for (var j = 0; j < n; j++) {
         var h = 1 << j;
         for (var p = 0; p < h; p++) {
-            hi[h + p - 1] <== CMul()(t[p], z[j]);
+            // t[0] is 1 on the first level
+            if (j == 0) {
+                hi[0] <== z[0];
+            } else {
+                hi[h + p - 1] <== CMul()(t[p], z[j]);
+            }
             for (var e = 0; e < 3; e++) {
                 t[p][e] = t[p][e] - hi[h + p - 1][e];
                 t[p + h][e] = hi[h + p - 1][e];
@@ -74,12 +84,42 @@ template MlEqTable(n) {
     out <== t;
 }
 
+// The multilinear through evals[s], s < 2^n, at point (bit j of s ↔ point[j]), as `mle_eval`: folds the low bit
+// first, 2^n − 1 CMuls.
+template MlMle(n) {
+    var N = 1 << n;
+    signal input evals[N][3];
+    signal input point[n][3];
+    signal output out[3];
+
+    // level j holds N >> j values; diff[o + i] = point[j]·(odd − even) of pair i, o = Σ_{<j} N >> (j + 1)
+    signal diff[N - 1][3];
+    var t[N][3] = evals;
+    var o = 0;
+    for (var j = 0; j < n; j++) {
+        var h = N >> (j + 1);
+        for (var i = 0; i < h; i++) {
+            var d[3];
+            for (var e = 0; e < 3; e++) {
+                d[e] = t[2 * i + 1][e] - t[2 * i][e];
+            }
+            diff[o + i] <== CMul()(point[j], d);
+            for (var e = 0; e < 3; e++) {
+                t[i][e] = t[2 * i][e] + diff[o + i][e];
+            }
+        }
+        o += h;
+    }
+    out <== t[0];
+}
+
 // Π_d (1 − rs_d + rs_d·z^(2^d)), as `pow_eval`.
 template MlPow(n) {
     signal input z[3];
     signal input rs[n][3];
     signal output out[3];
 
+    var one[3] = [1, 0, 0];
     signal zp[n][3];
     signal rz[n][3];
     component prod = MlProd(n);
@@ -91,7 +131,7 @@ template MlPow(n) {
         }
         rz[d] <== CMul()(rs[d], zp[d]);
         for (var e = 0; e < 3; e++) {
-            prod.f[d][e] <== (e == 0 ? 1 : 0) - rs[d][e] + rz[d][e];
+            prod.f[d][e] <== one[e] - rs[d][e] + rz[d][e];
         }
     }
     out <== prod.out;
