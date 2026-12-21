@@ -22,7 +22,12 @@ mod tests {
         seed: MlSeed,
         proof_values: Option<&[Ext]>,
     ) -> Result<(), MlError> {
-        verify_air(&test_key(ir), proof, publics, const_root, seed, proof_values)
+        // `None`: the proof's own const root and proof values, as a self-contained test has no other.
+        let key = test_key(ir);
+        let words = proof.to_flat(&key)?;
+        let own_root = if key.n_const_cols > 0 { proof.const_root } else { [Goldilocks::ZERO; 4] };
+        let root = const_root.copied().unwrap_or(own_root);
+        verify_air(&key, &words, publics, &root, seed, proof_values.unwrap_or(&proof.proof_values)).map(|_| ())
     }
 
     fn test_params() -> MlParams {

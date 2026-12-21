@@ -1,6 +1,7 @@
 //! Fiat–Shamir transcript for the multilinear protocol: a thin wrapper over
 //! `proofman_fields::Transcript` with extension-field challenges.
 
+use alloc::format;
 use alloc::vec::Vec;
 
 use proofman_fields::{
@@ -8,7 +9,7 @@ use proofman_fields::{
     TranscriptDyn,
 };
 
-use super::{Ext, MlHashFamily};
+use super::{Ext, MlError, MlHashFamily};
 
 pub struct MlTranscript {
     inner: TranscriptDyn<Goldilocks>,
@@ -54,25 +55,29 @@ impl MlTranscript {
         (0..n).map(|_| self.challenge()).collect()
     }
 
-    /// Verifier side of `grind`. At 0 bits the nonce must be 0.
-    #[must_use]
-    pub fn verify_grind(&mut self, nonce: u64, bits: u32) -> bool {
+    /// Replay a `grind`: its challenge (none at 0 bits), then the nonce; [`Grind::ok`] checks it.
+    pub fn replay_grind(&mut self, nonce: u64, bits: u32, site: PowSite) -> Grind {
         if bits == 0 {
-            return nonce == 0;
+            return Grind { challenge: Ext::ZERO, nonce, bits, site };
         }
-        let c = self.challenge();
-        let ok = nonce_ok(&c, nonce, bits, self.hash);
+        let challenge = self.challenge();
         self.absorb(&[Goldilocks::from_u64(nonce)]);
-        ok
+        Grind { challenge, nonce, bits, site }
     }
 
-    /// Verifier side of `grind_queries`; `None` on a bad nonce.
-    pub fn verify_grind_queries(&mut self, nonce: u64, bits: u32, n: u64, n_bits: u64) -> Option<Vec<u64>> {
-        let c = self.challenge();
-        let ok = nonce_ok(&c, nonce, bits, self.hash);
-        let positions = self.positions_from(&c, nonce, n, n_bits);
+    /// Replay a `grind_queries`: the grind and the `n` positions of `2^n_bits` it draws.
+    pub fn replay_grind_queries(
+        &mut self,
+        nonce: u64,
+        bits: u32,
+        n: u64,
+        n_bits: u64,
+        site: PowSite,
+    ) -> (Grind, Vec<u64>) {
+        let challenge = self.challenge();
+        let positions = self.positions_from(&challenge, nonce, n, n_bits);
         self.absorb(&[Goldilocks::from_u64(nonce)]);
-        ok.then_some(positions)
+        (Grind { challenge, nonce, bits, site }, positions)
     }
 
     /// The query positions a ground `(c, nonce)` draws (`grind_queries` on the prover side).
@@ -91,6 +96,39 @@ pub fn digest(hash: MlHashFamily, vals: &[Goldilocks]) -> [Goldilocks; 4] {
     let mut t = new_transcript::<Goldilocks>(hash.id());
     t.put(vals);
     t.get_state()[..4].try_into().expect("a transcript state has at least 4 cells")
+}
+
+/// Where a proof-of-work sits in the protocol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PowSite {
+    Batching,
+    Folding { block: usize, round: usize },
+    Ood { block: usize },
+    Queries { block: usize },
+}
+
+/// A replayed proof-of-work: the challenge it grinds against and the proof's nonce.
+#[derive(Debug, Clone, Copy)]
+pub struct Grind {
+    pub challenge: Ext,
+    pub nonce: u64,
+    pub bits: u32,
+    pub site: PowSite,
+}
+
+impl Grind {
+    /// A canonical nonce with `bits` leading zeros (only nonce 0 at 0 bits).
+    pub fn ok(&self, hash: MlHashFamily) -> bool {
+        nonce_ok(&self.challenge, self.nonce, self.bits, hash)
+    }
+}
+
+/// The first failing grind, as an error.
+pub fn check_grinds(grinds: &[Grind], hash: MlHashFamily) -> Result<(), MlError> {
+    match grinds.iter().find(|g| !g.ok(hash)) {
+        Some(g) => Err(MlError::FinalCheck(format!("{:?}: proof-of-work check failed", g.site))),
+        None => Ok(()),
+    }
 }
 
 /// A canonical nonce passing [`pow_ok`]; at 0 bits only nonce 0.

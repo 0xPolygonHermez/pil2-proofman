@@ -7,7 +7,10 @@ use alloc::vec::Vec;
 use proofman_fields::{Field, Goldilocks};
 use serde::{Deserialize, Serialize};
 
-use super::{eq_eval, mle_eval, pow_eval, verifier_sumcheck_round, Ext, MlError, MlHashFamily, MlParams, MlTranscript};
+use super::{
+    check_grinds, eq_eval, mle_eval, pow_eval, verifier_sumcheck_round, Ext, MlError, MlHashFamily, MlParams,
+    WhirChallenges,
+};
 
 /// Variables folded per block when `whir_fold_schedule` is empty.
 pub const DEFAULT_FOLDING_FACTOR: usize = 4;
@@ -198,11 +201,11 @@ pub fn fold_leaf_query(leaf: &[Ext], dom_bits: usize, base_pos: u64, rs: &[Ext])
     cur[0]
 }
 
+/// Check the WHIR opening of `Φ̃(point) = σ` against its replayed challenges; the sumcheck point on success.
+/// `stage_roots` and `stage_n_cols` are the committed matrices', in opening order.
 #[allow(clippy::too_many_arguments)]
-/// Verify the WHIR opening of `Φ̃(point) = σ`; the sumcheck point on success.
-pub fn whir_verify(
+pub fn whir_check(
     params: &MlParams,
-    transcript: &mut MlTranscript,
     n: usize,
     sigma: Ext,
     proof: &WhirOpeningProof,
@@ -211,36 +214,19 @@ pub fn whir_verify(
     stage_n_cols: &[usize],
     column_coeffs: &[Ext],
     point: &[Ext],
+    ch: &WhirChallenges,
 ) -> Result<Vec<Ext>, MlError> {
+    let (hash, llv) = (params.hash, params.last_level_verification);
+    check_grinds(&ch.grinds, hash)?;
     let n0_bits = params.n0_bits(n);
-    let total_cols: usize = stage_n_cols.iter().sum();
     let ks = fold_schedule(params, n)?;
     let n_rounds = ks.len();
     let fold_vars: usize = ks.iter().sum();
-    let schedule = block_query_counts(params, n_rounds)?;
-    let (hash, llv) = (params.hash, params.last_level_verification);
-
-    // Structural checks.
-    if proof.blocks.len() != n_rounds {
-        return Err(MlError::Malformed(format!("expected {n_rounds} blocks")));
-    }
-    if proof.tail_round_polys.len() != n - fold_vars {
-        return Err(MlError::Malformed("wrong tail length".into()));
-    }
-    if proof.final_poly.len() != 1usize << (n - fold_vars) {
-        return Err(MlError::Malformed("final polynomial has wrong length".into()));
-    }
-    if column_coeffs.len() != total_cols || stage_roots.len() != stage_n_cols.len() {
-        return Err(MlError::Malformed("column coefficient count mismatch".into()));
-    }
-    if proof.stage_last_levels.len() != stage_roots.len() {
-        return Err(MlError::Malformed("stage last-level count mismatch".into()));
-    }
 
     // Stored last levels must reduce to their roots (once per tree).
     let row_leaves = 1u64 << n0_bits;
     let phi_leaves = 1u64 << (n0_bits - ks[0]);
-    for (m, (root, ll)) in stage_roots.iter().zip(proof.stage_last_levels.iter()).enumerate() {
+    for (m, (root, ll)) in stage_roots.iter().zip(&proof.stage_last_levels).enumerate() {
         if !check_last_level(hash, root, ll, row_leaves, llv) {
             return Err(MlError::MerklePath(format!("stage {m}: last level does not reduce to the root")));
         }
@@ -249,7 +235,7 @@ pub fn whir_verify(
         return Err(MlError::MerklePath("Φ: last level does not reduce to the root".into()));
     }
 
-    // Accumulated weight `W = Σ coeff·kernel(rs[offset..])`, seeded with eq(u).
+    // Accumulated weight `W = Σ coeff·kernel(rs[offset..])`, seeded with eq(point).
     enum Kind {
         Eq(Vec<Ext>),
         Pow(Ext),
@@ -266,97 +252,37 @@ pub fn whir_verify(
     // f_{i-1}'s root and last level for i ≥ 2 (the previous block's), and its domain bits.
     let mut prev_fold: Option<([Goldilocks; 4], &[Goldilocks])> = None;
     let mut prev_dom_bits = n0_bits;
-
-    // Variables folded so far: Σ_{j<i} k_j entering block i.
     let mut folded = 0usize;
-    for i in 1..=n_rounds {
-        let k = ks[i - 1];
-        let group = 1usize << k;
-        let block = &proof.blocks[i - 1];
-        if block.round_polys.len() != k || block.folding_nonces.len() != k {
-            return Err(MlError::Malformed(format!("block {i}: expected {k} round polys and nonces")));
-        }
-
-        // (1) k sumcheck rounds.
-        let mut alphas = Vec::with_capacity(k);
-        for (r, ev) in block.round_polys.iter().enumerate() {
-            transcript.absorb_exts(ev);
-            if !transcript.verify_grind(block.folding_nonces[r], params.grinding.folding(i - 1, r)) {
-                return Err(MlError::FinalCheck(format!("block {i} round {r}: proof-of-work check failed")));
-            }
-            let a = transcript.challenge();
+    for (b, ((&k, block), round)) in ks.iter().zip(&proof.blocks).zip(&ch.blocks).enumerate() {
+        let i = b + 1;
+        for (ev, &a) in block.round_polys.iter().zip(&round.alphas) {
             claim = verifier_sumcheck_round(claim, &ev[..], a, rs.len())?;
             rs.push(a);
-            alphas.push(a);
         }
         folded += k;
-        let m_i = n - folded;
 
-        // (2) commit / final.
-        let mut z0: Option<Vec<Ext>> = None;
         if i < n_rounds {
-            let root = block.fold_root.ok_or_else(|| MlError::Malformed(format!("block {i}: missing fold root")))?;
-            transcript.absorb_root(&root);
-            let leaves = 1u64 << (n0_bits - i - ks[i]);
-            if !check_last_level(hash, &root, &block.fold_last_level, leaves, llv) {
+            let (Some(root), Some(z), Some(y0)) = (block.fold_root, &round.ood_point, block.ood_answer) else {
+                return Err(MlError::Malformed(format!("block {i}: missing fold root or OOD answer")));
+            };
+            if !check_last_level(hash, &root, &block.fold_last_level, 1u64 << (n0_bits - i - ks[i]), llv) {
                 return Err(MlError::MerklePath(format!("block {i}: last level does not reduce to the root")));
             }
-            if !transcript.verify_grind(block.ood_nonce, params.grinding.ood(i - 1)) {
-                return Err(MlError::FinalCheck(format!("block {i}: OOD proof-of-work check failed")));
-            }
-            let z = transcript.challenges(m_i);
-            let y0 = block.ood_answer.ok_or_else(|| MlError::Malformed(format!("block {i}: missing OOD answer")))?;
-            transcript.absorb_ext(&y0);
-            z0 = Some(z);
-        } else {
-            if block.fold_root.is_some()
-                || block.ood_answer.is_some()
-                || block.ood_nonce != 0
-                || !block.fold_last_level.is_empty()
-            {
-                return Err(MlError::Malformed("last block must not commit / OOD".into()));
-            }
-            transcript.absorb_exts(&proof.final_poly);
+            // OOD term (γ^1).
+            claim += round.gamma * y0;
+            weight.push(Term { offset: folded, coeff: round.gamma, kind: Kind::Eq(z.clone()) });
         }
 
-        // (3) Ground query positions, then γ — mirrors the prover's transcript order.
-        let t = schedule[i - 1];
         let fiber_bits = prev_dom_bits - k;
-        let q_bits = if i == 1 { prev_dom_bits } else { fiber_bits };
-        let indices = transcript
-            .verify_grind_queries(block.pow_nonce, params.grinding.queries(i - 1), t as u64, q_bits as u64)
-            .ok_or_else(|| MlError::FinalCheck(format!("block {i}: proof-of-work check failed")))?;
-        let gamma = transcript.challenge();
-        if block.query_openings.len() != indices.len() {
-            return Err(MlError::Malformed(format!("block {i}: query count mismatch")));
-        }
         let fiber_mask = (1u64 << fiber_bits) - 1;
-
-        // OOD term (γ^1).
-        let mut gpow = gamma;
-        if let (Some(z), Some(y0)) = (&z0, block.ood_answer) {
-            claim += gpow * y0;
-            weight.push(Term { offset: folded, coeff: gpow, kind: Kind::Eq(z.clone()) });
-        }
-
-        for (&x, opening) in indices.iter().zip(block.query_openings.iter()) {
+        let mut gpow = round.gamma;
+        for (&x, opening) in round.queries.iter().zip(&block.query_openings) {
             let p = x & fiber_mask;
             let fiber = match (opening, &prev_fold) {
                 (WhirOracleOpening::First { rows, row_paths, phi_leaf, phi_path }, None) => {
-                    if rows.len() != stage_roots.len() || row_paths.len() != stage_roots.len() {
-                        return Err(MlError::Malformed(format!("block {i}: stage opening count mismatch")));
-                    }
-                    if phi_leaf.len() != group {
-                        return Err(MlError::Malformed(format!("block {i}: Φ leaf length")));
-                    }
                     let mut combo = Ext::ZERO;
                     let mut col_idx = 0;
-                    for (m, ((row, path), &n_cols)) in
-                        rows.iter().zip(row_paths.iter()).zip(stage_n_cols.iter()).enumerate()
-                    {
-                        if row.len() != n_cols {
-                            return Err(MlError::Malformed(format!("block {i}: stage {m} row length")));
-                        }
+                    for (m, ((row, path), &n_cols)) in rows.iter().zip(row_paths).zip(stage_n_cols).enumerate() {
                         let ll = &proof.stage_last_levels[m];
                         if !verify_mt_leaf(hash, &stage_roots[m], ll, path, x, row, row_leaves, llv) {
                             return Err(MlError::MerklePath(format!("block {i}, stage {m}, pos {x}")));
@@ -373,22 +299,19 @@ pub fn whir_verify(
                     if phi_leaf[(x >> fiber_bits) as usize] != combo {
                         return Err(MlError::FinalCheck(format!("block {i}: Φ disagrees with the stage rows at {x}")));
                     }
-                    phi_leaf.clone()
+                    phi_leaf
                 }
                 (WhirOracleOpening::Fold { leaf, path }, Some((root, ll))) => {
-                    if leaf.len() != group {
-                        return Err(MlError::Malformed(format!("block {i}: fold leaf length")));
-                    }
                     let flat: Vec<Goldilocks> = leaf.iter().flat_map(|v| v.value).collect();
                     if !verify_mt_leaf(hash, root, ll, path, p, &flat, 1u64 << fiber_bits, llv) {
                         return Err(MlError::MerklePath(format!("block {i}, fold oracle, pos {p}")));
                     }
-                    leaf.clone()
+                    leaf
                 }
                 _ => return Err(MlError::Malformed(format!("block {i}: wrong opening kind"))),
             };
-            let y_j = fold_leaf_query(&fiber, prev_dom_bits, p, &alphas);
-            gpow *= gamma;
+            let y_j = fold_leaf_query(fiber, prev_dom_bits, p, &round.alphas);
+            gpow *= round.gamma;
             claim += gpow * y_j;
             let zj = Ext::from_base(domain_point(prev_dom_bits, k, p));
             weight.push(Term { offset: folded, coeff: gpow, kind: Kind::Pow(zj) });
@@ -401,9 +324,7 @@ pub fn whir_verify(
     }
 
     // Tail sumcheck rounds.
-    for ev in &proof.tail_round_polys {
-        transcript.absorb_exts(ev);
-        let a = transcript.challenge();
+    for (ev, &a) in proof.tail_round_polys.iter().zip(&ch.tail) {
         claim = verifier_sumcheck_round(claim, &ev[..], a, rs.len())?;
         rs.push(a);
     }

@@ -9,10 +9,10 @@ pub use proofman_verifier::multilinear::{digest, pow_ok, MlTranscript};
 /// Proof-of-work searches on an [`MlTranscript`].
 pub trait Grind {
     /// Squeeze `c`, find `nonce` with `H8([c, nonce, 0…])[0] < 2^(64−bits)`, absorb it;
-    /// `bits == 0` touches nothing and returns 0 (`verify_grind` on the verifier side).
+    /// `bits == 0` touches nothing and returns 0 (`replay_grind` on the verifier side).
     fn grind(&mut self, bits: u32) -> u64;
     /// Squeeze `c`, grind, draw `n` indices of `n_bits` from `(c, nonce)`, absorb the nonce;
-    /// runs at 0 bits too, with nonce 0 (`verify_grind_queries` on the verifier side).
+    /// runs at 0 bits too, with nonce 0 (`replay_grind_queries` on the verifier side).
     fn grind_queries(&mut self, bits: u32, n: u64, n_bits: u64) -> (u64, Vec<u64>);
 }
 
@@ -72,9 +72,15 @@ mod tests {
         let mut tp = seeded();
         let nonce = tp.grind(bits);
         let mut tv = seeded();
-        assert!(tv.verify_grind(nonce, bits), "the winning nonce must verify");
+        let hash = crate::MlHashFamily::Blake3;
+        assert!(
+            tv.replay_grind(nonce, bits, proofman_verifier::multilinear::PowSite::Batching).ok(hash),
+            "the winning nonce must verify"
+        );
         assert_eq!(tp.challenge(), tv.challenge(), "post-grind transcripts diverged");
-        assert!(!seeded().verify_grind(nonce.wrapping_add(1), bits), "a wrong nonce must be rejected");
+        let wrong =
+            seeded().replay_grind(nonce.wrapping_add(1), bits, proofman_verifier::multilinear::PowSite::Batching);
+        assert!(!wrong.ok(hash), "a wrong nonce must be rejected");
     }
 
     /// `bits == 0` is a pure no-op: no nonce absorbed, transcript unchanged.

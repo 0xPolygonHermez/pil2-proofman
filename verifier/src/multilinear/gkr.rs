@@ -6,7 +6,7 @@ use core::ops::Mul;
 
 use serde::{Deserialize, Serialize};
 
-use super::{eq::eq_table, gruen_round, Ext, MlError, MlTranscript};
+use super::{eq::eq_table, gruen_round, Ext, GkrChallenges, MlError};
 
 /// Row/term layout of the fraction-tree input: `index = row + t·2^n_bits` over
 /// `M = terms.len().next_power_of_two()` terms — term bits in the high
@@ -85,72 +85,30 @@ pub fn split_claims(vals: &[Ext], mus: &[Ext]) -> (Ext, Ext) {
     (0..w).fold((Ext::ZERO, Ext::ZERO), |(p, q), s| (p + e[s] * vals[s], q + e[s] * vals[w + s]))
 }
 
-/// Verify the GKR walk of a fractional sumcheck over `2^n_vars` input
-/// fractions, returning the input-layer evaluation claims the caller must
-/// discharge. Rejects a zero output denominator.
-pub fn verify_fractional_sum(
-    proof: &FractionalSumcheckProof,
-    n_vars: usize,
-    transcript: &mut MlTranscript,
-) -> Result<InputClaims, MlError> {
-    let steps = gkr_steps(n_vars);
-    if proof.layer_round_polys.len() != steps.len() || proof.layer_claims.len() != steps.len() {
-        return Err(MlError::Malformed(format!("fractional sumcheck: expected {} steps", steps.len())));
-    }
+/// Check the GKR walk of a fractional sumcheck against its replayed challenges, returning the input-layer
+/// evaluation claims the caller must discharge. Rejects a zero output denominator.
+pub fn check_fractional_sum(proof: &FractionalSumcheckProof, ch: &GkrChallenges) -> Result<InputClaims, MlError> {
     if proof.q_out.is_zero() {
         return Err(MlError::Malformed("fractional sumcheck: zero output denominator".into()));
     }
-
-    transcript.absorb_ext(&proof.p_out);
-    transcript.absorb_ext(&proof.q_out);
-
-    let mut point: Vec<Ext> = Vec::new();
     let (mut claim_p, mut claim_q) = (proof.p_out, proof.q_out);
-
-    for (step, &(j, a)) in steps.iter().enumerate() {
-        let w = 1usize << a;
-        let lambda = transcript.challenge();
-        let mut claim = claim_p + lambda * claim_q;
-
-        let rounds = &proof.layer_round_polys[step];
-        if rounds.len() != j {
-            return Err(MlError::Malformed(format!("fractional sumcheck step {step}: expected {j} rounds")));
+    for (step, ((st, rounds), vals)) in
+        ch.steps.iter().zip(&proof.layer_round_polys).zip(&proof.layer_claims).enumerate()
+    {
+        let mut claim = claim_p + st.lambda * claim_q;
+        for ((sent, &r), &rho) in rounds.iter().zip(&st.point).zip(&st.rho) {
+            claim = gruen_round(claim, sent, r, rho);
         }
-        let mut rho = Vec::with_capacity(j);
-        for (i, sent) in rounds.iter().enumerate() {
-            if sent.len() != w {
-                return Err(MlError::Malformed(format!(
-                    "fractional sumcheck step {step} round {i}: expected {w} evaluations"
-                )));
-            }
-            transcript.absorb_exts(sent);
-            let ch = transcript.challenge();
-            claim = gruen_round(claim, sent, point[i], ch);
-            rho.push(ch);
-        }
-
-        // Final check of the step sumcheck: the eq factor is absorbed by the
-        // Gruen rounds, so the claim equals the batched merge on the split values.
-        let vals = &proof.layer_claims[step];
-        if vals.len() != 2 * w {
-            return Err(MlError::Malformed(format!(
-                "fractional sumcheck step {step}: expected {} split values",
-                2 * w
-            )));
-        }
-        if claim != layer_f(&vals[..w], &vals[w..], lambda) {
+        // The eq factor is absorbed by the Gruen rounds: the claim is the batched merge on the split values.
+        let w = vals.len() / 2;
+        if claim != layer_f(&vals[..w], &vals[w..], st.lambda) {
             return Err(MlError::FinalCheck(format!(
                 "fractional sumcheck step {step}: claim inconsistent with split values"
             )));
         }
-
-        transcript.absorb_exts(vals);
-        let mus = transcript.challenges(a);
-        (claim_p, claim_q) = split_claims(vals, &mus);
-        point = mus.into_iter().chain(rho).collect();
+        (claim_p, claim_q) = split_claims(vals, &st.mus);
     }
-
-    Ok(InputClaims { point, p: claim_p, q: claim_q })
+    Ok(InputClaims { point: ch.point.clone(), p: claim_p, q: claim_q })
 }
 
 /// What the GKR walk hands to the fused sumcheck: its point and the input-layer claim
@@ -179,14 +137,7 @@ impl BusInput {
     }
 }
 
-/// Replay the GKR walk, returning the input-layer claim for the fused zerocheck.
-pub fn verify_bus_phase(
-    n_terms: usize,
-    proof: &BusProof,
-    n_bits: usize,
-    transcript: &mut MlTranscript,
-) -> Result<BusInput, MlError> {
-    let input_claims = verify_fractional_sum(&proof.fractional, bus_layout(n_terms).1 + n_bits, transcript)?;
-    let mu = transcript.challenge();
-    Ok(BusInput::new(n_terms, input_claims, mu))
+/// Check the bus phase, returning the input-layer claim for the fused zerocheck.
+pub fn check_bus_phase(n_terms: usize, proof: &BusProof, ch: &GkrChallenges) -> Result<BusInput, MlError> {
+    Ok(BusInput::new(n_terms, check_fractional_sum(&proof.fractional, ch)?, ch.mu))
 }

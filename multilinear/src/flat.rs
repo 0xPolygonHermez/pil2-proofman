@@ -38,8 +38,8 @@ mod tests {
         assert_eq!(flat.len(), layout.words());
         let back = MlProof::from_flat(&vk, &flat, publics, &proof.proof_values).unwrap();
         assert_eq!(bytes(&back), bytes(proof));
-        let pv = Some(&proof.proof_values[..]);
-        verify_air(&vk, &back, publics, None, seed, pv).expect("the decoded proof verifies");
+        let const_root = if vk.n_const_cols > 0 { proof.const_root } else { [Goldilocks::new(0); 4] };
+        verify_air(&vk, &flat, publics, &const_root, seed, &proof.proof_values).expect("the flat proof verifies");
 
         assert!(MlProof::from_flat(&vk, &flat[1..], publics, &[]).is_err(), "a short proof");
         let (at, _) = layout.section("claims").unwrap();

@@ -44,8 +44,8 @@ use crate::transcript::{Grind, MlTranscript};
 
 use super::common::MlParams;
 pub use proofman_verifier::multilinear::{
-    fold_leaf_query, whir_verify, block_query_counts, fold_schedule, num_fold_rounds, WhirBlock, WhirOpeningProof,
-    WhirOracleOpening, DEFAULT_FOLDING_FACTOR,
+    fold_leaf_query, whir_check, whir_transcript, block_query_counts, fold_schedule, num_fold_rounds, WhirBlock,
+    WhirOpeningProof, WhirOracleOpening, DEFAULT_FOLDING_FACTOR,
 };
 
 /// Leading word of a `.mlconst.bin` ("MLCONST2").
@@ -513,7 +513,8 @@ mod tests {
         }
         let _ = tv.challenge();
         tv.absorb_root(&s.phi_root);
-        whir_verify(p, &mut tv, n, sigma, proof, &s.phi_root, &s.roots, &s.n_cols, &s.coeffs, &s.lambda)
+        let ch = whir_transcript(&mut tv, p, n, proof)?;
+        whir_check(p, n, sigma, proof, &s.phi_root, &s.roots, &s.n_cols, &s.coeffs, &s.lambda, &ch)
     }
 
     /// Full roundtrip, two stage matrices, multi-block (n=12, k=4 ⇒ R=2, no tail).

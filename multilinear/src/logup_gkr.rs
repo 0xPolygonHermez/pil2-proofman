@@ -43,7 +43,7 @@ use crate::transcript::MlTranscript;
 use proofman_fields::{Field, Goldilocks};
 use std::ops::{Add, Mul, Sub};
 pub use proofman_verifier::multilinear::{
-    gkr_steps, layer_f, split_claims, verify_bus_phase, verify_fractional_sum, BusInput, BusProof,
+    check_bus_phase, check_fractional_sum, gkr_steps, gkr_transcript, layer_f, split_claims, BusInput, BusProof,
     FractionalSumcheckProof, InputClaims,
 };
 
@@ -659,7 +659,7 @@ mod tests {
             let (proof, prover_claims) = prove_fractional_sum(tree, &mut tp);
 
             let mut tv = MlTranscript::new(crate::MlHashFamily::Blake3);
-            let verifier_claims = verify_fractional_sum(&proof, k, &mut tv).expect("verify");
+            let verifier_claims = check_fractional_sum(&proof, &gkr_transcript(&mut tv, &proof, k)).expect("verify");
             assert_eq!(prover_claims, verifier_claims, "k={k}");
 
             assert_eq!(verifier_claims.point.len(), k);
@@ -678,7 +678,8 @@ mod tests {
         let (proof, _) = prove_fractional_sum(tree, &mut MlTranscript::new(crate::MlHashFamily::Blake3));
 
         let rejected = |proof: &FractionalSumcheckProof| -> bool {
-            match verify_fractional_sum(proof, k, &mut MlTranscript::new(crate::MlHashFamily::Blake3)) {
+            let ch = gkr_transcript(&mut MlTranscript::new(crate::MlHashFamily::Blake3), proof, k);
+            match check_fractional_sum(proof, &ch) {
                 Err(_) => true,
                 Ok(claims) => claims.p != mle_eval_base(&p, &claims.point) || claims.q != mle_eval(&q, &claims.point),
             }

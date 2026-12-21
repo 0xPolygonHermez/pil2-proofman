@@ -526,7 +526,7 @@ pub fn ml_verifier_hashes_with(key: &proofman_multilinear::MlVerifierKey, openin
     let ext = FIELD_EXTENSION;
     let mut counts = HashCounts::default();
     let mut t = TranscriptSim::new(family);
-    // `verify_grind`: a challenge, one width-8 hash, the nonce absorbed; nothing at 0 bits.
+    // `replay_grind`: a challenge, one width-8 hash, the nonce absorbed; nothing at 0 bits.
     let grind = |t: &mut TranscriptSim, g: &mut u64, bits: u32| {
         if bits > 0 {
             t.get_field();
@@ -637,7 +637,7 @@ pub fn ml_verifier_hashes_with(key: &proofman_multilinear::MlVerifierKey, openin
         let queries = p.whir_query_schedule[b] as u64;
         let fiber_bits = prev_dom_bits - k;
         let q_bits = if i == 1 && committed_phi { prev_dom_bits } else { fiber_bits };
-        // `verify_grind_queries`: positions come from a fresh transcript over (c, nonce).
+        // `replay_grind_queries`: positions come from a fresh transcript over (c, nonce).
         t.get_field();
         if p.grinding.queries(b) > 0 {
             counts.grinding += 1;

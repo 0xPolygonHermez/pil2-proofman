@@ -36,11 +36,11 @@ the modules below and adds the prover.
 | `shape.rs`, `vk.rs` | `MlShape`, `MlParams`, `MlHashFamily`, `MlGrinding`; `MlVerifierKey` (shape, claims, degree, constraints) |
 | `constraints.rs` | `MlConstraints`: the setup's constraint DAG, resolved and evaluated on the claimed openings |
 | `eq.rs`, `sumcheck.rs`, `kernels.rs` | closed-form `eq`/rotation/skip/`pow` kernels; the round check; claim kernels and column order |
-| `transcript.rs`, `replay.rs` | Fiat–Shamir and grinding checks; the transcript seed and stage-2 challenges |
+| `transcript.rs`, `replay.rs` | Fiat–Shamir; `ml_transcript`: every challenge, query position and grinding as a pure function of the proof |
 | `proof.rs`, `flat.rs` | `MlProof`, `MlSeed`; the flat proof and its section layout |
-| `gkr.rs` | the GKR walk's messages and `verify_fractional_sum` / `verify_bus_phase` |
-| `whir.rs` | WHIR's schedules, messages, Merkle checks and `whir_verify` |
-| `verify.rs` | `verify_air`: the full protocol of one instance |
+| `gkr.rs` | the GKR walk's messages and `check_fractional_sum` / `check_bus_phase` |
+| `whir.rs` | WHIR's schedules, messages, Merkle checks and `whir_check` |
+| `verify.rs` | `verify_air`: decode the flat proof, replay its transcript, check it |
 
 | Prover module | What it does |
 |---|---|
