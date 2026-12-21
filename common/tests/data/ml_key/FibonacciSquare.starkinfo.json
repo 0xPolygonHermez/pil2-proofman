@@ -1,0 +1,398 @@
+{
+ "keyVersion": 2,
+ "name": "FibonacciSquare",
+ "cmPolsMap": [
+  {
+   "stage": 1,
+   "name": "a",
+   "dim": 1,
+   "polsMapId": 0,
+   "stageId": 0,
+   "stagePos": 0
+  },
+  {
+   "stage": 1,
+   "name": "b",
+   "dim": 1,
+   "polsMapId": 1,
+   "stageId": 1,
+   "stagePos": 1
+  },
+  {
+   "stage": 1,
+   "name": "test",
+   "dim": 1,
+   "polsMapId": 2,
+   "stageId": 2,
+   "stagePos": 2
+  },
+  {
+   "stage": 1,
+   "name": "test2",
+   "dim": 1,
+   "polsMapId": 3,
+   "stageId": 3,
+   "stagePos": 3
+  },
+  {
+   "stage": 1,
+   "name": "test3",
+   "dim": 1,
+   "polsMapId": 4,
+   "stageId": 4,
+   "stagePos": 4
+  }
+ ],
+ "constPolsMap": [
+  {
+   "stage": 0,
+   "name": "FibonacciSquare.L1",
+   "dim": 1,
+   "polsMapId": 0,
+   "stageId": 0
+  }
+ ],
+ "challengesMap": [
+  {
+   "name": "std_alpha",
+   "stage": 2,
+   "dim": 3,
+   "stageId": 0
+  },
+  {
+   "name": "std_gamma",
+   "stage": 2,
+   "dim": 3,
+   "stageId": 1
+  },
+  {
+   "name": "std_vc",
+   "stage": 3,
+   "dim": 3,
+   "stageId": 0
+  },
+  {
+   "name": "std_xi",
+   "stage": 4,
+   "dim": 3,
+   "stageId": 0
+  },
+  {
+   "name": "std_vf1",
+   "stage": 5,
+   "dim": 3,
+   "stageId": 0
+  },
+  {
+   "name": "std_vf2",
+   "stage": 5,
+   "dim": 3,
+   "stageId": 1
+  }
+ ],
+ "publicsMap": [
+  {
+   "name": "module",
+   "stage": 1
+  },
+  {
+   "name": "in1",
+   "stage": 1
+  },
+  {
+   "name": "in2",
+   "stage": 1
+  },
+  {
+   "name": "out",
+   "stage": 1
+  },
+  {
+   "name": "rom_root",
+   "stage": 1,
+   "lengths": [
+    0
+   ]
+  },
+  {
+   "name": "rom_root",
+   "stage": 1,
+   "lengths": [
+    1
+   ]
+  },
+  {
+   "name": "rom_root",
+   "stage": 1,
+   "lengths": [
+    2
+   ]
+  },
+  {
+   "name": "rom_root",
+   "stage": 1,
+   "lengths": [
+    3
+   ]
+  }
+ ],
+ "proofValuesMap": [
+  {
+   "name": "value1",
+   "stage": 1
+  },
+  {
+   "name": "value2",
+   "stage": 1
+  }
+ ],
+ "airgroupValuesMap": [
+  {
+   "name": "FiboCPU.fibo_ag1",
+   "stage": 1
+  },
+  {
+   "name": "FiboCPU.gsum_result",
+   "stage": 2
+  }
+ ],
+ "airValuesMap": [
+  {
+   "name": "FibonacciSquare.fibo1",
+   "stage": 1,
+   "lengths": [
+    0
+   ]
+  },
+  {
+   "name": "FibonacciSquare.fibo1",
+   "stage": 1,
+   "lengths": [
+    1
+   ]
+  },
+  {
+   "name": "FibonacciSquare.fibo3",
+   "stage": 2
+  }
+ ],
+ "mapSectionsN": {
+  "const": 1,
+  "rom0": 2,
+  "cm1": 5,
+  "cm2": 0,
+  "cm3": 0
+ },
+ "airId": 0,
+ "airgroupId": 0,
+ "circuitType": 2,
+ "nConstants": 1,
+ "nPublics": 8,
+ "airGroupValues": [
+  {
+   "aggType": 0,
+   "stage": 1
+  },
+  {
+   "aggType": 0,
+   "stage": 2
+  }
+ ],
+ "nStages": 2,
+ "customCommits": [
+  {
+   "name": "rom",
+   "publicValues": [
+    {
+     "idx": 4
+    },
+    {
+     "idx": 5
+    },
+    {
+     "idx": 6
+    },
+    {
+     "idx": 7
+    }
+   ],
+   "stageWidths": [
+    2
+   ]
+  }
+ ],
+ "customCommitsMap": [
+  [
+   {
+    "stage": 0,
+    "name": "line",
+    "dim": 1,
+    "polsMapId": 0,
+    "stageId": 0,
+    "stagePos": 0
+   },
+   {
+    "stage": 0,
+    "name": "flags",
+    "dim": 1,
+    "polsMapId": 1,
+    "stageId": 1,
+    "stagePos": 1
+   }
+  ]
+ ],
+ "starkStruct": {
+  "nBits": 22,
+  "merkleTreeArity": 2,
+  "transcriptArity": 2,
+  "lastLevelVerification": 4,
+  "nBitsExt": 23,
+  "verificationHashType": "GL",
+  "commitmentHash": "blake3",
+  "foldingFactors": [
+   5,
+   4,
+   4,
+   4
+  ],
+  "logDegrees": [
+   22,
+   17,
+   13,
+   9,
+   5
+  ],
+  "logDomainSizes": [
+   23,
+   18,
+   14,
+   10,
+   6
+  ],
+  "numQueries": 211,
+  "grindingBitsQueries": 24
+ },
+ "boundaries": [
+  {
+   "name": "everyRow"
+  }
+ ],
+ "openingPoints": [
+  0,
+  1,
+  2,
+  3
+ ],
+ "cExpId": 4294967295,
+ "qDim": 3,
+ "qDeg": 0,
+ "nConstraints": 15,
+ "nCommitmentsStage1": 0,
+ "evMap": [
+  {
+   "type": "custom",
+   "id": 0,
+   "prime": 0,
+   "openingPos": 0,
+   "commitId": 0
+  },
+  {
+   "type": "custom",
+   "id": 1,
+   "prime": 0,
+   "openingPos": 0,
+   "commitId": 0
+  },
+  {
+   "type": "const",
+   "id": 0,
+   "prime": 0,
+   "openingPos": 0
+  },
+  {
+   "type": "cm",
+   "id": 0,
+   "prime": 0,
+   "openingPos": 0
+  },
+  {
+   "type": "cm",
+   "id": 1,
+   "prime": 0,
+   "openingPos": 0
+  },
+  {
+   "type": "cm",
+   "id": 2,
+   "prime": 0,
+   "openingPos": 0
+  },
+  {
+   "type": "cm",
+   "id": 3,
+   "prime": 0,
+   "openingPos": 0
+  },
+  {
+   "type": "cm",
+   "id": 4,
+   "prime": 0,
+   "openingPos": 0
+  },
+  {
+   "type": "const",
+   "id": 0,
+   "prime": 1,
+   "openingPos": 1
+  },
+  {
+   "type": "cm",
+   "id": 0,
+   "prime": 1,
+   "openingPos": 1
+  },
+  {
+   "type": "cm",
+   "id": 1,
+   "prime": 1,
+   "openingPos": 1
+  },
+  {
+   "type": "const",
+   "id": 0,
+   "prime": 2,
+   "openingPos": 2
+  },
+  {
+   "type": "cm",
+   "id": 0,
+   "prime": 2,
+   "openingPos": 2
+  },
+  {
+   "type": "cm",
+   "id": 1,
+   "prime": 2,
+   "openingPos": 2
+  },
+  {
+   "type": "const",
+   "id": 0,
+   "prime": 3,
+   "openingPos": 3
+  },
+  {
+   "type": "cm",
+   "id": 0,
+   "prime": 3,
+   "openingPos": 3
+  }
+ ],
+ "friBatchSize": 16,
+ "security": {
+  "proximityGap": 0.0033333333333333335,
+  "proximityParameter": 0.2895598854801191,
+  "regime": "JBR"
+ },
+ "multilinear": true
+}

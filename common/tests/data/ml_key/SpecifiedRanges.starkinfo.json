@@ -1,0 +1,230 @@
+{
+ "keyVersion": 2,
+ "name": "SpecifiedRanges",
+ "cmPolsMap": [
+  {
+   "stage": 1,
+   "name": "mul",
+   "dim": 1,
+   "polsMapId": 0,
+   "stageId": 0,
+   "lengths": [
+    0
+   ],
+   "stagePos": 0
+  }
+ ],
+ "constPolsMap": [
+  {
+   "stage": 0,
+   "name": "SpecifiedRanges.OPID",
+   "dim": 1,
+   "polsMapId": 0,
+   "stageId": 0,
+   "lengths": [
+    0
+   ]
+  },
+  {
+   "stage": 0,
+   "name": "SpecifiedRanges.VALS",
+   "dim": 1,
+   "polsMapId": 1,
+   "stageId": 1,
+   "lengths": [
+    0
+   ]
+  }
+ ],
+ "challengesMap": [
+  {
+   "name": "std_alpha",
+   "stage": 2,
+   "dim": 3,
+   "stageId": 0
+  },
+  {
+   "name": "std_gamma",
+   "stage": 2,
+   "dim": 3,
+   "stageId": 1
+  },
+  {
+   "name": "std_vc",
+   "stage": 3,
+   "dim": 3,
+   "stageId": 0
+  },
+  {
+   "name": "std_xi",
+   "stage": 4,
+   "dim": 3,
+   "stageId": 0
+  },
+  {
+   "name": "std_vf1",
+   "stage": 5,
+   "dim": 3,
+   "stageId": 0
+  },
+  {
+   "name": "std_vf2",
+   "stage": 5,
+   "dim": 3,
+   "stageId": 1
+  }
+ ],
+ "publicsMap": [
+  {
+   "name": "module",
+   "stage": 1
+  },
+  {
+   "name": "in1",
+   "stage": 1
+  },
+  {
+   "name": "in2",
+   "stage": 1
+  },
+  {
+   "name": "out",
+   "stage": 1
+  },
+  {
+   "name": "rom_root",
+   "stage": 1,
+   "lengths": [
+    0
+   ]
+  },
+  {
+   "name": "rom_root",
+   "stage": 1,
+   "lengths": [
+    1
+   ]
+  },
+  {
+   "name": "rom_root",
+   "stage": 1,
+   "lengths": [
+    2
+   ]
+  },
+  {
+   "name": "rom_root",
+   "stage": 1,
+   "lengths": [
+    3
+   ]
+  }
+ ],
+ "proofValuesMap": [
+  {
+   "name": "value1",
+   "stage": 1
+  },
+  {
+   "name": "value2",
+   "stage": 1
+  }
+ ],
+ "airgroupValuesMap": [
+  {
+   "name": "FiboCPU.fibo_ag1",
+   "stage": 1
+  },
+  {
+   "name": "FiboCPU.gsum_result",
+   "stage": 2
+  }
+ ],
+ "airValuesMap": [],
+ "mapSectionsN": {
+  "const": 2,
+  "cm1": 1,
+  "cm2": 0,
+  "cm3": 0
+ },
+ "airId": 2,
+ "airgroupId": 0,
+ "circuitType": 10,
+ "nConstants": 2,
+ "nPublics": 8,
+ "airGroupValues": [
+  {
+   "aggType": 0,
+   "stage": 1
+  },
+  {
+   "aggType": 0,
+   "stage": 2
+  }
+ ],
+ "nStages": 2,
+ "customCommits": [],
+ "customCommitsMap": [],
+ "starkStruct": {
+  "nBits": 8,
+  "merkleTreeArity": 2,
+  "transcriptArity": 2,
+  "lastLevelVerification": 4,
+  "nBitsExt": 9,
+  "verificationHashType": "GL",
+  "commitmentHash": "blake3",
+  "foldingFactors": [
+   3
+  ],
+  "logDegrees": [
+   8,
+   5
+  ],
+  "logDomainSizes": [
+   9,
+   6
+  ],
+  "numQueries": 211,
+  "grindingBitsQueries": 24
+ },
+ "boundaries": [
+  {
+   "name": "everyRow"
+  }
+ ],
+ "openingPoints": [
+  0
+ ],
+ "cExpId": 4294967295,
+ "qDim": 3,
+ "qDeg": 0,
+ "nConstraints": 1,
+ "nCommitmentsStage1": 0,
+ "evMap": [
+  {
+   "type": "const",
+   "id": 0,
+   "prime": 0,
+   "openingPos": 0
+  },
+  {
+   "type": "const",
+   "id": 1,
+   "prime": 0,
+   "openingPos": 0
+  },
+  {
+   "type": "cm",
+   "id": 0,
+   "prime": 0,
+   "openingPos": 0
+  }
+ ],
+ "friBatchSize": 3,
+ "security": {
+  "proximityGap": 0.0033333333333333335,
+  "proximityParameter": 0.2895598854801191,
+  "regime": "JBR"
+ },
+ "multilinear": true
+}

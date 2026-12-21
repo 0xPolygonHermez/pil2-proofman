@@ -124,14 +124,7 @@ pub trait LeafSource {
     }
 }
 
-/// The extension-basis element `u` (coordinates `[0, 1, 0]`): an ext-valued
-/// column with coordinate base columns `(c0, c1, c2)` has value
-/// `c0 + c1·u + c2·u²`. MLE is linear over the extension, so reassembling
-/// coordinate MLEs commutes with folding/evaluation.
-#[inline]
-pub(crate) fn ext_u() -> Ext {
-    Ext::from_array(&[Goldilocks::ZERO, Goldilocks::ONE, Goldilocks::ZERO])
-}
+pub(crate) use proofman_verifier::multilinear::ext_u;
 
 fn assemble_dim<S: LeafSource>(src: &S, stage: u8, base: u32, row_offset: i32, dim: u8) -> Val {
     if dim == 1 {
@@ -347,7 +340,8 @@ pub mod test_air {
 
     /// `ir`'s verifying key, from the DAG of `ir` itself (a test AIR has no setup).
     pub fn test_key(ir: &AirIr) -> crate::MlVerifierKey {
-        crate::MlVerifierKey::new(ir.shape.clone(), crate::MlConstraints::from_ir(ir)).expect("a test AIR's key")
+        crate::MlVerifierKey::new(ir.shape.clone(), crate::constraints::from_ir::test_constraints(ir))
+            .expect("a test AIR's key")
     }
 
     pub fn fib_ir(n_bits: u32, params: MlParams) -> AirIr {

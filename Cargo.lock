@@ -1546,7 +1546,6 @@ dependencies = [
  "constraint-dag",
  "env_logger",
  "log",
- "proofman-common",
  "proofman-fields",
  "proofman-starks-lib-c",
  "proofman-util",

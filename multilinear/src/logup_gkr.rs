@@ -32,6 +32,7 @@
 //! random point, which the caller discharges (for LogUp: an eq-weighted
 //! sumcheck over the bus-term expressions, then the PCS opening).
 
+use crate::constraints::bus_layout;
 use crate::eq::eq_evals;
 use crate::error::MlError;
 use crate::evaluator::{eval_operand_cone, LeafSource, Program, Val};
@@ -518,14 +519,6 @@ impl BusInput {
         }
         roots
     }
-}
-
-/// Row/term layout of the fraction-tree input: `index = row + t·2^n_bits` over
-/// `M = terms.len().next_power_of_two()` terms — term bits in the high
-/// variables, so the padded terms (`0/1`) are a virtual tail the prover never stores.
-pub(crate) fn bus_layout(n_terms: usize) -> (usize, usize) {
-    let cap = n_terms.next_power_of_two();
-    (cap, cap.trailing_zeros() as usize)
 }
 
 /// The bus input layer: leaf `row + t·2^n_bits` is term `t` at `row`,

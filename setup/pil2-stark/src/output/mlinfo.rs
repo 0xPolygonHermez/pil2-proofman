@@ -386,7 +386,7 @@ pub fn ml_verifier(
 ) -> Result<(serde_json::Value, MlVerifierKey)> {
     let json = ml_verifier_json(cs, im)?;
     let si = proofman_common::StarkInfo::try_from_value(si)?;
-    let key = MlVerifierKey::resolve(&si, &json, MlParams::default())?;
+    let key = proofman_common::resolve_ml_key(&si, &json, MlParams::default())?;
     Ok((json, key))
 }
 
@@ -466,7 +466,7 @@ pub fn ml_piop_security_bits(key: &MlVerifierKey, skip_bits: usize) -> f64 {
     let every_row = (0..cons.layout().n_constraints).filter(|&t| cons.boundary(t) == Boundary::EveryRow).count() as f64;
     let mut err = every_row + n;
     err += if l > 0 { d * ((1u64 << l) - 1) as f64 + (n - l as f64) * (d + 1.0) } else { n * (d + 1.0) };
-    if let Some(bus) = &key.bus {
+    if let Some(bus) = &key.bus() {
         let terms = (bus.n_terms.max(1)).next_power_of_two().trailing_zeros() as f64;
         // Step (j, a): λ, j rounds of degree 2^a + 1 (eq included), a μ's; then the input layer's term weights and β.
         let steps = proofman_multilinear::gkr_steps((n + terms) as usize);

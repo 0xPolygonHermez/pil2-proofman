@@ -23,7 +23,6 @@ mod reduction;
 mod sumcheck;
 mod transcript;
 mod verifier;
-mod vk;
 mod zerocheck;
 
 pub use constraints::*;
@@ -42,5 +41,4 @@ pub use reduction::REDUCTION_STREAM_ROUNDS;
 pub use sumcheck::*;
 pub use transcript::*;
 pub use verifier::*;
-pub use vk::*;
 pub use zerocheck::*;

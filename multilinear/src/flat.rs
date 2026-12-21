@@ -8,7 +8,7 @@ use proofman_fields::{last_level_nodes, merkle_path_levels, Goldilocks, PrimeFie
 
 use crate::error::MlError;
 use crate::hypercube::Ext;
-use crate::vk::MlVerifierKey;
+use crate::constraints::MlVerifierKey;
 use crate::logup_gkr::gkr_steps;
 use crate::pcs::{block_query_counts, fold_schedule, WhirBlock, WhirOracleOpening};
 use crate::prover::MlProof;
@@ -266,10 +266,10 @@ fn walk(vk: &MlVerifierKey, p: &mut MlProof, w: &mut Walker) -> Result<(), MlErr
     }
     w.sec("custom_roots", vec![vk.custom_commits.len(), 4], [&mut p.custom_roots])?;
 
-    if vk.bus.is_none() && p.bus.is_some() {
+    if vk.bus().is_none() && p.bus.is_some() {
         return Err(MlError::Malformed("a bus phase for an air without a bus".into()));
     }
-    if let Some(bus) = &vk.bus {
+    if let Some(bus) = &vk.bus() {
         let fr = &mut w.some(&mut p.bus)?.fractional;
         w.one("gkr_p_out", &mut fr.p_out)?;
         w.one("gkr_q_out", &mut fr.q_out)?;

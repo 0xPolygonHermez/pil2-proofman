@@ -9,7 +9,7 @@ use crate::ir::Boundary;
 use crate::logup_gkr::verify_bus_phase;
 use crate::prover::{absorb_late_values, powers, start_transcript, MlProof, MlSeed};
 use crate::sumcheck::{interpolate_at, verifier_sumcheck_round};
-use crate::vk::MlVerifierKey;
+use crate::constraints::MlVerifierKey;
 use crate::zerocheck::{constraint_weights, kernel_index_of_boundary, ClaimIndex, KernelSpec};
 use proofman_fields::Goldilocks;
 
@@ -106,7 +106,7 @@ pub fn verify_air(
             return Err(MlError::Malformed("proof values do not match the globally shared proof values".into()));
         }
     }
-    if proof.bus.is_some() != vk.bus.is_some() {
+    if proof.bus.is_some() != vk.bus().is_some() {
         return Err(MlError::Malformed("bus phase presence does not match the AIR".into()));
     }
 
@@ -144,7 +144,7 @@ pub fn verify_air(
     absorb_late_values(&mut transcript, vk, &proof.air_values, &proof.airgroup_values);
 
     // --- Bus: the GKR walk runs first; its row point is the zerocheck's `r`.
-    let bus_ver = match (&vk.bus, &proof.bus) {
+    let bus_ver = match (&vk.bus(), &proof.bus) {
         (Some(bus), Some(bp)) => Some(verify_bus_phase(bus.n_terms, bp, n, &mut transcript)?),
         _ => None,
     };
@@ -258,7 +258,7 @@ pub fn verify_air(
     }
 
     // --- Bus: the result airgroup value against the output fraction.
-    if let (Some(bus), Some(_)) = (&vk.bus, &bus_ver) {
+    if let (Some(bus), Some(_)) = (&vk.bus(), &bus_ver) {
         let fr = &proof.bus.as_ref().expect("bus presence checked").fractional;
         let (p_out, q_out) = (fr.p_out, fr.q_out);
         // result·q_out·s_den == p_out·s_den + s_num·q_out  (no inversions).

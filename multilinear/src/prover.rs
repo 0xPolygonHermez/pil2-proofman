@@ -14,7 +14,7 @@ use crate::logup_gkr::{BusProof, BusProver};
 use crate::reduction::{SparseReduction, REDUCTION_STREAM_ROUNDS};
 use crate::sumcheck::SumcheckOracle;
 use crate::transcript::{Grind, MlTranscript};
-use crate::vk::MlVerifierKey;
+use crate::constraints::MlVerifierKey;
 use crate::zerocheck::{KernelSpec, ZerocheckOracle};
 
 /// A multilinear STARK proof for one AIR instance.

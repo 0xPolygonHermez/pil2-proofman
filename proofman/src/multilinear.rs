@@ -39,7 +39,7 @@ impl AirIrCache {
         let bad =
             |e: String| ProofmanError::InvalidParameters(format!("{}: {e} (regenerate the setup)", path.display()));
         let json = std::fs::read_to_string(&path).map_err(|e| bad(e.to_string()))?;
-        let k = Arc::new(MlVerifierKey::load(&setup.stark_info, &json).map_err(|e| bad(e.to_string()))?);
+        let k = Arc::new(proofman_common::load_ml_key(&setup.stark_info, &json).map_err(|e| bad(e.to_string()))?);
         self.keys.lock().unwrap().insert(id, k.clone());
         Ok(k)
     }

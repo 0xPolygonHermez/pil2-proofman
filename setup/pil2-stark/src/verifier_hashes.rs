@@ -547,7 +547,7 @@ pub fn ml_verifier_hashes_with(key: &proofman_multilinear::MlVerifierKey, openin
     t.put(ext * key.airvalue_stages.iter().filter(|&&s| s > 1).count() as u64);
     t.put(ext * key.airgroupvalue_stages.len() as u64);
     // The GKR walk runs first; its row point is the zerocheck's r.
-    if let Some(bus) = &key.bus {
+    if let Some(bus) = &key.bus() {
         let cap = bus.n_terms.next_power_of_two() as u64;
         let k = cap.trailing_zeros() as u64 + n_piop;
         t.put(2 * ext);
