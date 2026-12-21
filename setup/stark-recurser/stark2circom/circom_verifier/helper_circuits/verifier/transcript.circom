@@ -56,6 +56,29 @@ template QueryBits(nQueries, nBits, powBits) {
     }
 }
 
+/*
+    A basic proof's seed, as `global_seed` (verifier/src/common.rs): absorb the global challenge, squeeze the
+    nCh2 stage-2 challenges every air shares, absorb circuitType. Its absorbed words are [globalChallenge, circuitType].
+*/
+function seed_nOps() { return 3; }
+function seed_ops(nCh2) { return [0, 3, 1, nCh2 * tr_challengeW(), 0, 1]; }
+
+// The squeezed triples of a schedule (TranscriptEngine's OPS) over the absorbed words `in`.
+template TranscriptSchedule(nIn, nSq, nOps, OPS) {
+    signal input in[nIn];
+    signal output challenges[nSq][3];
+
+    var CW = tr_challengeW();
+    component tr = TranscriptEngine(nIn, CW * nSq, nOps, OPS);
+    tr.in <== in;
+    component ch[nSq];
+    for (var k = 0; k < nSq; k++) {
+        ch[k] = TranscriptChallenge();
+        for (var i = 0; i < CW; i++) { ch[k].in[i] <== tr.out[CW * k + i]; }
+        challenges[k] <== ch[k].out;
+    }
+}
+
 // Absorbs `n` words and returns the digest read from the fresh output.
 template TranscriptHash(n) {
     signal input in[n];
@@ -168,19 +191,23 @@ template StarkVerifierTranscript(nStages, nPublics, nAirValues, nAirgroupValues,
         for (var i = 0; i < D; i++) { src[nIn] = stageRoots[0][i]; nIn++; }
         ops[2 * nOps] = 0; ops[2 * nOps + 1] = D; nOps++;
     } else {
+        // a basic air has a stage 2 (its bus); with none, native seeds after vc
+        assert(nStages >= 2);
+        // VERIFY-CONSTRAINTS: a constant engine input (today a literal hash input) must fold away under --O1.
         for (var i = 0; i < 3; i++) { src[nIn] = globalChallenge[i]; nIn++; }
-        ops[2 * nOps] = 0; ops[2 * nOps + 1] = 3; nOps++;
+        src[nIn] = circuitType; nIn++;
+        var SEED[2 * seed_nOps()] = seed_ops(CHALLENGES_PER_STAGE[2]);
+        for (var i = 0; i < 2 * seed_nOps(); i++) { ops[2 * nOps + i] = SEED[i]; }
+        nOps += seed_nOps();
+        nSq += CHALLENGES_PER_STAGE[2];
     }
 
     for (var s = 2; s <= nStages; s++) {
-        for (var j = 0; j < CHALLENGES_PER_STAGE[s]; j++) {
-            ops[2 * nOps] = 1; ops[2 * nOps + 1] = CW; nOps++; nSq++;
-        }
-        // A basic air's identity, absorbed once the shared stage-2 challenges are out.
-        // VERIFY-CONSTRAINTS: a constant engine input (today a literal hash input) must fold away under --O1.
-        if (inCh == 1 && s == 2) {
-            src[nIn] = circuitType; nIn++;
-            ops[2 * nOps] = 0; ops[2 * nOps + 1] = 1; nOps++;
+        // the seed squeezed stage 2's
+        if (inCh == 0 || s > 2) {
+            for (var j = 0; j < CHALLENGES_PER_STAGE[s]; j++) {
+                ops[2 * nOps] = 1; ops[2 * nOps + 1] = CW; nOps++; nSq++;
+            }
         }
         for (var i = 0; i < D; i++) { src[nIn] = stageRoots[s - 1][i]; nIn++; }
         ops[2 * nOps] = 0; ops[2 * nOps + 1] = D; nOps++;
@@ -258,17 +285,13 @@ template StarkVerifierTranscript(nStages, nPublics, nAirValues, nAirgroupValues,
     ops[2 * nOps] = 1; ops[2 * nOps + 1] = CW; nOps++; nSq++;
     assert(nSq == nChallenges + ldt_n(stir, nFoldTrees));
 
-    component tr = TranscriptEngine(nIn, CW * nSq, nOps, ops);
-    for (var i = 0; i < nIn; i++) { tr.in[i] <== src[i]; }
-
-    component ch[nSq];
+    component sched = TranscriptSchedule(nIn, nSq, nOps, ops);
+    for (var i = 0; i < nIn; i++) { sched.in[i] <== src[i]; }
     for (var k = 0; k < nSq; k++) {
-        ch[k] = TranscriptChallenge();
-        for (var i = 0; i < CW; i++) { ch[k].in[i] <== tr.out[CW * k + i]; }
         if (k < nChallenges) {
-            challenges[k] <== ch[k].out;
+            challenges[k] <== sched.challenges[k];
         } else {
-            ldt[k - nChallenges] <== ch[k].out;
+            ldt[k - nChallenges] <== sched.challenges[k];
         }
     }
 
