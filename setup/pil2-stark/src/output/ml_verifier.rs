@@ -44,13 +44,17 @@ pub fn ml_verifier_rust(
     lines.extend(dag_tables_rust(tables));
     lines.extend([
         String::new(),
+        "/// The key, built from the embedded parts.".into(),
+        "pub fn key() -> Result<MlVerifierKey, MlError> {".into(),
+        "    MlVerifierKey::from_embedded(SHAPE, CONSTRAINTS, dag_tables(), EV_COLS)".into(),
+        "}\n".into(),
         "/// The verifier with its key built once: build one, verify many proofs.".into(),
         "pub struct Verifier {".into(),
         "    key: MlVerifierKey,".into(),
         "}\n".into(),
         "impl Verifier {".into(),
         "    pub fn new() -> Result<Self, MlError> {".into(),
-        "        Ok(Verifier { key: MlVerifierKey::from_embedded(SHAPE, CONSTRAINTS, dag_tables(), EV_COLS)? })".into(),
+        "        Ok(Verifier { key: key()? })".into(),
         "    }\n".into(),
         "    pub fn key(&self) -> &MlVerifierKey {".into(),
         "        &self.key".into(),

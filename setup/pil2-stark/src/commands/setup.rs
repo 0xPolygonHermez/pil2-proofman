@@ -259,6 +259,13 @@ pub fn run_setup(opts: &SetupOptions) -> Result<()> {
         stats_entries.push(result?);
     }
 
+    // multilinear airs have no recursion: their basic proofs are the final ones
+    if !opts.recursive
+        && crate::output::global_verifier::write_global_verifier(&PathBuf::from(&opts.build_dir).join("provingKey"))?
+    {
+        tracing::info!("Wrote global.verifier.rs");
+    }
+
     if let Some(ref stats_path) = opts.stats_output_path {
         // Sort by (ag_idx, air_idx) so the file is deterministic regardless of parallel order.
         stats_entries.sort_by_key(|(ag, air, ..)| (*ag, *air));

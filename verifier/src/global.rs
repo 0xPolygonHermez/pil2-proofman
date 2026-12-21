@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 use constraint_dag::{ConstraintDag, DagError, DagField, GlobalLeaf, GlobalTables, ResolvedDag};
 use proofman_fields::{hash_state, new_transcript, Field, Goldilocks};
 
-use crate::multilinear::{Ext, MlHashFamily};
+use crate::multilinear::{verify_air, Ext, MlHashFamily, MlSeed, MlVerifierKey};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GlobalError {
@@ -32,6 +32,12 @@ impl core::fmt::Display for GlobalError {
             GlobalError::Instance { index, reason } => write!(f, "instance {index}: {reason}"),
             GlobalError::Constraint(id) => write!(f, "global constraint {id} does not hold"),
         }
+    }
+}
+
+impl From<crate::multilinear::MlError> for GlobalError {
+    fn from(e: crate::multilinear::MlError) -> Self {
+        GlobalError::Malformed(format!("{e}"))
     }
 }
 
@@ -176,6 +182,12 @@ impl GlobalVerifierKey {
             None => None,
         };
         Ok(Self { hash, lattice_size, tables, agg_types, airs, constraints })
+    }
+
+    /// [`Self::from_global_info`] of the globalInfo JSON a generated verifier embeds.
+    pub fn from_embedded(global_info: &str, airs: Vec<Vec<GlobalAir>>) -> Result<Self, GlobalError> {
+        let gi = serde_json::from_str(global_info).map_err(|e| GlobalError::Malformed(format!("globalInfo: {e}")))?;
+        Self::from_global_info(&gi, airs)
     }
 
     /// The global challenge of a set of basic proofs, from their contributions summed per airgroup.
@@ -330,6 +342,31 @@ pub fn verify_basic(
         Some(&id) => Err(GlobalError::Constraint(id)),
         None => Ok(*global_challenge),
     }
+}
+
+/// A multilinear air of a set of basic proofs: its key and its fixed columns' commitment.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MlAir {
+    pub key: MlVerifierKey,
+    pub const_root: [Goldilocks; 4],
+}
+
+/// [`verify_basic`] of a set whose airs are multilinear, `ml[airgroup][air]` (`None`: a univariate air, refused).
+pub fn verify_basic_ml(
+    gvk: &GlobalVerifierKey,
+    ml: &[Vec<Option<MlAir>>],
+    publics: &[Goldilocks],
+    proof_values: &[Ext],
+    instances: &[BasicInstance],
+) -> Result<[Goldilocks; 3], GlobalError> {
+    verify_basic(gvk, publics, proof_values, instances, |inst, gc| {
+        let Some(Some(air)) = ml.get(inst.airgroup_id).and_then(|g| g.get(inst.air_id)) else {
+            return Err(format!("air [{}:{}] is not multilinear", inst.airgroup_id, inst.air_id));
+        };
+        let seed = MlSeed::Global(Ext::from_array(gc));
+        let proof = verify_air(&air.key, inst.words, publics, &air.const_root, seed, proof_values);
+        proof.map(|p| p.airgroup_values).map_err(|e| e.to_string())
+    })
 }
 
 #[cfg(test)]

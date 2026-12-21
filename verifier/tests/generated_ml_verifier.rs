@@ -6,48 +6,15 @@
 
 extern crate alloc;
 use proofman_fields::Goldilocks;
-use proofman_verifier::multilinear::{Ext, MlSeed};
+use proofman_verifier::multilinear::MlSeed;
 use proofman_verifier::*;
-use serde::Deserialize;
 
 mod gen {
     include!(env!("PIL2_ML_GENERATED_VERIFIER"));
 }
 
-// proofman's `BasicProofs`, as `basic_proofs.bin` holds it after its magic.
-#[derive(Deserialize)]
-enum BasicProof {
-    #[allow(dead_code)]
-    Univariate(Vec<u64>),
-    Multilinear(Vec<u64>),
-}
-
-#[derive(Deserialize)]
-struct BasicInstanceProof {
-    airgroup_id: usize,
-    air_id: usize,
-    proof: BasicProof,
-}
-
-#[derive(Deserialize)]
-struct BasicProofs {
-    #[allow(dead_code)]
-    hash: String,
-    publics: Vec<u64>,
-    proof_values: Vec<u64>,
-    global_challenge: [u64; 3],
-    instances: Vec<BasicInstanceProof>,
-}
-
-fn load() -> BasicProofs {
-    let bytes = std::fs::read(std::env::var("PIL2_BASIC_PROOFS").expect("set PIL2_BASIC_PROOFS")).unwrap();
-    assert_eq!(&bytes[..8], b"BASICP02", "not a basic proofs file");
-    bincode::serde::decode_from_slice(&bytes[8..], bincode::config::standard()).unwrap().0
-}
-
-fn ext(w: &[u64]) -> Ext {
-    Ext::from_array(&core::array::from_fn::<_, 3, _>(|k| Goldilocks::new(w.get(k).copied().unwrap_or(0))))
-}
+mod basic_proofs;
+use basic_proofs::{ext, load, proof_values, BasicProof};
 
 /// Every instance of the verifier's air verifies; a tampered word or another seed does not (the publics are the
 /// global challenge's to bind).
@@ -56,15 +23,7 @@ fn the_instances_of_its_air() {
     let proofs = load();
     let verifier = gen::Verifier::new().expect("the embedded key resolves");
     let key = verifier.key();
-    // proof values packed: one word at stage 1, three after
-    let mut at = 0;
-    let proof_values: Vec<Ext> = (key.proofvalue_stages.iter())
-        .map(|&st| {
-            let n = if st == 1 { 1 } else { 3 };
-            at += n;
-            ext(&proofs.proof_values[at - n..at])
-        })
-        .collect();
+    let proof_values = proof_values(&proofs.proof_values, &key.proofvalue_stages);
     let publics: Vec<Goldilocks> = proofs.publics.iter().map(|&v| Goldilocks::new(v)).collect();
     let seed = MlSeed::Global(ext(&proofs.global_challenge));
     let mine = (proofs.instances.iter())

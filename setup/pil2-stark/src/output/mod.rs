@@ -1,5 +1,6 @@
 pub mod global_constraints;
 pub mod global_info;
+pub mod global_verifier;
 pub mod json;
 pub mod mlinfo;
 pub mod ml_verifier;

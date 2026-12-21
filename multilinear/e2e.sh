@@ -136,7 +136,8 @@ verify_file() { # <out> <proving key>
     $T/proofman-cli verify-proofs -p "$OUT/$1/basic_proofs.bin" -k "$2"
 }
 
-# gen_verifiers <out> <proving key>: each multilinear air's generated verifier.rs, compiled, on the file's instances.
+# gen_verifiers <out> <proving key>: each multilinear air's generated verifier.rs, compiled, on the file's instances,
+# then the generated global.verifier.rs on the whole file.
 gen_verifiers() {
     local rs found=0
     for rs in $(find "$2" -path '*/airs/*' -name '*.verifier.rs'); do
@@ -145,7 +146,9 @@ gen_verifiers() {
             cargo test --release -p proofman-verifier --features generated-verifier-test \
             --test generated_ml_verifier || return 1
     done
-    ((found))
+    ((found)) || return 1
+    PIL2_GLOBAL_GENERATED_VERIFIER=$(realpath "$2/global.verifier.rs") PIL2_BASIC_PROOFS="$OUT/$1/basic_proofs.bin" \
+        cargo test --release -p proofman-verifier --features generated-verifier-test --test generated_global_verifier
 }
 
 build
