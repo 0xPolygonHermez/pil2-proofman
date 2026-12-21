@@ -622,10 +622,10 @@ fn write_mlconst(
     }
 
     let refs: Vec<&[Goldilocks]> = cols.iter().map(|c| c.as_slice()).collect();
-    use proofman_multilinear::{MlPcs, Pcs};
-    let matrix = Pcs::commit(&refs, &air_ir.params);
-    Pcs::save_commitment(&matrix, out_path).map_err(|e| anyhow::anyhow!("writing {}: {e}", out_path.display()))?;
-    let root = Pcs::commitment_root(&matrix).map(|v| v.as_canonical_u64());
+    use proofman_multilinear::Whir;
+    let matrix = Whir::commit(&refs, &air_ir.params);
+    Whir::save_commitment(&matrix, out_path).map_err(|e| anyhow::anyhow!("writing {}: {e}", out_path.display()))?;
+    let root = Whir::commitment_root(&matrix).map(|v| v.as_canonical_u64());
 
     Ok((root, format!("committed {n_const_cols} fixed columns ({n_rows} rows)")))
 }

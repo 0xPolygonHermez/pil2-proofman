@@ -1,7 +1,7 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 
 //! STARK verification primitives: `stark_verify`, the `VerifierInfo` it reads, the `AirConstraints` it evaluates,
-//! and the proof types.
+//! and the proof types; [`multilinear`] verifies a multilinear AIR proof (`verify_air`).
 //!
 //! No per-family verifier is committed here. The recursion aggregator binds the
 //! application's publics into the constraints, so a verifier generated

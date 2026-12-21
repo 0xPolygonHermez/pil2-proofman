@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 
 use proofman_fields::{Field, Goldilocks, PrimeField64};
 use proofman_common::{load_const_pols, ProofmanError, ProofmanResult, Setup};
-use proofman_multilinear::{AirIr, MlPcs, MlVerifierKey, Pcs, PcsCommitment};
+use proofman_multilinear::{AirIr, MlVerifierKey, Whir, WhirCommitment};
 
 /// Cache of loaded `.mlinfo.bin` artifacts and verifying keys (`.mlverifier.json`), keyed by (airgroup_id, air_id).
 #[derive(Default)]
@@ -72,7 +72,7 @@ impl AirIrCache {
 /// commitments, computed once per AIR and reused by every instance.
 pub struct CustomData {
     pub columns: Vec<Vec<Vec<Goldilocks>>>,
-    pub commitments: Vec<PcsCommitment>,
+    pub commitments: Vec<WhirCommitment>,
 }
 
 /// All per-AIR artifacts reusable across instances and passes of one
@@ -84,7 +84,7 @@ type AirCache<T> = Mutex<HashMap<(usize, usize), Arc<T>>>;
 pub struct MlSetupCache<F> {
     irs: AirIrCache,
     const_columns: AirCache<Vec<Vec<Goldilocks>>>,
-    const_matrices: AirCache<PcsCommitment>,
+    const_matrices: AirCache<WhirCommitment>,
     customs: AirCache<CustomData>,
     _field: std::marker::PhantomData<fn() -> F>,
 }
@@ -139,20 +139,20 @@ impl<F: PrimeField64> MlSetupCache<F> {
     /// The fixed-column commitment of an AIR: the prebuilt `.mlconst.bin`
     /// artifact when present, otherwise built once per run from the loaded
     /// columns (older proving keys).
-    pub fn const_matrix(&self, setup: &Setup<F>, ir: &AirIr) -> ProofmanResult<Arc<PcsCommitment>> {
+    pub fn const_matrix(&self, setup: &Setup<F>, ir: &AirIr) -> ProofmanResult<Arc<WhirCommitment>> {
         let key = (setup.airgroup_id, setup.air_id);
         if let Some(m) = self.const_matrices.lock().unwrap().get(&key) {
             return Ok(m.clone());
         }
         let path = setup.setup_path.with_extension("mlconst.bin");
         let matrix = if path.exists() {
-            Pcs::load_commitment(&path).map_err(|e| {
+            Whir::load_commitment(&path).map_err(|e| {
                 ProofmanError::InvalidParameters(format!("loading fixed-column commitment {}: {e}", path.display()))
             })?
         } else {
             let columns = self.const_columns(setup, ir)?;
             let refs: Vec<&[Goldilocks]> = columns.iter().map(|c| c.as_slice()).collect();
-            Pcs::commit(&refs, &ir.params)
+            Whir::commit(&refs, &ir.params)
         };
         let matrix = Arc::new(matrix);
         self.const_matrices.lock().unwrap().insert(key, matrix.clone());
@@ -175,7 +175,7 @@ impl<F: PrimeField64> MlSetupCache<F> {
             .iter()
             .map(|cols| {
                 let refs: Vec<&[Goldilocks]> = cols.iter().map(|c| c.as_slice()).collect();
-                Pcs::commit(&refs, &ir.params)
+                Whir::commit(&refs, &ir.params)
             })
             .collect();
         let data = Arc::new(CustomData { columns, commitments });
@@ -379,7 +379,7 @@ pub fn ml_stage1_root<F: PrimeField64>(
     let ir = ml.cache.ir(setup)?;
     let witness = ml_witness(pctx, &ir, instance_id)?;
     let refs: Vec<&[Goldilocks]> = witness.iter().map(|c| c.as_slice()).collect();
-    Ok(Pcs::commitment_root(&Pcs::commit(&refs, &ir.params)).map(|v| v.as_canonical_u64()))
+    Ok(Whir::commitment_root(&Whir::commit(&refs, &ir.params)).map(|v| v.as_canonical_u64()))
 }
 
 fn ml_custom_data<F: PrimeField64>(
@@ -402,14 +402,14 @@ pub fn ml_custom_roots<F: PrimeField64>(
 ) -> ProofmanResult<Vec<[u64; 4]>> {
     let ir = cache.ir(setup)?;
     let custom = ml_custom_data(pctx, setup, &ir, cache)?;
-    Ok(custom.commitments.iter().map(|m| Pcs::commitment_root(m).map(|v| v.as_canonical_u64())).collect())
+    Ok(custom.commitments.iter().map(|m| Whir::commitment_root(m).map(|v| v.as_canonical_u64())).collect())
 }
 
 /// What every instance of an AIR proves against: fixed and custom columns with their commitments,
 /// the publics, the proof values and the seed.
 struct MlAirInputs {
     consts: Arc<Vec<Vec<Goldilocks>>>,
-    const_matrix: Option<Arc<PcsCommitment>>,
+    const_matrix: Option<Arc<WhirCommitment>>,
     custom: Arc<CustomData>,
     publics: Vec<Goldilocks>,
     proof_values: Vec<proofman_multilinear::Ext>,

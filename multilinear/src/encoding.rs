@@ -2,6 +2,7 @@
 
 use crate::hypercube::Ext;
 use proofman_fields::{coset_lde, Field, Goldilocks};
+pub use proofman_verifier::multilinear::domain_point;
 
 /// RS-encode one base-field column (given as hypercube values). Returns the
 /// `2^(n_bits + log_blowup)` codeword values in natural evaluation order.
@@ -136,15 +137,6 @@ pub fn eval_ext_poly_at_base(coeffs: &[Ext], x: Goldilocks) -> Ext {
         acc = acc * x + *c;
     }
     acc
-}
-
-/// The `j`-th point of the level-`level` folding domain: `shift^(2^level) · w^j`
-/// where `w` generates the group of size `2^bits` (`bits` = current domain bits).
-pub fn domain_point(n0_bits: usize, level: usize, j: u64) -> Goldilocks {
-    let bits = n0_bits - level;
-    let shift = Goldilocks::new(Goldilocks::SHIFT).exp_power_of_2(level);
-    let w = Goldilocks::new(Goldilocks::W[bits]);
-    shift * w.exp_u64(j)
 }
 
 #[cfg(test)]

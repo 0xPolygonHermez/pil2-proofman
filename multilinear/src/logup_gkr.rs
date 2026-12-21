@@ -39,11 +39,13 @@ use crate::evaluator::{eval_operand_cone, LeafSource, Program, Val};
 use crate::hypercube::Ext;
 use crate::ir::{AirIr, BusIr, SrcKind};
 use crate::par::map_range;
-use crate::sumcheck::interpolate_at;
 use crate::transcript::MlTranscript;
 use proofman_fields::{Field, Goldilocks};
 use std::ops::{Add, Mul, Sub};
-pub use proofman_verifier::multilinear::{gkr_steps, BusProof, FractionalSumcheckProof, InputClaims};
+pub use proofman_verifier::multilinear::{
+    gkr_steps, layer_f, split_claims, verify_bus_phase, verify_fractional_sum, BusInput, BusProof,
+    FractionalSumcheckProof, InputClaims,
+};
 
 /// The layered fraction-addition circuit at the depths the walk visits.
 ///
@@ -139,28 +141,6 @@ fn merge_children(n: usize, a: usize, child: impl Fn(usize) -> (Ext, Ext) + Sync
     })
     .unwrap();
     (ps, qs)
-}
-
-/// The merged children `p + λ·q` of one node: `2` or `4` children, `p` base or extension.
-fn layer_f<T: Copy>(p: &[T], q: &[Ext], lambda: Ext) -> Ext
-where
-    Ext: Mul<T, Output = Ext> + Mul<Ext, Output = Ext>,
-{
-    match p.len() {
-        2 => q[1] * p[0] + q[0] * p[1] + lambda * (q[0] * q[1]),
-        _ => {
-            let (n01, n23) = (q[1] * p[0] + q[0] * p[1], q[3] * p[2] + q[2] * p[3]);
-            let (q01, q23) = (q[0] * q[1], q[2] * q[3]);
-            n01 * q23 + n23 * q01 + lambda * (q01 * q23)
-        }
-    }
-}
-
-/// `(p(μ), q(μ))` from the split values: `Σ_s eq(bits(s), μ)·(p_s, q_s)`.
-pub(crate) fn split_claims(vals: &[Ext], mus: &[Ext]) -> (Ext, Ext) {
-    let w = vals.len() / 2;
-    let e = eq_evals(mus);
-    (0..w).fold((Ext::ZERO, Ext::ZERO), |(p, q), s| (p + e[s] * vals[s], q + e[s] * vals[w + s]))
 }
 
 /// The per-step sumcheck oracle over one tree layer, kept interleaved as the tree stores it
@@ -364,114 +344,16 @@ pub fn prove_fractional_sum(
     )
 }
 
-/// Verify the GKR walk of a fractional sumcheck over `2^n_vars` input
-/// fractions, returning the input-layer evaluation claims the caller must
-/// discharge. Rejects a zero output denominator.
-pub fn verify_fractional_sum(
-    proof: &FractionalSumcheckProof,
-    n_vars: usize,
-    transcript: &mut MlTranscript,
-) -> Result<InputClaims, MlError> {
-    let steps = gkr_steps(n_vars);
-    if proof.layer_round_polys.len() != steps.len() || proof.layer_claims.len() != steps.len() {
-        return Err(MlError::Malformed(format!("fractional sumcheck: expected {} steps", steps.len())));
-    }
-    if proof.q_out.is_zero() {
-        return Err(MlError::Malformed("fractional sumcheck: zero output denominator".into()));
-    }
-
-    transcript.absorb_ext(&proof.p_out);
-    transcript.absorb_ext(&proof.q_out);
-
-    let mut point: Vec<Ext> = Vec::new();
-    let (mut claim_p, mut claim_q) = (proof.p_out, proof.q_out);
-
-    for (step, &(j, a)) in steps.iter().enumerate() {
-        let w = 1usize << a;
-        let lambda = transcript.challenge();
-        let mut claim = claim_p + lambda * claim_q;
-
-        let rounds = &proof.layer_round_polys[step];
-        if rounds.len() != j {
-            return Err(MlError::Malformed(format!("fractional sumcheck step {step}: expected {j} rounds")));
-        }
-        let mut rho = Vec::with_capacity(j);
-        for (i, sent) in rounds.iter().enumerate() {
-            if sent.len() != w {
-                return Err(MlError::Malformed(format!(
-                    "fractional sumcheck step {step} round {i}: expected {w} evaluations"
-                )));
-            }
-            transcript.absorb_exts(sent);
-            let ch = transcript.challenge();
-            // Gruen: sent[0] = h(1); recover h(0) = (claim − rᵢ·h(1)) / (1 − rᵢ).
-            let ri = point[i];
-            let h0 = (claim - ri * sent[0]) * (Ext::ONE - ri).inverse();
-            let evals: Vec<Ext> = std::iter::once(h0).chain(sent.iter().copied()).collect();
-            claim = interpolate_at(&evals, ch);
-            rho.push(ch);
-        }
-
-        // Final check of the step sumcheck: the eq factor is absorbed by the
-        // Gruen rounds, so the claim equals the batched merge on the split values.
-        let vals = &proof.layer_claims[step];
-        if vals.len() != 2 * w {
-            return Err(MlError::Malformed(format!(
-                "fractional sumcheck step {step}: expected {} split values",
-                2 * w
-            )));
-        }
-        if claim != layer_f(&vals[..w], &vals[w..], lambda) {
-            return Err(MlError::FinalCheck(format!(
-                "fractional sumcheck step {step}: claim inconsistent with split values"
-            )));
-        }
-
-        transcript.absorb_exts(vals);
-        let mus: Vec<Ext> = (0..a).map(|_| transcript.challenge()).collect();
-        (claim_p, claim_q) = split_claims(vals, &mus);
-        point = mus.into_iter().chain(rho).collect();
-    }
-
-    Ok(InputClaims { point, p: claim_p, q: claim_q })
-}
-
 // --- LogUp bus phase: the GKR walk applied to an AIR's `BusIr` ---
 
-/// What the GKR walk hands to the fused sumcheck: its point and the input-layer claim
-/// `Σ_x eq(u_row, x)·Σ_t c_t·(Num_t(x) + μ·Den_t(x)) = target`.
-pub struct BusInput {
-    pub u_row: Vec<Ext>,
-    pub mu: Ext,
-    /// `c_t = eq(bits(t), u_term)` for `t < terms.len()`.
-    pub term_weights: Vec<Ext>,
-    /// `p̂(u) + μ·q̂(u) − μ·pad`, with `pad` the padded terms' (`0/1`) contribution.
-    pub target: Ext,
-}
-
-impl BusInput {
-    fn new(n_terms: usize, claims: InputClaims, mu: Ext) -> Self {
-        let (cap, nu) = bus_layout(n_terms);
-        let (u_row, u_term) = claims.point.split_at(claims.point.len() - nu);
-        let c = eq_evals(u_term);
-        let pad: Ext = c[n_terms..cap].iter().copied().sum();
-        Self {
-            u_row: u_row.to_vec(),
-            mu,
-            term_weights: c[..n_terms].to_vec(),
-            target: claims.p + mu * claims.q - mu * pad,
-        }
+/// The bus terms as sumcheck roots, scaled by `beta`.
+pub fn bus_roots(input: &BusInput, bus: &BusIr, beta: Ext) -> Vec<(crate::ir::Operand, Ext)> {
+    let mut roots = Vec::with_capacity(2 * bus.terms.len());
+    for (term, &c) in bus.terms.iter().zip(&input.term_weights) {
+        roots.push((term.num, beta * c));
+        roots.push((term.den, beta * input.mu * c));
     }
-
-    /// The bus terms as sumcheck roots, scaled by `beta`.
-    pub fn roots(&self, bus: &BusIr, beta: Ext) -> Vec<(crate::ir::Operand, Ext)> {
-        let mut roots = Vec::with_capacity(2 * bus.terms.len());
-        for (term, &c) in bus.terms.iter().zip(&self.term_weights) {
-            roots.push((term.num, beta * c));
-            roots.push((term.den, beta * self.mu * c));
-        }
-        roots
-    }
+    roots
 }
 
 /// The bus input layer: leaf `row + t·2^n_bits` is term `t` at `row`,
@@ -671,18 +553,6 @@ impl BusProver {
         let mu = transcript.challenge();
         (BusProof { fractional }, BusInput::new(bus.terms.len(), input_claims, mu))
     }
-}
-
-/// Replay the GKR walk, returning the input-layer claim for the fused zerocheck.
-pub fn verify_bus_phase(
-    n_terms: usize,
-    proof: &BusProof,
-    n_bits: usize,
-    transcript: &mut MlTranscript,
-) -> Result<BusInput, MlError> {
-    let input_claims = verify_fractional_sum(&proof.fractional, bus_layout(n_terms).1 + n_bits, transcript)?;
-    let mu = transcript.challenge();
-    Ok(BusInput::new(n_terms, input_claims, mu))
 }
 
 #[cfg(test)]

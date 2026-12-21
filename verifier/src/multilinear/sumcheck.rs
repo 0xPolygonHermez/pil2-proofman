@@ -23,6 +23,12 @@ pub fn verifier_sumcheck_round(claim: Ext, round_evals: &[Ext], r: Ext, round: u
     Ok(interpolate_at(&[g0].iter().chain(round_evals.iter()).copied().collect::<Vec<_>>(), r))
 }
 
+/// One Gruen round: `sent = [g(1), …, g(d)]` with `claim = (1 − r)·g(0) + r·g(1)`; returns `g(ch)`.
+pub fn gruen_round(claim: Ext, sent: &[Ext], r: Ext, ch: Ext) -> Ext {
+    let g0 = (claim - r * sent[0]) * (Ext::ONE - r).inverse();
+    interpolate_at(&[g0].iter().chain(sent).copied().collect::<Vec<_>>(), ch)
+}
+
 /// Evaluate at `x` the univariate polynomial of degree `≤ d` given by its evaluations at
 /// the integer nodes `0, 1, …, d` (Lagrange interpolation).
 pub fn interpolate_at(evals: &[Ext], x: Ext) -> Ext {

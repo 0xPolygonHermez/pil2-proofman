@@ -23,23 +23,39 @@ verifier. This README is a guided tour of the code.
   codeword fold share their challenges.
 - **Global column order.** Stage 1, stage 2, …, constants, then custom commits.
   Commitments, the claims and the δ batching all use it
-  (`zerocheck::global_col`).
+  (`global_col`).
 
 ## Modules
 
-| Module | What it does |
+The verifier, and every type and formula it shares with the prover, live in
+`proofman_verifier::multilinear` (`no_std`). This crate re-exports them from
+the modules below and adds the prover.
+
+| Verifier module | What it does |
 |---|---|
-| `hypercube.rs`, `eq.rs` | MLE tables and evaluation; the `eq`, rotation, skip and `pow` kernels, in table form (prover) and closed form (verifier) |
-| `sumcheck.rs` | `SumcheckOracle`, the degree-2 `ProductOracle`, the round check and interpolation |
-| `encoding.rs` | value-to-coefficient coset LDE, in batch through the C++ NTT; `domain_point` |
+| `shape.rs`, `vk.rs` | `MlShape`, `MlParams`, `MlHashFamily`, `MlGrinding`; `MlVerifierKey` (shape, claims, degree, constraints) |
+| `constraints.rs` | `MlConstraints`: the setup's constraint DAG, resolved and evaluated on the claimed openings |
+| `eq.rs`, `sumcheck.rs`, `kernels.rs` | closed-form `eq`/rotation/skip/`pow` kernels; the round check; claim kernels and column order |
+| `transcript.rs`, `replay.rs` | Fiat–Shamir and grinding checks; the transcript seed and stage-2 challenges |
+| `proof.rs`, `flat.rs` | `MlProof`, `MlSeed`; the flat proof and its section layout |
+| `gkr.rs` | the GKR walk's messages and `verify_fractional_sum` / `verify_bus_phase` |
+| `whir.rs` | WHIR's schedules, messages, Merkle checks and `whir_verify` |
+| `verify.rs` | `verify_air`: the full protocol of one instance |
+
+| Prover module | What it does |
+|---|---|
+| `hypercube.rs`, `eq.rs` | MLE tables: the `eq`, rotation, skip and `pow` kernels in table form |
+| `sumcheck.rs` | `SumcheckOracle` and the degree-2 `ProductOracle` |
+| `encoding.rs` | value-to-coefficient coset LDE, in batch through the C++ NTT |
 | `merkle.rs` | Merkle tree with every level kept (paths, `last_level`); built by the C++ hashers of each family |
-| `transcript.rs` | Fiat–Shamir for the family, and grinding with the univariate convention |
+| `transcript.rs` | the grinding searches (`Grind`) |
 | `ir.rs`, `evaluator.rs` | `AirIr`, the compiled constraints of an AIR (`<AIR>.mlinfo.bin`), and an interpreter over several leaf sources |
-| `zerocheck.rs` | `ZerocheckOracle`, with univariate skip, the canonical kernels (`build_kernels`) and claims (`claim_pairs`) |
+| `zerocheck.rs` | `ZerocheckOracle`, with univariate skip |
 | `reduction.rs` | the sparse opening reduction's prover (streamed rounds, then per-kernel tables) |
-| `logup_gkr.rs` | fraction tree, GKR walk and input-layer reduction of the bus |
-| `pcs/` | `MlPcs` (the interface), `Whir` (the scheme), `MlParams`, `MlHashFamily`, `MlGrinding` |
-| `prover.rs`, `verifier.rs` | `prove_air` / `verify_air`: the full protocol of one instance |
+| `logup_gkr.rs` | fraction tree and the GKR walk's prover |
+| `pcs/` | `Whir`: commit, `Φ` and the opening |
+| `prover.rs` | `prove_air`: the full protocol of one instance |
+| `constraints.rs`, `flat.rs`, `verifier.rs` | test-only: the synthetic AIRs' constraints, flat and verifier round trips |
 
 ## The protocol in five steps
 

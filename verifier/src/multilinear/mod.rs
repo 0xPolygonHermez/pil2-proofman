@@ -11,6 +11,7 @@ mod replay;
 mod shape;
 mod sumcheck;
 mod transcript;
+mod verify;
 mod vk;
 mod whir;
 
@@ -25,6 +26,7 @@ pub use replay::*;
 pub use shape::*;
 pub use sumcheck::*;
 pub use transcript::*;
+pub use verify::*;
 pub use vk::*;
 pub use whir::*;
 

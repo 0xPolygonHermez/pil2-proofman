@@ -5,22 +5,7 @@
 // `X_1` is the least-significant bit** of the index.
 
 use proofman_fields::Goldilocks;
-pub use proofman_verifier::multilinear::{boolean_point, Ext};
-
-/// Evaluate the first variable of a multilinear given in evaluations
-/// form at `r`, halving it in place.
-///
-/// The evaluation-side counterpart of `fold_coeffs`.
-pub fn fold_mle(evals: &mut Vec<Ext>, r: Ext) {
-    debug_assert!(evals.len().is_power_of_two() && evals.len() >= 2);
-    let half = evals.len() / 2;
-    for i in 0..half {
-        let e0 = evals[2 * i];
-        let e1 = evals[2 * i + 1];
-        evals[i] = e0 + (e1 - e0) * r; // (1 - r) * e0 + r * e1
-    }
-    evals.truncate(half);
-}
+pub use proofman_verifier::multilinear::{boolean_point, fold_mle, mle_eval, Ext};
 
 /// Evaluate the first variable of a multilinear given in coefficients
 /// form at `r`, halving it in place.
@@ -34,16 +19,6 @@ pub fn fold_coeffs(coeffs: &mut Vec<Ext>, r: Ext) {
         coeffs[i] = coeffs[2 * i] + r * coeffs[2 * i + 1];
     }
     coeffs.truncate(half);
-}
-
-/// Evaluate a multilinear given in evaluations form at `point`.
-pub fn mle_eval(evals: &[Ext], point: &[Ext]) -> Ext {
-    assert_eq!(evals.len(), 1usize << point.len());
-    let mut t = evals.to_vec();
-    for &r in point {
-        fold_mle(&mut t, r);
-    }
-    t[0]
 }
 
 /// Evaluate a multilinear given in base-field evaluations form at `point`

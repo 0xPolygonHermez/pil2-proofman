@@ -3,8 +3,7 @@
 use proofman_fields::{Field, Goldilocks};
 use proofman_util::{timer_start_debug, timer_stop_and_log_debug};
 
-use crate::pcs::{combine_columns, PcsCommitment};
-use crate::pcs::{MlPcs, Pcs};
+use crate::pcs::{combine_columns, Whir, WhirCommitment};
 use crate::eq::{eq_evals, skip_kernel_table};
 use crate::error::MlError;
 use crate::hypercube::{dot_base_ext, dot_base_ext_rotated, Ext};
@@ -26,9 +25,9 @@ pub fn prove_air(
     vk: &MlVerifierKey,
     witness: &[Vec<Vec<Goldilocks>>],
     consts: &[Vec<Goldilocks>],
-    const_matrix: Option<&PcsCommitment>,
+    const_matrix: Option<&WhirCommitment>,
     customs: &[Vec<Vec<Goldilocks>>],
-    custom_matrices: Option<&[PcsCommitment]>,
+    custom_matrices: Option<&[WhirCommitment]>,
     publics: &[Goldilocks],
     seed: MlSeed,
     air_values: &[Ext],
@@ -123,13 +122,13 @@ pub fn prove_air(
     // Fixed columns are known at setup time; reuse the prebuilt commitment
     // (loaded from the proving key) when supplied, otherwise build it here.
     let owned_const_matrix;
-    let const_matrix: Option<&PcsCommitment> = if ir.n_const_cols == 0 {
+    let const_matrix: Option<&WhirCommitment> = if ir.n_const_cols == 0 {
         None
     } else {
         Some(match const_matrix {
             Some(m) => m,
             None => {
-                owned_const_matrix = Pcs::commit(&const_cols, params);
+                owned_const_matrix = Whir::commit(&const_cols, params);
                 &owned_const_matrix
             }
         })
@@ -139,8 +138,8 @@ pub fn prove_air(
     // commitments when supplied (once per AIR), otherwise build them here.
     // Either way the roots are absorbed in `ir.custom_commits` order, so the
     // transcript is identical.
-    let owned_custom_matrices: Vec<PcsCommitment>;
-    let custom_matrices: &[PcsCommitment] = match custom_matrices {
+    let owned_custom_matrices: Vec<WhirCommitment>;
+    let custom_matrices: &[WhirCommitment] = match custom_matrices {
         Some(ms) => {
             if ms.len() != ir.custom_commits.len() {
                 return Err(MlError::Malformed("custom commitment count mismatch".into()));
@@ -148,27 +147,27 @@ pub fn prove_air(
             ms
         }
         None => {
-            owned_custom_matrices = custom_cols.iter().map(|cols| Pcs::commit(cols, params)).collect();
+            owned_custom_matrices = custom_cols.iter().map(|cols| Whir::commit(cols, params)).collect();
             &owned_custom_matrices
         }
     };
 
     // Stage 1 (the only stage).
     let stage_cols: Vec<Vec<&[Goldilocks]>> = witness.iter().filter(|cols| !cols.is_empty()).map(|c| refs(c)).collect();
-    let stage_matrices: Vec<PcsCommitment> = stage_cols.iter().map(|cols| Pcs::commit(cols, params)).collect();
+    let stage_matrices: Vec<WhirCommitment> = stage_cols.iter().map(|cols| Whir::commit(cols, params)).collect();
     // Each committed matrix's columns, in global column order; the openings re-encode from them.
     let mut columns: Vec<&[&[Goldilocks]]> = stage_cols.iter().map(Vec::as_slice).collect();
     columns.extend(const_matrix.map(|_| const_cols.as_slice()));
     columns.extend(custom_cols.iter().map(Vec::as_slice));
     timer_stop_and_log_debug!(ML_PROVE_COMMIT);
 
-    let custom_roots: Vec<[Goldilocks; 4]> = custom_matrices.iter().map(Pcs::commitment_root).collect();
+    let custom_roots: Vec<[Goldilocks; 4]> = custom_matrices.iter().map(Whir::commitment_root).collect();
     let (mut transcript, challenges) = start_transcript(
         ir,
         seed,
-        const_matrix.map(Pcs::commitment_root).as_ref(),
+        const_matrix.map(Whir::commitment_root).as_ref(),
         &custom_roots,
-        stage_matrices.first().map(Pcs::commitment_root).as_ref(),
+        stage_matrices.first().map(Whir::commitment_root).as_ref(),
         publics,
         air_values,
         proof_values,
@@ -243,7 +242,7 @@ pub fn prove_air(
         l,
     );
     if let (Some(bus), Some(b)) = (&ir.bus, &bus_input) {
-        oracle.push_live_roots(b.roots(bus, beta));
+        oracle.push_live_roots(crate::logup_gkr::bus_roots(b, bus, beta));
     }
     timer_stop_and_log_debug!(ML_PROVE_ZEROCHECK_SETUP);
 
@@ -301,25 +300,25 @@ pub fn prove_air(
     let batching_nonce = transcript.grind(params.grinding.batching);
     let delta = transcript.challenge();
     let phi_table = combine_columns(&all_cols, &powers(delta, all_cols.len()));
-    let phi_commit = Pcs::commit_batched(&phi_table, params);
-    let phi_root = Pcs::batched_root(&phi_commit);
+    let phi_commit = Whir::commit_batched(&phi_table, params);
+    let phi_root = Whir::batched_root(&phi_commit);
     transcript.absorb_root(&phi_root);
     timer_stop_and_log_debug!(ML_PROVE_CLAIMS);
 
     // --- The Opening Proof of `Φ̃(u)`.
     timer_start_debug!(ML_PROVE_OPENING);
-    let mut matrices: Vec<&PcsCommitment> = stage_matrices.iter().collect();
+    let mut matrices: Vec<&WhirCommitment> = stage_matrices.iter().collect();
     matrices.extend(const_matrix);
     matrices.extend(custom_matrices.iter());
-    let opening = Pcs::open(params, &mut transcript, phi_table, &u, &phi_commit, &matrices, &columns);
+    let opening = Whir::open(params, &mut transcript, phi_table, &u, &phi_commit, &matrices, &columns);
     timer_stop_and_log_debug!(ML_PROVE_OPENING);
 
     Ok(MlProof {
         airgroup_id,
         air_id,
         n_bits,
-        stage_roots: stage_matrices.iter().map(Pcs::commitment_root).collect(),
-        const_root: const_matrix.map(Pcs::commitment_root).unwrap_or([Goldilocks::ZERO; 4]),
+        stage_roots: stage_matrices.iter().map(Whir::commitment_root).collect(),
+        const_root: const_matrix.map(Whir::commitment_root).unwrap_or([Goldilocks::ZERO; 4]),
         custom_roots,
         zerocheck_round_polys,
         bus: bus_proof,
