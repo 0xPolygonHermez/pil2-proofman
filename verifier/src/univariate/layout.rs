@@ -32,6 +32,10 @@ pub struct ProofLayout {
     pub n_bits_ext: u64,
     /// Committed columns per stage tree, cm1 … cm{n_stages+1}.
     pub num_vals: Vec<u64>,
+    /// Airgroup then air values, 3 words each, before the roots.
+    pub n_values: u64,
+    /// Columns of each custom commit's tree, opened after the constants'.
+    pub custom_widths: Vec<u64>,
     pub arity: u64,
     pub last_level_verification: u64,
     pub ldt: LowDegreeLayout,
@@ -170,17 +174,19 @@ impl ProofLayout {
             leaf_bits: n_bits,
         };
 
-        let mut segs = vec![
-            Segment::Data(1 + n_publics),
-            Segment::Data(4 * (self.n_stages as usize + 1)),
-            Segment::Data(3 * self.n_evals as usize),
-        ];
+        // the values and custom trees only when present: the multiproof codec reads the segments by position
+        let mut segs = vec![Segment::Data(1 + n_publics)];
+        if self.n_values > 0 {
+            segs.push(Segment::Data(3 * self.n_values as usize));
+        }
+        segs.extend([Segment::Data(4 * (self.n_stages as usize + 1)), Segment::Data(3 * self.n_evals as usize)]);
         let t0 = match &self.ldt {
             LowDegreeLayout::Fri { n_queries, .. } => *n_queries,
             LowDegreeLayout::Stir(stir) => stir.num_queries[0],
         };
-        let widths = core::iter::once(self.n_constants).chain(self.num_vals.iter().copied());
-        for width in widths.take(self.n_stages as usize + 2) {
+        let stages = self.num_vals.iter().copied().take(self.n_stages as usize + 1);
+        let widths = core::iter::once(self.n_constants).chain(self.custom_widths.iter().copied()).chain(stages);
+        for width in widths {
             segs.push(tree(width, t0, self.n_bits_ext));
             segs.push(Segment::Data(last_level));
         }

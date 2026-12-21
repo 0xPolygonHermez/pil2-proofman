@@ -171,6 +171,31 @@ pub(super) fn write_verifier_rs(ctx: &mut PipelineCtx) -> Result<()> {
     )
 }
 
+/// A basic univariate air's `<AIR>.verifier.rs`, for the global verifier. An air the native verifier cannot take
+/// (no fixed columns, so no constant root, or a feature it lacks) gets none, and the setup no global verifier.
+pub(crate) fn write_basic_verifier_rs(ctx: &mut PipelineCtx) -> Result<()> {
+    let path = ctx.file("verifier.rs");
+    let (si, vi, _) = ctx.pil_info()?;
+    let rendered = ctx.const_root.context("no constant root").and_then(|root| {
+        crate::output::verifier::basic_verifier_rust(
+            &StarkInfo::from_json(si)?,
+            &VerifierInfo::from_json(vi)?,
+            ctx.family,
+            &root,
+        )
+    });
+    match rendered {
+        Ok(rs) => fs::write(path, rs)?,
+        Err(e) => {
+            tracing::warn!("{}: no native verifier: {e:#}", ctx.label);
+            if path.exists() {
+                fs::remove_file(path)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The kernel's DAG of `cs` with `im` (root labels, the source air's debug lines, cleared) and its shape.
 fn air_constraints(cs: &ConstraintSystem, im: &ImChoice) -> Result<AirConstraints> {
     let mut dag: ConstraintDag = build_dag(cs, im).map_err(|e| anyhow::anyhow!("constraint DAG: {e:?}"))?;

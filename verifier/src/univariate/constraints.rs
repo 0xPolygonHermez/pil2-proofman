@@ -1,6 +1,6 @@
 //! An air's constraints: the setup's `constraintDag` (verifierinfo.json) checked and resolved once by the
 //! `constraint-dag` crate, then evaluated at xi for each proof: Horner(roots, std_vc) * Zi, as C++
-//! `evalConstraintDag`. This verifier reads no proof, air or airgroup value: a DAG with one is refused.
+//! `evalConstraintDag`.
 
 use alloc::string::ToString;
 
@@ -16,6 +16,17 @@ enum Leaf {
     Eval(u32),
     Challenge(u32),
     Public(u32),
+    ProofValue(u32),
+    AirValue(u32),
+    AirgroupValue(u32),
+}
+
+/// The proof, air and airgroup values a DAG reads, each in the extension (a stage-1 value in its first limb).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DagValues<'a> {
+    pub proof_values: &'a [E3],
+    pub air_values: &'a [E3],
+    pub airgroup_values: &'a [E3],
 }
 
 /// An air's constraint DAG, checked and resolved; only `from_json` builds one, once per verifier.
@@ -35,22 +46,34 @@ impl AirConstraints {
             Operand::Eval(k) => Ok(Leaf::Eval(k)),
             Operand::Challenge { id, .. } => Ok(Leaf::Challenge(id)),
             Operand::Public(k) => Ok(Leaf::Public(k)),
-            _ => Err(DagError::Unresolved {
-                node,
-                what: "a proof, air or airgroup value: this verifier reads none".to_string(),
-            }),
+            Operand::ProofValue { id, .. } => Ok(Leaf::ProofValue(id)),
+            Operand::AirValue { id, .. } => Ok(Leaf::AirValue(id)),
+            Operand::AirgroupValue { id, .. } => Ok(Leaf::AirgroupValue(id)),
+            Operand::Tmp(_) | Operand::Zi { .. } => {
+                Err(DagError::Unresolved { node, what: "a temporary or a zerofier".to_string() })
+            }
         };
         LowerCtx::new(t.clone())?.resolve_dag(&dag, leaf).map(AirConstraints)
     }
 
     /// Horner(roots, challenges[std_vc]) * zi; `None` when an input is shorter than a leaf reads.
-    pub fn eval(&self, challenges: &[E3], evals: &[E3], publics: &[Goldilocks], zi: E3) -> Option<E3> {
+    pub fn eval(
+        &self,
+        challenges: &[E3],
+        evals: &[E3],
+        publics: &[Goldilocks],
+        values: DagValues,
+        zi: E3,
+    ) -> Option<E3> {
         let embed = |g: Goldilocks| E3 { value: [g, Goldilocks::ZERO, Goldilocks::ZERO] };
         let acc = self.0.eval(|l| match *l {
             Leaf::Number(c) => Some(embed(c)),
             Leaf::Eval(k) => evals.get(k as usize).copied(),
             Leaf::Challenge(k) => challenges.get(k as usize).copied(),
             Leaf::Public(k) => publics.get(k as usize).copied().map(embed),
+            Leaf::ProofValue(k) => values.proof_values.get(k as usize).copied(),
+            Leaf::AirValue(k) => values.air_values.get(k as usize).copied(),
+            Leaf::AirgroupValue(k) => values.airgroup_values.get(k as usize).copied(),
         })?;
         Some(acc * zi)
     }
@@ -94,9 +117,34 @@ mod tests {
         let embed = |v| e3(v, 0, 0);
         let c0 = evals[0] * challenges[0] - embed(7);
         let c1 = evals[1] + evals[2] - embed(16);
-        assert_eq!(dag.eval(&challenges, &evals, &publics, zi), Some((challenges[1] * c0 + c1) * zi));
-        assert_eq!(dag.eval(&challenges, &evals[..2], &publics, zi), None, "evals shorter than the DAG reads");
-        assert_eq!(dag.eval(&challenges, &evals, &[], zi), None, "no publics");
+        assert_eq!(
+            dag.eval(&challenges, &evals, &publics, DagValues::default(), zi),
+            Some((challenges[1] * c0 + c1) * zi)
+        );
+        assert_eq!(
+            dag.eval(&challenges, &evals[..2], &publics, DagValues::default(), zi),
+            None,
+            "evals shorter than the DAG reads"
+        );
+        assert_eq!(dag.eval(&challenges, &evals, &[], DagValues::default(), zi), None, "no publics");
+    }
+
+    /// pv0 + av0 + agv0, each read from its own input.
+    #[test]
+    fn values_are_read_from_their_inputs() {
+        let t = LowerTables {
+            proof_values_stage: alloc::vec![1],
+            air_values_stage: alloc::vec![2],
+            airgroup_values_stage: alloc::vec![2],
+            ..tables()
+        };
+        let dag =
+            AirConstraints::from_json(&json("[[8,0],[9,0],[0,0,1],[10,0],[0,2,3]]", r#"[[4,0,"v"]]"#), &t).unwrap();
+        let (pv, av, agv) = ([e3(1, 0, 0)], [e3(2, 3, 4)], [e3(5, 6, 7)]);
+        let values = DagValues { proof_values: &pv, air_values: &av, airgroup_values: &agv };
+        let (challenges, zi) = ([e3(0, 0, 0), e3(9, 0, 0)], e3(2, 0, 0));
+        assert_eq!(dag.eval(&challenges, &[], &[], values, zi), Some((pv[0] + av[0] + agv[0]) * zi));
+        assert_eq!(dag.eval(&challenges, &[], &[], DagValues::default(), zi), None, "no values");
     }
 
     /// Each refusal of the former verifier-local checks, now `constraint_dag`'s.
@@ -113,7 +161,7 @@ mod tests {
         assert!(refused(r#"[[7,0]]"#, r#"[[0,1,"r"]]"#), "a global root");
         assert!(refused(r#"[[10,0,1]]"#, r0), "an airgroup value naming its airgroup");
         for value in ["[[8,0]]", "[[9,0]]", "[[10,0]]"] {
-            assert!(refused(value, r0), "a value: {value}");
+            assert!(refused(value, r0), "a value the tables do not declare: {value}");
         }
         assert!(refused(r#"[[5,0,1,0]]"#, r0), "a column the evMap does not open");
         assert!(refused(r#"[[6,2,1]]"#, r0), "an unknown challenge");

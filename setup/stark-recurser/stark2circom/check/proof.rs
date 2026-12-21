@@ -56,9 +56,13 @@ pub fn expected_offsets(si: &StarkInfo) -> Result<Vec<(&'static str, Val)>> {
     let mut segs = segs.iter().skip(1);
     let mut w = Walk { at: 0, arity: layout.arity };
     let len3 = |m: &Option<Vec<PolMap>>| 3 * m.as_ref().map_or(0, Vec::len);
-    let off_airgroup_values = w.take(len3(&si.airgroupvalues_map));
-    let off_air_values = w.take(len3(&si.airvalues_map));
-    let mut extra = w.at;
+    let (n_airgroup_values, n_air_values) = (len3(&si.airgroupvalues_map), len3(&si.airvalues_map));
+    if n_airgroup_values + n_air_values > 0 {
+        let values = data(segs.next())?;
+        ensure!(values == n_airgroup_values + n_air_values, "the layout has {values} words of values");
+    }
+    let off_airgroup_values = w.take(n_airgroup_values);
+    let off_air_values = w.take(n_air_values);
 
     let q = si.n_stages as usize + 1;
     let roots = data(segs.next())?;
@@ -69,13 +73,9 @@ pub fn expected_offsets(si: &StarkInfo) -> Result<Vec<(&'static str, Val)>> {
 
     let (fixed_tree, fixed_last) = (segs.next().context("no fixed tree")?, segs.next().context("no last levels")?);
     let fixed = w.tree(fixed_tree, fixed_last)?;
-    let &Segment::Tree { n_queries, n_levels, leaf_bits, .. } = fixed_tree else { bail!("no fixed tree") };
     let mut custom = Vec::new();
-    for cc in &si.custom_commits {
-        let width = si.map_sections_n.get(&format!("{}0", cc.name)).copied().unwrap_or(0) as usize;
-        let start = w.at;
-        custom.push(w.tree(&Segment::Tree { width, n_queries, n_levels, leaf_bits }, fixed_last)?);
-        extra += w.at - start;
+    for _ in &si.custom_commits {
+        custom.push(w.tree(segs.next().context("no custom tree")?, segs.next().context("no last levels")?)?);
     }
     let mut stage = Vec::new();
     for _ in 0..q {
@@ -116,8 +116,8 @@ pub fn expected_offsets(si: &StarkInfo) -> Result<Vec<(&'static str, Val)>> {
         }
     }
     ensure!(
-        w.at == layout.flat_proof_words() + extra,
-        "the walk ends at {}, the layout has {} words and the values and custom commits {extra}",
+        w.at == layout.flat_proof_words(),
+        "the walk ends at {}, the layout has {} words",
         w.at,
         layout.flat_proof_words()
     );

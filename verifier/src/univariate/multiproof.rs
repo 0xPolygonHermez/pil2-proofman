@@ -9,12 +9,15 @@ use alloc::vec::Vec;
 use proofman_fields::{CubicExtensionField, Field, Goldilocks, Hash, PrimeField64, TranscriptLike};
 
 use super::layout::{last_level_words, sibling_words, LowDegreeLayout, ProofLayout, Segment};
-use super::replay::{fri_transcript, prefix_transcript, stir_transcript, LdtTranscript};
+use super::replay::{fri_transcript, prefix_transcript, stir_transcript, LdtTranscript, Seed};
 
 type E3 = CubicExtensionField<Goldilocks>;
 
 /// The body's first word: not a field element, so no flat proof starts with it; low bits = version.
 pub const MULTIPROOF_TAG: u64 = 0xFFFF_FFFF_FFFF_0001;
+
+/// The challenges' stages the codec replays: a 2-stage final proof's two stage-2 challenges, then xi, vf1, vf2.
+pub(crate) const MULTIPROOF_CHALLENGE_STAGES: [u32; 6] = [2, 2, 3, 4, 5, 5];
 
 /// Whether `wire` is tagged as a multiproof.
 pub fn is_multiproof(wire: &[u64]) -> bool {
@@ -63,9 +66,11 @@ fn supported(layout: &ProofLayout) -> bool {
                 && stir.last_level_verification == layout.last_level_verification
         }
     };
-    // Three stage roots, as the verifiers; and no empty leaves.
+    // Three stage roots, no values or custom trees (its replay is a final proof's), and no empty leaves.
     ldt_ok
         && layout.n_stages == 2
+        && layout.n_values == 0
+        && layout.custom_widths.is_empty()
         && layout.num_vals.len() > layout.n_stages as usize
         && (2..=MAX_ARITY as u64).contains(&layout.arity)
         && trees(layout).iter().all(|&(width, _, _)| width > 0)
@@ -115,11 +120,11 @@ fn split<'a>(layout: &ProofLayout, proof: &'a [u64], flat: bool) -> Option<(Spli
 /// leaves it checked against the root, and the transcript it replayed to find them.
 pub(crate) struct Proven {
     pub leaves: Vec<Vec<u64>>,
-    pub prefix: [E3; 6],
+    pub prefix: Vec<E3>,
     pub ldt: LdtTranscript,
 }
 
-type Replay = ([E3; 6], LdtTranscript);
+type Replay = (Vec<E3>, LdtTranscript);
 
 /// Per tree, the leaf each query opens, and the replayed transcript.
 fn tree_indices<T: TranscriptLike<Goldilocks>>(
@@ -129,10 +134,12 @@ fn tree_indices<T: TranscriptLike<Goldilocks>>(
 ) -> Option<(Vec<Vec<u64>>, Replay)> {
     let root_c: [Goldilocks; 4] = core::array::from_fn(|i| Goldilocks::new(vk[i]));
     let roots = split.roots(split.data[1], 3);
+    let publics = split.gl(1, split.dense[0] as usize);
     let (mut t, prefix) = prefix_transcript::<T>(
-        &root_c,
-        &split.gl(1, split.dense[0] as usize),
-        &[roots[0], roots[1], roots[2]],
+        Seed::Key { root_c: &root_c, publics: &publics },
+        &MULTIPROOF_CHALLENGE_STAGES,
+        &roots,
+        &[],
         &split.e3s(split.data[2], layout.n_evals as usize),
     );
 
@@ -581,6 +588,8 @@ mod tests {
             n_evals: 2,
             n_bits_ext: 6,
             num_vals: vec![2, 2, 2],
+            n_values: 0,
+            custom_widths: vec![],
             arity: 2,
             last_level_verification: 0,
             ldt: LowDegreeLayout::Fri { steps: vec![6, 4, 2], n_queries: 3, final_pol_bits: 2 },

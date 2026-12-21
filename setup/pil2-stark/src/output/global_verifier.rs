@@ -1,6 +1,6 @@
-//! `global.verifier.rs`: the native verifier of a set of basic proofs whose airs are multilinear. It embeds the parts
-//! of the globalInfo the global key reads, each air's contribution inputs, and each multilinear air's
-//! `<AIR>.verifier.rs` as a module; `verify_basic_ml` does the rest.
+//! `global.verifier.rs`: the native verifier of a set of basic proofs. It embeds the parts of the globalInfo the
+//! global key reads, each air's contribution inputs, and each air's `<AIR>.verifier.rs` (multilinear or univariate)
+//! as a module; `verify_basic_airs` does the rest.
 
 use std::fs;
 use std::path::Path;
@@ -23,7 +23,7 @@ const GLOBAL_KEYS: [&str; 9] = [
     "globalConstraintDag",
 ];
 
-/// Write `<proving_key>/global.verifier.rs` when the key has a multilinear air; whether it did.
+/// Write `<proving_key>/global.verifier.rs` when every air has a native verifier; whether it did.
 pub fn write_global_verifier(proving_key: &Path) -> Result<bool> {
     let gi_path = proving_key.join("pilout.globalInfo.json");
     let gi: serde_json::Value = serde_json::from_str(&fs::read_to_string(&gi_path)?)?;
@@ -37,8 +37,11 @@ pub fn write_global_verifier(proving_key: &Path) -> Result<bool> {
         for (air, info) in group.iter().enumerate() {
             let base = paths.get_air_setup_path(ag, air, &ProofType::Basic).display().to_string();
             let read = |ext: &str| fs::read_to_string(format!("{base}.{ext}")).with_context(|| format!("{base}.{ext}"));
-            // a skipped air (no rows) leaves the global key incomplete
-            if !Path::new(&format!("{base}.starkinfo.json")).exists() {
+            // a skipped air (no rows) or one without a native verifier leaves the global verifier incomplete
+            if ["starkinfo.json", "verkey.json", "verifier.rs"]
+                .iter()
+                .any(|e| !Path::new(&format!("{base}.{e}")).exists())
+            {
                 return Ok(false);
             }
             let si = StarkInfo::try_from_value(&serde_json::from_str(&read("starkinfo.json")?)?)?;
@@ -50,22 +53,17 @@ pub fn write_global_verifier(proving_key: &Path) -> Result<bool> {
                 n_airgroup_values: si.airgroupvalues_map.as_ref().map_or(0, Vec::len),
                 airvalue_stages: si.airvalues_map.iter().flatten().map(|v| v.stage as u32).collect(),
             });
+            modules.push((ag, air, info.name.clone(), read("verifier.rs")?));
+            let m = format!("air_{ag}_{air}");
             row.push(match si.multilinear {
-                true => {
-                    modules.push((ag, air, info.name.clone(), read("verifier.rs")?));
-                    format!(
-                        "Some(MlAir {{ key: air_{ag}_{air}::key()?, \
-                         const_root: air_{ag}_{air}::CONST_ROOT.map(Goldilocks::new) }})"
-                    )
+                true => format!("BasicAir::Ml({m}::air()?)"),
+                false => {
+                    format!("BasicAir::Uni({m}::air().ok_or_else(|| GlobalError::Malformed(\"{m}: its DAG\".into()))?)")
                 }
-                false => "None".into(),
             });
         }
         airs.push(out);
         ml.push(format!("            vec![{}],", row.join(", ")));
-    }
-    if modules.is_empty() {
-        return Ok(false);
     }
     let embedded = serde_json::to_string(&embedded)?;
     // the key the verifier will build: refuse here one it cannot
@@ -75,7 +73,8 @@ pub fn write_global_verifier(proving_key: &Path) -> Result<bool> {
         "use alloc::vec;".to_string(),
         "use alloc::vec::Vec;".into(),
         "use proofman_fields::Goldilocks;".into(),
-        "use crate::global::{verify_basic_ml, BasicInstance, GlobalAir, GlobalError, GlobalVerifierKey, MlAir};".into(),
+        "use crate::global::{verify_basic_airs, BasicAir, BasicInstance, GlobalAir, GlobalError, GlobalVerifierKey};"
+            .into(),
         "use crate::multilinear::Ext;".into(),
         String::new(),
     ];
@@ -105,17 +104,17 @@ pub fn write_global_verifier(proving_key: &Path) -> Result<bool> {
         "/// The verifier of a set of basic proofs, every key built once: build one, verify many sets.".to_string(),
         "pub struct Verifier {".into(),
         "    global: GlobalVerifierKey,".into(),
-        "    ml: Vec<Vec<Option<MlAir>>>,".into(),
+        "    airs: Vec<Vec<BasicAir>>,".into(),
         "}\n".into(),
         "impl Verifier {".into(),
         "    pub fn new() -> Result<Self, GlobalError> {".into(),
         "        let global = GlobalVerifierKey::from_embedded(GLOBAL_INFO, airs())?;".into(),
-        "        let ml = vec![".into(),
+        "        let airs = vec![".into(),
     ]);
     lines.extend(ml);
     lines.extend([
         "        ];".to_string(),
-        "        Ok(Verifier { global, ml })".into(),
+        "        Ok(Verifier { global, airs })".into(),
         "    }\n".into(),
         "    pub fn key(&self) -> &GlobalVerifierKey {".into(),
         "        &self.global".into(),
@@ -127,7 +126,7 @@ pub fn write_global_verifier(proving_key: &Path) -> Result<bool> {
         "        proof_values: &[Ext],".into(),
         "        instances: &[BasicInstance],".into(),
         "    ) -> Result<[Goldilocks; 3], GlobalError> {".into(),
-        "        verify_basic_ml(&self.global, &self.ml, publics, proof_values, instances)".into(),
+        "        verify_basic_airs(&self.global, &self.airs, publics, proof_values, instances)".into(),
         "    }".into(),
         "}".into(),
     ]);

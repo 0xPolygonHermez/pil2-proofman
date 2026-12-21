@@ -451,6 +451,13 @@ impl StarkInfo {
             num_vals: (0..=self.n_stages)
                 .map(|i| self.map_sections_n.get(&format!("cm{}", i + 1)).copied().unwrap_or(0))
                 .collect(),
+            n_values: [&self.airgroupvalues_map, &self.airvalues_map]
+                .iter()
+                .map(|m| m.as_ref().map_or(0, Vec::len))
+                .sum::<usize>() as u64,
+            custom_widths: (self.custom_commits.iter())
+                .map(|c| self.map_sections_n.get(&format!("{}0", c.name)).copied().unwrap_or(0))
+                .collect(),
             arity: ss.merkle_tree_arity,
             last_level_verification: ss.last_level_verification,
             ldt,

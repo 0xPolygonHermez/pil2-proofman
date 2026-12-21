@@ -39,29 +39,59 @@ fn draw_queries<T: TranscriptLike<Goldilocks>>(t: &mut T, nonce: Goldilocks, n: 
     (c, proofman_fields::query_positions::<Goldilocks, T>(&c.value, nonce, n, n_bits))
 }
 
-/// The shared prefix of a 2-stage AIR: verkey, publics, root1/root2/rootQ, evals; challenges 0 … 5.
+/// What the transcript starts from: a key's constant root, publics and root1, or a basic proof's global challenge
+/// (its root1 and stage-1 values are the challenge's to bind).
+pub(crate) enum Seed<'a> {
+    Key { root_c: &'a [Goldilocks; 4], publics: &'a [Goldilocks] },
+    Global { challenge: E3, circuit_type: u64 },
+}
+
+/// The shared prefix, as C++ `starkVerify`: per stage s = 2 … n_stages + 1 its challenges, root and `stage_values`
+/// (stage, words); then the evals' challenge, the evals and the DEEP challenges. `roots`: root1 … root{n_stages+1}.
 pub(crate) fn prefix_transcript<T: TranscriptLike<Goldilocks>>(
-    root_c: &[Goldilocks; 4],
-    publics: &[Goldilocks],
-    roots: &[[Goldilocks; 4]; 3],
+    seed: Seed,
+    challenge_stages: &[u32],
+    roots: &[[Goldilocks; 4]],
+    stage_values: &[(u32, &[Goldilocks])],
     evals: &[E3],
-) -> (T, [E3; 6]) {
+) -> (T, Vec<E3>) {
     let mut t = T::new_transcript();
-    t.put(root_c);
-    if !publics.is_empty() {
-        put_committed(&mut t, publics);
+    let global = match seed {
+        Seed::Key { root_c, publics } => {
+            t.put(root_c);
+            if !publics.is_empty() {
+                put_committed(&mut t, publics);
+            }
+            t.put(&roots[0]);
+            None
+        }
+        Seed::Global { challenge, circuit_type } => {
+            t.put(&challenge.value);
+            Some(circuit_type)
+        }
+    };
+    let mut challenges = Vec::with_capacity(challenge_stages.len());
+    let mut draw = |t: &mut T, stage: u32| {
+        for _ in challenge_stages.iter().filter(|&&s| s == stage) {
+            challenges.push(squeeze(t));
+        }
+    };
+    let n_stages = roots.len() as u32 - 1;
+    for s in 2..=n_stages + 1 {
+        draw(&mut t, s);
+        // the air's identity, after the stage-2 (bus) challenges every air shares
+        if let (Some(circuit_type), 2) = (global, s) {
+            t.put(&[Goldilocks::new(circuit_type)]);
+        }
+        t.put(&roots[s as usize - 1]);
+        for (_, words) in stage_values.iter().filter(|(st, _)| *st == s) {
+            t.put(words);
+        }
     }
-    t.put(&roots[0]);
-    let c0 = squeeze(&mut t);
-    let c1 = squeeze(&mut t);
-    t.put(&roots[1]);
-    let c2 = squeeze(&mut t);
-    t.put(&roots[2]);
-    let c3 = squeeze(&mut t);
+    draw(&mut t, n_stages + 2);
     put_committed(&mut t, &flatten(evals));
-    let c4 = squeeze(&mut t);
-    let c5 = squeeze(&mut t);
-    (t, [c0, c1, c2, c3, c4, c5])
+    draw(&mut t, n_stages + 3);
+    (t, challenges)
 }
 
 /// The low-degree test's part of the transcript.

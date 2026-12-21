@@ -834,7 +834,7 @@ mod tests {
         let root = [1, 2, 3, 4];
         let rust = crate::output::ml_verifier::ml_verifier_rust(&key, &json, &si, &root).unwrap();
         assert!(
-            rust.contains("    MlVerifierKey::from_embedded(SHAPE, CONSTRAINTS, dag_tables(), EV_COLS)\n"),
+            rust.contains("    let key = MlVerifierKey::from_embedded(SHAPE, CONSTRAINTS, dag_tables(), EV_COLS)?;\n"),
             "{rust}"
         );
         assert!(rust.contains("pub const CONST_ROOT: [u64; 4] = [1, 2, 3, 4];"), "{rust}");

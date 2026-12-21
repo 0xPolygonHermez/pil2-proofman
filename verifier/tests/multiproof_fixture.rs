@@ -18,6 +18,8 @@ fn layout(ldt: LowDegreeLayout) -> ProofLayout {
         n_evals: 646,
         n_bits_ext: 23,
         num_vals: vec![128, 36, 21],
+        n_values: 0,
+        custom_widths: vec![],
         arity: 2,
         last_level_verification: 0,
         ldt,

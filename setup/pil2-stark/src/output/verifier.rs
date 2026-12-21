@@ -2,8 +2,8 @@ use anyhow::{anyhow, Result};
 use std::fs;
 
 use proofman_common::hash_family::{self, HashFamily};
-use proofman_common::{EvMapEType, LowDegreeLayout};
-use proofman_verifier::{AirConstraints, ColRef, ColType, LowerTables};
+use proofman_common::LowDegreeLayout;
+use proofman_verifier::{AirConstraints, LowerTables};
 use crate::types::stark_info::{StarkInfo, VerifierInfo};
 use crate::types::stark_struct::LowDegreeTest;
 
@@ -13,24 +13,26 @@ pub fn write_verifier_rust_file(
     verifier_info: &VerifierInfo,
     hash: HashFamily,
 ) -> Result<()> {
-    // The native verifier parses no custom-commit openings; fail here, not at verification.
-    anyhow::ensure!(
-        stark_info.custom_commits.is_empty(),
-        "{path}: the native Rust verifier does not support custom commits"
-    );
-    // Its transcript replay is laid out for three roots.
-    anyhow::ensure!(
-        stark_info.n_stages == 2,
-        "{path}: the native Rust verifier supports nStages = 2 only (got {})",
-        stark_info.n_stages
-    );
-
     println!("> Writing rust verifier file");
-
-    let rust_verifier = prepare_verifier_rust(stark_info, verifier_info, hash)?;
-    fs::write(path, rust_verifier)?;
-
+    fs::write(path, prepare_verifier_rust(stark_info, verifier_info, hash, Api::Final)?)?;
     Ok(())
+}
+
+/// A basic univariate air's `<AIR>.verifier.rs` for the global verifier: its geometry, constraints and constant root.
+pub fn basic_verifier_rust(
+    stark_info: &StarkInfo,
+    verifier_info: &VerifierInfo,
+    hash: HashFamily,
+    const_root: &[u64; 4],
+) -> Result<String> {
+    prepare_verifier_rust(stark_info, verifier_info, hash, Api::Basic(*const_root))
+}
+
+/// What a rendered verifier verifies: a final proof against its key, or a basic one in a set.
+#[derive(Clone, Copy)]
+enum Api {
+    Final,
+    Basic([u64; 4]),
 }
 
 /// The `challengesMap` position of challenge `stage_id` of stage `nStages + after` (xi: 2, vf1/vf2: 3).
@@ -44,7 +46,23 @@ fn deep_challenge_idx(stark_info: &StarkInfo, after: u64, stage_id: u64) -> Resu
         .ok_or_else(|| anyhow::anyhow!("challengesMap has no challenge {stage_id} of stage {stage}"))
 }
 
-fn prepare_verifier_rust(stark_info: &StarkInfo, verifier_info: &VerifierInfo, family: HashFamily) -> Result<String> {
+fn prepare_verifier_rust(
+    stark_info: &StarkInfo,
+    verifier_info: &VerifierInfo,
+    family: HashFamily,
+    api: Api,
+) -> Result<String> {
+    // The multiproof codec replays a final proof of three roots and no values or custom trees.
+    let common = &stark_info.common;
+    let layout = common.proof_layout();
+    if stark_info.multiproof && (layout.n_values > 0 || !layout.custom_widths.is_empty() || stark_info.n_stages != 2) {
+        anyhow::bail!("a multiproof key has 2 stages and no values or custom commits");
+    }
+    // The transcript draws the challenges in the map's order, stage by stage.
+    let challenge_stages = (stark_info.challenges_map.iter())
+        .map(|c| u32::try_from(c.stage).map_err(|_| anyhow!("challenge stage {} past u32", c.stage)))
+        .collect::<Result<Vec<u32>>>()?;
+    anyhow::ensure!(challenge_stages.windows(2).all(|w| w[0] <= w[1]), "challengesMap is not ordered by stage");
     // The Rust verifier checks f_M's values; only the recursivef carries its coefficients.
     if let LowDegreeTest::Fri(fri) = &stark_info.stark_struct.low_degree_test {
         if fri.final_pol_coefs {
@@ -63,7 +81,7 @@ fn prepare_verifier_rust(stark_info: &StarkInfo, verifier_info: &VerifierInfo, f
     // The constraints are the verifierinfo's constraintDag, verbatim: the verifier crate checks and resolves it
     // against the tables (as C++ checkConstraintDag), here first so that a key it refuses fails the setup.
     let dag_json = serde_json::to_string(&verifier_info.constraint_dag)?;
-    let tables = dag_tables(stark_info)?;
+    let tables = stark_info.lower_tables.clone();
     AirConstraints::from_json(&dag_json, &tables).map_err(|e| anyhow!("the native verifier refuses the DAG: {e:?}"))?;
 
     let mut lines: Vec<String> = Vec::new();
@@ -75,15 +93,25 @@ fn prepare_verifier_rust(stark_info: &StarkInfo, verifier_info: &VerifierInfo, f
             hash_imports.push(ht);
         }
     }
-    let verify_fn = if stark_info.multiproof { "verify_multiproof" } else { "stark_verify" };
+    let verify_fn = match (api, stark_info.multiproof) {
+        (Api::Basic(_), _) => "stark_verify_basic",
+        (Api::Final, true) => "verify_multiproof",
+        (Api::Final, false) => "stark_verify",
+    };
     let ldt_import = match stark_info.stark_struct.low_degree_test {
         LowDegreeTest::Fri(_) => "FriInfo",
         LowDegreeTest::Stir(_) => "StirParams",
     };
     lines.push(format!("use proofman_fields::{{Goldilocks, {}}};", hash_imports.join(", ")));
-    lines.push(format!("use crate::{{{verify_fn}, FriEvalGroup, FriEvalRef, LdtInfo, {ldt_import}, VerifierInfo}};"));
+    let cc_import = if layout.custom_widths.is_empty() { "" } else { "CustomCommitInfo, " };
+    lines.push(format!(
+        "use crate::{{{verify_fn}, {cc_import}FriEvalGroup, FriEvalRef, LdtInfo, {ldt_import}, VerifierInfo}};"
+    ));
     lines.push("use crate::{AirConstraints, ColRef, ColType, LowerTables};".to_string());
-    lines.push("use crate::VadcopFinalProof;".to_string());
+    lines.push(match api {
+        Api::Final => "use crate::VadcopFinalProof;".to_string(),
+        Api::Basic(_) => "use crate::global::UniAir;".to_string(),
+    });
     lines.push(String::new());
 
     // The constraint DAG and what it resolves against.
@@ -98,7 +126,6 @@ fn prepare_verifier_rust(stark_info: &StarkInfo, verifier_info: &VerifierInfo, f
 
     // The FRI query polynomial is structural, so the verifier evaluates it from
     // the evaluation map instead of an unrolled per-air function.
-    let common = &stark_info.common;
     let group_strs: Vec<String> = proofman_common::deep::fri_ev_groups(common)
         .iter()
         .map(|g| {
@@ -122,7 +149,6 @@ fn prepare_verifier_rust(stark_info: &StarkInfo, verifier_info: &VerifierInfo, f
         .position(|ev| ev.ev_type == proofman_common::EvMapEType::Cm && ev.id == q_index as u64))
     .ok_or_else(|| anyhow!("the Q column is not opened in evMap"))?;
 
-    let layout = common.proof_layout();
     let num_vals: Vec<String> = layout.num_vals.iter().map(|v| v.to_string()).collect();
     let xi_idx = deep_challenge_idx(stark_info, 2, 0)?;
     let n_challenges_total = stark_info.challenges_map.len() + common.stark_struct.low_degree_test.num_ldt_challenges();
@@ -138,7 +164,17 @@ fn prepare_verifier_rust(stark_info: &StarkInfo, verifier_info: &VerifierInfo, f
     lines.push(format!("        n_evals: {},", layout.n_evals));
     lines.push(format!("        n_bits: {},", stark_info.stark_struct.n_bits));
     lines.push(format!("        n_bits_ext: {},", layout.n_bits_ext));
-    lines.push(format!("        n_challenges: {},", stark_info.challenges_map.len()));
+    lines.push(format!("        challenge_stages: vec!{challenge_stages:?},"));
+    lines.push(format!("        airgroup_values_stage: vec!{:?},", tables.airgroup_values_stage));
+    lines.push(format!("        air_values_stage: vec!{:?},", tables.air_values_stage));
+    lines.push("        custom_commits: vec![".to_string());
+    for (cc, &n_cols) in common.custom_commits.iter().zip(&layout.custom_widths) {
+        let pv: Vec<u64> = cc.public_values.iter().map(|p| p.idx).collect();
+        anyhow::ensure!(pv.len() == 4, "custom commit {}: its root is not 4 publics", cc.name);
+        lines.push(format!("            CustomCommitInfo {{ n_cols: {n_cols}, public_values: {pv:?} }},"));
+    }
+    lines.push("        ],".to_string());
+    lines.push(format!("        circuit_type: {:?},", common.circuit_type));
     lines.push(format!("        xi_idx: {xi_idx},"));
     lines.push(format!("        vf1_idx: {vf1_idx},"));
     lines.push(format!("        vf2_idx: {vf2_idx},"));
@@ -173,8 +209,24 @@ fn prepare_verifier_rust(stark_info: &StarkInfo, verifier_info: &VerifierInfo, f
     lines.push("    }".to_string());
     lines.push("}\n".to_string());
 
-    // The verifier holds its constraints, parsed, checked and resolved once; `verify` builds one per call.
     let generics = format!("{merkle_hash_type}, {merkle_hash_type}, {transcript_type}, {grinding_type}");
+    if let Api::Basic(root) = api {
+        lines.extend([
+            format!("pub const CONST_ROOT: [u64; 4] = {root:?};\n"),
+            "/// The air's verifier in a set of basic proofs; `None` when the DAG does not check against its tables."
+                .into(),
+            "pub fn air() -> Option<UniAir> {".into(),
+            "    Some(UniAir {".into(),
+            "        info: verifier_info(),".into(),
+            "        constraints: AirConstraints::from_json(CONSTRAINT_DAG, &dag_tables()).ok()?,".into(),
+            "        const_root: CONST_ROOT.map(Goldilocks::new),".into(),
+            format!("        verify: {verify_fn}::<{generics}>,"),
+            "    })".into(),
+            "}".into(),
+        ]);
+        return Ok(lines.join("\n") + "\n");
+    }
+    // The verifier holds its constraints, parsed, checked and resolved once; `verify` builds one per call.
     lines.extend([
         "/// The verifier with its constraint DAG parsed, checked and resolved once: build one, verify many proofs."
             .into(),
@@ -219,34 +271,6 @@ fn prepare_verifier_rust(stark_info: &StarkInfo, verifier_info: &VerifierInfo, f
     Ok(lines.join("\n"))
 }
 
-/// The tables the native verifier resolves the DAG against: the starkinfo's evMap, challengesMap and nPublics (it
-/// reads no value, so it has no value stages).
-pub fn dag_tables(stark_info: &StarkInfo) -> Result<LowerTables> {
-    let small = |v: u64| u32::try_from(v).map_err(|_| anyhow!("{v} does not fit a DAG index"));
-    let ev_map = (stark_info.ev_map.iter())
-        .map(|e| {
-            let (col, commit_id) = match e.ev_type {
-                EvMapEType::Cm => (ColType::Witness, None),
-                EvMapEType::Const => (ColType::Fixed, None),
-                EvMapEType::Custom => (ColType::Custom, Some(small(e.commit_id)?)),
-            };
-            Ok(ColRef { col, commit_id, id: small(e.id)?, offset: e.prime })
-        })
-        .collect::<Result<_>>()?;
-    let challenges = (stark_info.challenges_map.iter())
-        .map(|c| Ok((small(c.stage)?, small(c.stage_id)?, c.name.as_str())))
-        .collect::<Result<Vec<_>>>()?;
-    let n_publics = small(stark_info.n_publics)?;
-    LowerTables::new(
-        ev_map,
-        &challenges,
-        n_publics,
-        Default::default(),
-        pil_info::core::dag::format::DagField::Goldilocks,
-    )
-    .map_err(|e| anyhow!("the native verifier's tables: {e:?}"))
-}
-
 /// `fn dag_tables() -> LowerTables` rendering `t`.
 pub(crate) fn dag_tables_rust(t: &LowerTables) -> Vec<String> {
     let mut lines =
@@ -288,7 +312,7 @@ mod tests {
         for f in full_random(6) {
             let mut si = f.si.clone();
             si.custom_commits.clear();
-            let out = match prepare_verifier_rust(&si, &f.vi, HashFamily::Blake3) {
+            let out = match prepare_verifier_rust(&si, &f.vi, HashFamily::Blake3, Api::Final) {
                 Ok(out) => out,
                 // a random DAG may read a value, which the native verifier refuses
                 Err(e) => {
@@ -320,7 +344,7 @@ mod tests {
             boundary: DagBoundary::EveryRow,
             label: "av".into(),
         });
-        let e = prepare_verifier_rust(&si, &vi, HashFamily::Blake3).expect_err("an air value is refused");
+        let e = prepare_verifier_rust(&si, &vi, HashFamily::Blake3, Api::Final).expect_err("an air value is refused");
         assert!(format!("{e:#}").contains("value"), "{e:#}");
     }
 }

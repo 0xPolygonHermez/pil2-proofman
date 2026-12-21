@@ -219,7 +219,8 @@ pub fn run_setup(opts: &SetupOptions) -> Result<()> {
                     circuit_type: Some(proofman_common::circuit_type_of(item.ag_idx as u64, item.air_idx as u64 + 1)),
                     ..Default::default()
                 };
-                let cfg = kinds::BasicCfg { user_fixed: fixed_dir.is_some() };
+                // without recursion the basic proofs are the final ones: each air gets a native verifier
+                let cfg = kinds::BasicCfg { user_fixed: fixed_dir.is_some(), native_verifier: !opts.recursive };
                 let multilinear = has_gkr_bus(&pilout, item.ag_idx, item.air_idx);
                 if multilinear && opts.recursive {
                     anyhow::bail!(

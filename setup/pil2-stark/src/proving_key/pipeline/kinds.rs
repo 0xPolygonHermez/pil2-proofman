@@ -15,6 +15,8 @@ use crate::types::stark_struct::{generate_stark_struct, LowDegreeTestKind, Stark
 /// Basic AIR: `.const` comes from the user's fixed-column supply, no circom.
 pub struct BasicCfg {
     pub user_fixed: bool,
+    /// Write `<AIR>.verifier.rs` (a univariate air's, for the global verifier).
+    pub native_verifier: bool,
 }
 
 /// `setup-recursive-test`: a raw user circom through the shared tail.
@@ -108,12 +110,16 @@ fn prologue(verifier: Option<VerifierGen>, template: Option<CircuitTemplate>) ->
 
 pub fn steps_for_basic(cfg: &BasicCfg) -> Vec<Step> {
     let source = if cfg.user_fixed { ConstSource::UserFixed } else { ConstSource::Pilout };
-    vec![
+    let mut s = vec![
         Step::WriteFixed { source },
         Step::StarkTail { reuse: false, starkinfo_only: false },
         // An air without fixed columns has no `.const` and no verkey.
         Step::ConstTree { required: false },
-    ]
+    ];
+    if cfg.native_verifier {
+        s.push(Step::Custom { name: "basic_verifier", run: Box::new(super::stark::write_basic_verifier_rs) });
+    }
+    s
 }
 
 /// A basic air the multilinear prover proves (its bus is LogUp-GKR): its fixed columns and the multilinear tail;
@@ -400,11 +406,19 @@ mod tests {
         let compressed = CompressedFinalCfg { family: HashFamily::Blake3, low_degree_test: None };
         let rec_tail = "witness_lib fixed:plonk compile_pil check_plonk";
         let mut cases = vec![
-            ("basic user", steps_for_basic(&BasicCfg { user_fixed: true }), "fixed:user tail:00 const_tree:0".into()),
-            ("basic", steps_for_basic(&BasicCfg { user_fixed: false }), "fixed:pilout tail:00 const_tree:0".into()),
+            (
+                "basic user",
+                steps_for_basic(&BasicCfg { user_fixed: true, native_verifier: false }),
+                "fixed:user tail:00 const_tree:0".into(),
+            ),
+            (
+                "basic",
+                steps_for_basic(&BasicCfg { user_fixed: false, native_verifier: false }),
+                "fixed:pilout tail:00 const_tree:0".into(),
+            ),
             (
                 "multilinear basic",
-                steps_for_multilinear_basic(&BasicCfg { user_fixed: false }),
+                steps_for_multilinear_basic(&BasicCfg { user_fixed: false, native_verifier: false }),
                 "fixed:pilout ml_tail".into(),
             ),
             (

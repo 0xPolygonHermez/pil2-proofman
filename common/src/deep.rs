@@ -39,7 +39,7 @@ pub fn fri_ev_groups(si: &StarkInfo) -> Vec<FriEvalGroup> {
                     let pol = &cm_pols_map[ev.id as usize];
                     (pol.stage, pol.stage_pos, pol.dim)
                 }
-                EvMapEType::Custom => (si.n_stages as u64 + 1 + ev.commit_id, ev.id, 1),
+                EvMapEType::Custom => (si.n_stages as u64 + 2 + ev.commit_id, ev.id, 1),
             };
             assert_eq!(i, next_eval, "evMap is not ordered by opening point");
             next_eval += 1;
@@ -116,7 +116,7 @@ mod tests {
         assert_eq!(g[1].opening, 2);
         let t = |r: &FriEvalRef| (r.bucket, r.offset, r.dim, r.col);
         assert_eq!(g[0].refs.iter().map(t).collect::<Vec<_>>(), vec![(0, 5, 1, 0), (1, 4, 1, 1), (2, 0, 3, 2)]);
-        assert_eq!(g[1].refs.iter().map(t).collect::<Vec<_>>(), vec![(0, 5, 1, 0), (4, 7, 1, 3), (1, 4, 1, 1)]);
+        assert_eq!(g[1].refs.iter().map(t).collect::<Vec<_>>(), vec![(0, 5, 1, 0), (5, 7, 1, 3), (1, 4, 1, 1)]);
     }
 
     #[test]

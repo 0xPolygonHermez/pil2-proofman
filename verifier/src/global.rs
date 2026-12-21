@@ -10,6 +10,7 @@ use constraint_dag::{ConstraintDag, DagError, DagField, GlobalLeaf, GlobalTables
 use proofman_fields::{hash_state, new_transcript, Field, Goldilocks};
 
 use crate::multilinear::{verify_air, Ext, MlHashFamily, MlSeed, MlVerifierKey};
+use crate::univariate::{AirConstraints, VerifierInfo};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GlobalError {
@@ -351,21 +352,56 @@ pub struct MlAir {
     pub const_root: [Goldilocks; 4],
 }
 
-/// [`verify_basic`] of a set whose airs are multilinear, `ml[airgroup][air]` (`None`: a univariate air, refused).
-pub fn verify_basic_ml(
+/// [`crate::univariate::stark_verify_basic`] for one hash family, as a generated verifier instantiates it.
+pub type UniVerifyFn = fn(
+    &[u64],
+    &[Goldilocks],
+    &[Goldilocks; 4],
+    &[Ext],
+    &[Goldilocks; 3],
+    &VerifierInfo,
+    &AirConstraints,
+) -> Option<Vec<Ext>>;
+
+/// A univariate air of a set of basic proofs: its STARK geometry, constraints and constant root, and its verifier.
+#[derive(Debug, Clone)]
+pub struct UniAir {
+    pub info: VerifierInfo,
+    pub constraints: AirConstraints,
+    pub const_root: [Goldilocks; 4],
+    pub verify: UniVerifyFn,
+}
+
+/// An air's verifier in a set of basic proofs.
+#[derive(Debug, Clone)]
+pub enum BasicAir {
+    Ml(MlAir),
+    Uni(UniAir),
+}
+
+/// [`verify_basic`] with each instance verified by its air's verifier, `airs[airgroup][air]`.
+pub fn verify_basic_airs(
     gvk: &GlobalVerifierKey,
-    ml: &[Vec<Option<MlAir>>],
+    airs: &[Vec<BasicAir>],
     publics: &[Goldilocks],
     proof_values: &[Ext],
     instances: &[BasicInstance],
 ) -> Result<[Goldilocks; 3], GlobalError> {
     verify_basic(gvk, publics, proof_values, instances, |inst, gc| {
-        let Some(Some(air)) = ml.get(inst.airgroup_id).and_then(|g| g.get(inst.air_id)) else {
-            return Err(format!("air [{}:{}] is not multilinear", inst.airgroup_id, inst.air_id));
+        let Some(air) = airs.get(inst.airgroup_id).and_then(|g| g.get(inst.air_id)) else {
+            return Err(format!("air [{}:{}] has no verifier", inst.airgroup_id, inst.air_id));
         };
-        let seed = MlSeed::Global(Ext::from_array(gc));
-        let proof = verify_air(&air.key, inst.words, publics, &air.const_root, seed, proof_values);
-        proof.map(|p| p.airgroup_values).map_err(|e| e.to_string())
+        match air {
+            BasicAir::Ml(air) => {
+                let seed = MlSeed::Global(Ext::from_array(gc));
+                let proof = verify_air(&air.key, inst.words, publics, &air.const_root, seed, proof_values);
+                proof.map(|p| p.airgroup_values).map_err(|e| e.to_string())
+            }
+            BasicAir::Uni(air) => {
+                (air.verify)(inst.words, publics, &air.const_root, proof_values, gc, &air.info, &air.constraints)
+                    .ok_or_else(|| "the univariate proof does not verify".to_string())
+            }
+        }
     })
 }
 

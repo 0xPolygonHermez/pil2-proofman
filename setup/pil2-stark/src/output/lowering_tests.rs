@@ -168,6 +168,7 @@ mod tests {
     use super::eval::*;
     use crate::output::test_support::{common, full_random};
     use pil_info::core::dag::lower_code::{LowerCtx, LowerTables};
+    use proofman_verifier::DagValues;
 
     const P: u64 = 0xFFFF_FFFF_0000_0001;
 
@@ -266,40 +267,45 @@ mod tests {
         }
     }
 
-    fn reads_a_value(dag: &ConstraintDag) -> bool {
-        dag.nodes
-            .iter()
-            .any(|n| matches!(n, DagNode::ProofValue { .. } | DagNode::AirValue { .. } | DagNode::AirgroupValue { .. }))
+    /// A flat value buffer (one word at stage 1, three after) as the extension elements the native verifier reads.
+    fn ext_values(flat: &[Goldilocks], stages: &[u32]) -> Vec<E3> {
+        let mut at = 0;
+        (stages.iter())
+            .map(|&st| {
+                let n = if st == 1 { 1 } else { 3 };
+                at += n;
+                E3::from_array(&core::array::from_fn::<_, 3, _>(|k| flat[at - n..at].get(k).copied().unwrap_or(Goldilocks::ZERO)))
+            })
+            .collect()
     }
 
     /// The native verifier (`proofman_verifier::AirConstraints`, what replaced the generated q_verify) against the
     /// lowered code the generated q_verify was rendered from, on random DAGs and on random keys.
     #[test]
     fn native_verifier_matches_the_lowered_code() {
-        let check = |dag: &ConstraintDag, t: &LowerTables, seed: u64| -> bool {
+        let check = |dag: &ConstraintDag, t: &LowerTables, seed: u64| {
             let json = serde_json::to_string(dag).unwrap();
-            let native = proofman_verifier::AirConstraints::from_json(&json, t);
-            if reads_a_value(dag) {
-                assert!(native.is_err(), "seed {seed}: a value must be refused");
-                return false;
-            }
-            let native = native.unwrap();
+            let native = proofman_verifier::AirConstraints::from_json(&json, t).unwrap();
             let ctx = LowerCtx::new(t.clone()).unwrap();
             let inp = random_inputs(t, seed);
             let want = eval_code(&lower_to_code(dag, &ctx, Fold::Stark).unwrap(), &ctx, &inp).unwrap();
-            let got = native.eval(&inp.challenges, &inp.evals, &inp.publics, inp.zi).unwrap();
+            let (proof_values, air_values, airgroup_values) = (
+                ext_values(&inp.proof_values, &t.proof_values_stage),
+                ext_values(&inp.air_values, &t.air_values_stage),
+                ext_values(&inp.airgroup_values, &t.airgroup_values_stage),
+            );
+            let values =
+                DagValues { proof_values: &proof_values, air_values: &air_values, airgroup_values: &airgroup_values };
+            let got = native.eval(&inp.challenges, &inp.evals, &inp.publics, values, inp.zi).unwrap();
             assert_eq!(got, want, "seed {seed}");
             // an input shorter than a leaf reads is a refusal, not a panic
-            assert!(native.eval(&inp.challenges, &[], &inp.publics, inp.zi).is_none() || inp.evals.is_empty());
-            true
+            assert!(native.eval(&inp.challenges, &[], &inp.publics, values, inp.zi).is_none() || inp.evals.is_empty());
         };
         let t = tiny_ctx().tables().clone();
-        let compared = (0..60).filter(|&seed| check(&random_dag(seed), &t, seed)).count();
-        assert!(compared >= 20, "only {compared} random DAGs read no value");
-        let keys = full_random(6);
-        let compared =
-            keys.iter().enumerate().filter(|(k, f)| check(&f.vi.constraint_dag, &f.si.lower_tables, *k as u64));
-        assert!(compared.count() > 0, "no random key without values");
+        (0..60).for_each(|seed| check(&random_dag(seed), &t, seed));
+        for (k, f) in full_random(6).iter().enumerate() {
+            check(&f.vi.constraint_dag, &f.si.lower_tables, k as u64);
+        }
     }
 
     fn fe(g: Goldilocks) -> BigUint {
