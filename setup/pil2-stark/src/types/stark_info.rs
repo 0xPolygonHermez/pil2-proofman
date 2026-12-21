@@ -232,7 +232,6 @@ impl StarkInfo {
             last_level_verification: get_u64(ss, "lastLevelVerification") as usize,
             merkle_tree_arity: get_u64(ss, "merkleTreeArity") as usize,
             transcript_arity: get_u64(ss, "transcriptArity") as usize,
-            merkle_tree_custom: get_bool(ss, "merkleTreeCustom"),
             verification_hash_type: get_str(ss, "verificationHashType").to_string(),
             low_degree_test,
         };

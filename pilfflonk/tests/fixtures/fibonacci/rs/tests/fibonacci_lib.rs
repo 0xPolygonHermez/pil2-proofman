@@ -1,7 +1,7 @@
 //! The Fibonacci's witness library (pilfflonk/docs/README.md#witness), loaded as a dynamic library:
 //! its witness is the generator's (`pilfflonk/tests/data/fibonacci.rs`) byte for byte, and proves
 //! and verifies; a STARK witness library is not taken for a pilfflonk one, nor the other way round;
-//! and `src/pil_helpers` is what pil-helpers writes for the fixture's BN128 pilout.
+//! and `src/<curve>/pil_helpers` is what pil-helpers writes for the fixture's pilout over the curve's `Fr`.
 //!
 //! The library is this crate's, `libpilfflonk_fibonacci.so`, which Cargo builds for its tests, and the
 //! STARK one `examples/fibonacci-square`'s, a dev-dependency built for the same reason.
@@ -31,7 +31,7 @@ use proofman_cli::commands::pil_helpers::PilHelpersCmd;
 use proofman_pilfflonk::witness_library::INIT_SYMBOL;
 use proofman_pilfflonk::{
     compute_witness, js_verifier, load_witness_library, prove, AirShape, FrBytes, JsonFile, PilfflonkError,
-    PilfflonkGlobalInfo, ProveOptions, ProvingKey, Publics, WitnessShape, BN128_R,
+    PilfflonkGlobalInfo, ProveOptions, ProvingKey, Publics, WitnessShape, R_DECIMAL,
 };
 use witness_libraries::built_library;
 
@@ -44,7 +44,19 @@ const INPUTS: [u64; 2] = [1, 2];
 const PIL_FFLONK_PUBLICS: [&str; 3] =
     ["1", "2", "590308608561184158373097535019708483037277117989374906445627411437315467687"];
 
+/// pil-fflonk's publics are BN254's: over another curve `out` is another residue.
+fn assert_pil_fflonk_publics(publics: &[String]) {
+    if proofman_pilfflonk::curve::FIELD_NAME == "bn128" {
+        assert_eq!(publics, PIL_FFLONK_PUBLICS);
+    } else {
+        assert_eq!(publics[..2], PIL_FFLONK_PUBLICS[..2]);
+    }
+}
+
 const SEED: [u8; 32] = [0x5e; 32];
+
+/// The directory of `src` whose `pil_helpers` the library is built from.
+const CURVE_DIR: &str = if cfg!(feature = "bn254") { "bn254" } else { "bls12_381" };
 
 /// A fresh directory for the test under the target's temporary directory, removed when dropped.
 struct TestDir(PathBuf);
@@ -105,7 +117,7 @@ fn the_librarys_witness_is_the_generators() {
     }
     let witness = compute_witness(&mut *library, &fibonacci_shape(), Some(&public_inputs(&dir, "1", "2"))).unwrap();
     let publics: Vec<String> = witness.publics.iter().map(FrBytes::to_decimal).collect();
-    assert_eq!(publics, PIL_FFLONK_PUBLICS);
+    assert_pil_fflonk_publics(&publics);
 
     // With no public inputs, both are 0, as a STARK library's `load_from_json` gives.
     let witness = compute_witness(&mut *library, &fibonacci_shape(), None).unwrap();
@@ -116,7 +128,7 @@ fn the_librarys_witness_is_the_generators() {
 #[test]
 fn the_library_computes_modulo_r() {
     let dir = TestDir::new("modulo_r");
-    let r_minus_1 = num_bigint::BigUint::parse_bytes(BN128_R.as_bytes(), 10).unwrap() - 1u32;
+    let r_minus_1 = num_bigint::BigUint::parse_bytes(R_DECIMAL.as_bytes(), 10).unwrap() - 1u32;
     let path = public_inputs(&dir, &r_minus_1.to_string(), &r_minus_1.to_string());
     let mut library = load_witness_library(&fibonacci_library(), 0).unwrap();
     let witness = compute_witness(&mut *library, &fibonacci_shape(), Some(&path)).unwrap();
@@ -131,7 +143,7 @@ fn the_library_refuses_what_it_cannot_compute() {
     let dir = TestDir::new("refusals");
     let mut library = load_witness_library(&fibonacci_library(), 0).unwrap();
     // Public inputs that are not Fr values: a JSON number, a value not below r.
-    for text in [r#"{"in1": 1}"#, &format!(r#"{{"in1": "{BN128_R}"}}"#)] {
+    for text in [r#"{"in1": 1}"#, &format!(r#"{{"in1": "{R_DECIMAL}"}}"#)] {
         let path = dir.file("bad.json");
         fs::write(&path, text).unwrap();
         let err = compute_witness(&mut *library, &fibonacci_shape(), Some(&path)).unwrap_err();
@@ -170,7 +182,7 @@ fn the_loaders_do_not_take_each_others_libraries() {
 // On the compiled fixture (needs PIL2C_EXEC)
 // ---------------------------------------------------------------------------------------------
 
-/// Compiles the fixture over BN128 with `PIL2C_EXEC` to `dir/fibonacci.pilout`, as `src/lib.rs`
+/// Compiles the fixture over the curve's `Fr` with `PIL2C_EXEC` to `dir/fibonacci.pilout`, as `src/lib.rs`
 /// says: the pilout's name, `Fibonacci`, is the stem of its file.
 fn compile(dir: &TestDir) -> PathBuf {
     let compiler = std::env::var("PIL2C_EXEC")
@@ -179,7 +191,7 @@ fn compile(dir: &TestDir) -> PathBuf {
     let out = Command::new(compiler)
         .current_dir(repo_root())
         .arg("pilfflonk/tests/fixtures/fibonacci/fibonacci.pil")
-        .args(["-I", "pil2-components/lib/std/pil", "--field", "bn128", "-o"])
+        .args(["-I", "pil2-components/lib/std/pil", "--field", proofman_pilfflonk::curve::FIELD_NAME, "-o"])
         .arg(&pilout)
         .output()
         .expect("PIL2C_EXEC runs");
@@ -194,7 +206,7 @@ fn the_pil_helpers_are_those_pil_helpers_writes() {
     let pilout = compile(&dir);
     let out = dir.file("src");
     PilHelpersCmd { pilout, path: out.clone(), overide: false, verbose: 0 }.run().unwrap();
-    let versioned = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/pil_helpers");
+    let versioned = Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(CURVE_DIR).join("pil_helpers");
     for file in ["mod.rs", "traces.rs"] {
         let generated = fs::read_to_string(out.join("pil_helpers").join(file)).unwrap();
         let expected = fs::read_to_string(versioned.join(file)).unwrap();
@@ -232,7 +244,7 @@ fn the_librarys_witness_proves_and_verifies() {
     let generated = prove(&pk, &fibonacci::witness(N_BITS, INPUTS), &options).unwrap();
     assert_eq!(output.proof, generated.proof);
     let publics: Vec<String> = output.publics.0.iter().map(FrBytes::to_decimal).collect();
-    assert_eq!(publics, PIL_FFLONK_PUBLICS);
+    assert_pil_fflonk_publics(&publics);
 
     let proof_dir = dir.file("proof");
     output.write(&proof_dir).unwrap();

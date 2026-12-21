@@ -6,6 +6,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "pilfflonk_curve.hpp"
 #include "pilfflonk_error.hpp"
 #include "pilfflonk_json.hpp"
 
@@ -15,8 +16,8 @@ namespace {
 
 using json = nlohmann::json;
 
-// The largest nBits there is: r - 1 = 2^28 · odd (pilfflonk/docs/protocol.md#notation).
-constexpr uint64_t MAX_NBITS = 28;
+// The largest nBits there is: r - 1 = 2^TWO_ADICITY · odd (pilfflonk/docs/protocol.md#notation).
+constexpr uint64_t MAX_NBITS = Curve::TWO_ADICITY;
 
 // The pilfflonkinfo's values, and its errors: "pilfflonkinfo: <where>: <what>".
 constexpr JsonReader pilfflonkinfo("pilfflonkinfo");
@@ -101,7 +102,7 @@ PolMapEntry polMapEntry(const json &value, const std::string &where) {
     p.expId = p.hasExpId ? pilfflonkinfo.u64(j["expId"], at(where, "expId")) : 0;
     p.stagePos = pilfflonkinfo.u64(j["stagePos"], at(where, "stagePos"));
     if (p.dim != 1) {
-        pilfflonkinfo.fail(at(where, "dim"), "must be 1: BN128 has no extension field");
+        pilfflonkinfo.fail(at(where, "dim"), std::string("must be 1: ") + Curve::NAME + " has no extension field");
     }
     return p;
 }
@@ -114,7 +115,7 @@ ChallengeMapEntry challengeMapEntry(const json &value, const std::string &where)
     c.dim = pilfflonkinfo.u64(j["dim"], at(where, "dim"));
     c.stageId = pilfflonkinfo.u64(j["stageId"], at(where, "stageId"));
     if (c.dim != 1) {
-        pilfflonkinfo.fail(at(where, "dim"), "must be 1: BN128 has no extension field");
+        pilfflonkinfo.fail(at(where, "dim"), std::string("must be 1: ") + Curve::NAME + " has no extension field");
     }
     return c;
 }
@@ -199,7 +200,7 @@ void checkIndices(const PilfflonkInfo &info) {
         pilfflonkinfo.fail("nStages", "must be at least 1");
     }
     if (info.qDim != 1) {
-        pilfflonkinfo.fail("qDim", "must be 1: BN128 has no extension field");
+        pilfflonkinfo.fail("qDim", std::string("must be 1: ") + Curve::NAME + " has no extension field");
     }
     if (info.nConstants != info.constPolsMap.size()) {
         pilfflonkinfo.fail("nConstants", "must be the number of entries of constPolsMap");

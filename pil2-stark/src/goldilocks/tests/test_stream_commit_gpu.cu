@@ -2,12 +2,11 @@
 //
 // The production entry streamCommitPacked commits a bit-packed wide-trace
 // witness (zisk Main shape) inside one slot buffer: chunked unpack ->
-// in-place aliased LDE -> chunked hash fold (Poseidon1 W=16 sponge absorb,
-// or blake3 block compression with a carried chaining value) -> node
-// reduction carved from the dead data region (arity 4 / arity 2). These
-// tests assert the root is BIT-IDENTICAL to the production path (full
-// unpack + ldeColMajor + PoseidonGoldilocksGPU<16>::merkletree or
-// Blake3GoldilocksGPU::merkletree) and exercise both aliased-LDE flows of
+// in-place aliased LDE -> chunked hash fold (blake3 block compression with a
+// carried chaining value) -> node reduction carved from the dead data region
+// (arity 2). These tests assert the root is BIT-IDENTICAL to the production
+// path (full unpack + ldeColMajor + Blake3GoldilocksGPU::merkletree) and
+// exercise both aliased-LDE flows of
 // ldeColMajor (batched at small NExt, serial per-column at the Main shape).
 #include <gtest/gtest.h>
 #include <cstdio>
@@ -16,8 +15,6 @@
 #include <chrono>
 #include "stream_commit.cuh"
 #include "ntt_goldilocks.cuh"
-#include "poseidon_goldilocks.cuh"
-#include "poseidon2_goldilocks.cuh"
 #include "blake3_goldilocks.cuh"
 #include "cuda_utils.cuh"
 
@@ -84,8 +81,7 @@ __global__ static void refUnpackKernel(const uint64_t *__restrict__ src, uint64_
     }
 }
 
-// Tree element count for arity-4 Poseidon1 W=16 trees (mirrors merkletree's
-// level loop including the extra-zeros padding).
+// Tree element count (mirrors merkletree's level loop including the extra-zeros padding).
 static uint64_t treeNumElements(uint64_t nLeaves, uint32_t arity)
 {
     const uint64_t CAP = 4;
@@ -101,23 +97,16 @@ static uint64_t treeNumElements(uint64_t nLeaves, uint32_t arity)
 // Assert streamCommitPacked's root equals the production commit path's root.
 // `widths`/`wordsPerRow` default to the Main cm1 packing; wide shapes pass their own.
 static void runStreamCommitReduced(uint64_t nBits, uint64_t nCols, int reps,
-                                   StreamCommitHash hash = StreamCommitHash::Poseidon1,
+                                   StreamCommitHash hash = StreamCommitHash::Blake3,
                                    const uint64_t *widths = MAIN_WIDTHS,
                                    uint64_t wordsPerRow = MAIN_WORDS)
 {
-    using P16 = PoseidonGoldilocksGPU<16>;
-    using P2 = Poseidon2GoldilocksGPU<16>;
-    const bool b3 = (hash == StreamCommitHash::Blake3);
-    const bool p2 = (hash == StreamCommitHash::Poseidon2);
     const uint64_t nBitsExt = nBits + 1;
-    const uint32_t arity    = b3 ? 2 : 4;
+    const uint32_t arity    = 2;
     const uint32_t CAP      = 4;
     const uint32_t TPB      = 128;
     const uint64_t N = 1ull << nBits, NExt = 1ull << nBitsExt;
 
-    uint32_t gpu = 0; cudaGetDevice((int*)&gpu);
-    if (p2) P2::initConstants(&gpu, 1);
-    else if (!b3) P16::initConstants(&gpu, 1);
     cudaStream_t s; CHECKCUDAERR(cudaStreamCreate(&s));
     NTTGoldilocksGPU ntt;
 
@@ -152,9 +141,11 @@ static void runStreamCommitReduced(uint64_t nBits, uint64_t nCols, int reps,
         const uint32_t ublk = (uint32_t)((N + TPB - 1) / TPB);
         refUnpackKernel<<<ublk, TPB, 0, s>>>(d_packed, (uint64_t*)d_src, nCols, N, wordsPerRow);
         ntt.ldeColMajor(d_ext, d_src, nBits, nBitsExt, nCols, s, true, nullptr);
-        if (b3)      Blake3GoldilocksGPU::merkletree(arity, d_tref, (uint64_t*)d_ext, nCols, NExt, Layout::ColMajor, s);
-        else if (p2) P2::merkletree(arity, d_tref, (uint64_t*)d_ext, nCols, NExt, Layout::ColMajor, s);
-        else         P16::merkletree(arity, d_tref, (uint64_t*)d_ext, nCols, NExt, Layout::ColMajor, s);
+        switch (hash) {
+            case StreamCommitHash::Blake3:
+                Blake3GoldilocksGPU::merkletree(arity, d_tref, (uint64_t*)d_ext, nCols, NExt, Layout::ColMajor, s);
+                break;
+        }
         CHECKCUDAERR(cudaStreamSynchronize(s));
         CHECKCUDAERR(cudaMemcpy(rootRef.data(), d_tref + treeElems - CAP, CAP*8, cudaMemcpyDeviceToHost));
         CHECKCUDAERR(cudaFree(d_packed)); CHECKCUDAERR(cudaFree(d_src));
@@ -179,7 +170,7 @@ static void runStreamCommitReduced(uint64_t nBits, uint64_t nCols, int reps,
     if (reps > 1) total_ms /= (reps - 1);
 
     printf("[stream-commit] %s nBits=%lu nCols=%lu lib entry (H2D + commit): %.2f ms, slot %.0f MiB\n",
-           b3 ? "blake3" : (p2 ? "poseidon2" : "poseidon1"), nBits, nCols, total_ms,
+           "blake3", nBits, nCols, total_ms,
            (double)slotElems * 8 / (1 << 20));
 
     for (uint32_t i = 0; i < CAP; i++)
@@ -189,20 +180,13 @@ static void runStreamCommitReduced(uint64_t nBits, uint64_t nCols, int reps,
     CHECKCUDAERR(cudaStreamDestroy(s));
 }
 
-// Small shape: exercises the BATCHED aliased-LDE flow (chunk >= 2 at small
-// NExt) plus the padded last chunk (38 = 12+12+12+2).
-TEST(GOLDILOCKS_TEST, stream_commit_reduced_small)
-{
-    runStreamCommitReduced(16, 38, 2);
-}
-
 // Indexed (compact) witness: the same 38-column trace, but the columns flagged
 // in COL_SOURCE are hoisted into a shared instruction table and each row keeps
 // only a 32-bit index plus its runtime columns. The slot root must be identical
 // to committing the equivalent FULL packed trace -- that equality is what lets
 // try_slot_commit hand indexed airs to a slot at all.
 static void runStreamCommitIndexed(uint64_t nBits, uint64_t nCols, uint64_t nEntries,
-                                   StreamCommitHash hash = StreamCommitHash::Poseidon1)
+                                   StreamCommitHash hash = StreamCommitHash::Blake3)
 {
     const uint64_t nBitsExt = nBits + 1;
     const uint32_t CAP = 4;
@@ -298,26 +282,12 @@ static void runStreamCommitIndexed(uint64_t nBits, uint64_t nCols, uint64_t nEnt
     CHECKCUDAERR(cudaStreamDestroy(s));
 }
 
-// Multi-chunk (38 cols = 4 chunks) so the per-chunk cursor repositioning over
-// both the row and table streams is exercised, not just chunk 0.
-TEST(GOLDILOCKS_TEST, stream_commit_indexed_small)
-{
-    runStreamCommitIndexed(16, 38, 7);
-}
-
 TEST(GOLDILOCKS_TEST, stream_commit_indexed_main_shape)
 {
     runStreamCommitIndexed(20, 38, 64);
 }
 
-// Main cm1 shape (2^22 x 38, blowup 2): exercises the SERIAL aliased-LDE
-// flow -- the production slot configuration.
-TEST(GOLDILOCKS_TEST, stream_commit_reduced_main_shape)
-{
-    runStreamCommitReduced(22, 38, 4);
-}
-
-// blake3: same shapes, root compared against Blake3GoldilocksGPU::merkletree.
+// Root compared against Blake3GoldilocksGPU::merkletree.
 // 38 = 8+8+8+8+6 exercises the multi-block CV carry and the partial last block.
 TEST(GOLDILOCKS_TEST, stream_commit_blake3_small)
 {
@@ -340,7 +310,7 @@ TEST(GOLDILOCKS_TEST, stream_commit_blake3_indexed_small)
 // property as the single-lane case -- the compact trace + table must reproduce the FULL
 // trace's root bit for bit -- which here holds only if each lane reads its own entry.
 static void runStreamCommitIndexedLanes(uint64_t nBits, uint64_t lanes, uint64_t nEntries,
-                                        StreamCommitHash hash = StreamCommitHash::Poseidon1)
+                                        StreamCommitHash hash = StreamCommitHash::Blake3)
 {
     const uint64_t nBitsExt = nBits + 1;
     const uint32_t CAP = 4;
@@ -519,35 +489,8 @@ TEST(GOLDILOCKS_TEST, stream_commit_blake3_main_lanes_shape)
     runStreamCommitReducedWide(20, 245, 3, StreamCommitHash::Blake3);
 }
 
-// Poseidon1 has no chunk structure; a wide row only exercises the larger header.
-TEST(GOLDILOCKS_TEST, stream_commit_reduced_wide)
-{
-    runStreamCommitReducedWide(14, 245, 2, StreamCommitHash::Poseidon1);
-}
-
-// Poseidon2: same shapes, root compared against Poseidon2GoldilocksGPU<16>::merkletree.
-TEST(GOLDILOCKS_TEST, stream_commit_poseidon2_small)
-{
-    runStreamCommitReduced(16, 38, 2, StreamCommitHash::Poseidon2);
-}
-
-TEST(GOLDILOCKS_TEST, stream_commit_poseidon2_main_shape)
-{
-    runStreamCommitReduced(22, 38, 4, StreamCommitHash::Poseidon2);
-}
-
-TEST(GOLDILOCKS_TEST, stream_commit_poseidon2_wide)
-{
-    runStreamCommitReducedWide(14, 245, 2, StreamCommitHash::Poseidon2);
-}
-
-TEST(GOLDILOCKS_TEST, stream_commit_poseidon2_indexed_small)
-{
-    runStreamCommitIndexed(16, 38, 7, StreamCommitHash::Poseidon2);
-}
-
 // Unpacked airs (virtual tables, Rom) take the identity packing: 64 bits per column, one word
-// each. 1 column (Rom), 12 and 22 (the zisk virtual tables), every family.
+// each. 1 column (Rom), 12 and 22 (the zisk virtual tables), every family with slot kernels.
 static void runStreamCommitIdentity(uint64_t nBits, uint64_t nCols, StreamCommitHash hash)
 {
     std::vector<uint64_t> widths(nCols, 64);
@@ -556,17 +499,17 @@ static void runStreamCommitIdentity(uint64_t nBits, uint64_t nCols, StreamCommit
 
 TEST(GOLDILOCKS_TEST, stream_commit_identity_packing)
 {
-    for (StreamCommitHash h : {StreamCommitHash::Poseidon1, StreamCommitHash::Poseidon2, StreamCommitHash::Blake3})
+    for (StreamCommitHash h : {StreamCommitHash::Blake3})
         for (uint64_t nCols : {1ull, 12ull, 22ull}) runStreamCommitIdentity(15, nCols, h);
 }
 
 // Rows of hundreds to thousands of columns: blake3 runs b3_hash_row's chunk tree on up to five
-// parked chaining values (4096 columns = 32 chunks); Poseidon1/2 absorb one RATE chunk per launch.
+// parked chaining values (4096 columns = 32 chunks).
 // 1024/1025 and 2048/2049 straddle a power-of-two chunk count, where the tree changes shape.
 TEST(GOLDILOCKS_TEST, stream_commit_very_wide_rows)
 {
     const uint64_t shapes[] = {600, 1024, 1025, 2048, 2049, 3000, 4096};
-    for (StreamCommitHash h : {StreamCommitHash::Poseidon1, StreamCommitHash::Poseidon2, StreamCommitHash::Blake3})
+    for (StreamCommitHash h : {StreamCommitHash::Blake3})
         for (uint64_t nCols : shapes) {
             runStreamCommitReducedWide(10, nCols, 2, h);
             runStreamCommitIdentity(10, nCols, h);

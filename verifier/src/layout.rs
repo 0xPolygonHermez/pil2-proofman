@@ -13,9 +13,12 @@ use crate::verifier::VerifierInfo;
 #[derive(Clone, Debug)]
 pub enum LowDegreeLayout {
     /// `steps`: log₂ of each FRI domain, f₀'s first.
+    /// `final_pol_bits`: log₂ of what the proof carries of the final polynomial: its values over the
+    /// last domain, or its coefficients (finalPolCoefs, the recursivef's).
     Fri {
         steps: Vec<u64>,
         n_queries: u64,
+        final_pol_bits: u64,
     },
     Stir(StirParams),
 }
@@ -46,7 +49,12 @@ impl VerifierInfo {
             arity: self.arity,
             last_level_verification: self.last_level_verification,
             hash_commits: self.hash_commits,
-            ldt: LowDegreeLayout::Fri { steps: self.fri_steps.clone(), n_queries: self.n_fri_queries },
+            ldt: LowDegreeLayout::Fri {
+                steps: self.fri_steps.clone(),
+                n_queries: self.n_fri_queries,
+                // A generated verifier's proof carries f_M's values (no finalPolCoefs).
+                final_pol_bits: self.fri_steps.last().copied().unwrap_or(0),
+            },
         }
     }
 }
@@ -162,15 +170,15 @@ impl ProofLayout {
             segs.push(Segment::Data(last_level));
         }
         match &self.ldt {
-            LowDegreeLayout::Fri { steps, n_queries } => {
+            LowDegreeLayout::Fri { steps, n_queries, final_pol_bits } => {
                 let n = steps.len();
                 segs.push(Segment::Data(4 * (n - 1)));
                 for i in 1..n {
                     segs.push(tree((1 << (steps[i - 1] - steps[i])) * 3, *n_queries, steps[i]));
                     segs.push(Segment::Data(last_level));
                 }
-                // The final polynomial, then the grinding nonce.
-                segs.push(Segment::Data(3 * (1usize << steps[n - 1]) + 1));
+                // The final polynomial (its values or coefficients), then the grinding nonce.
+                segs.push(Segment::Data(3 * (1usize << final_pol_bits) + 1));
             }
             LowDegreeLayout::Stir(stir) => stir_segments(stir, &mut segs),
         }

@@ -5,8 +5,6 @@
 #include <cstdlib>
 #include "goldilocks_base_field.hpp"
 #include "starks_api_internal.hpp"
-#include "poseidon_goldilocks.hpp"
-#include "poseidon2_goldilocks.hpp"
 #include "blake3_goldilocks.hpp"
 #include "goldilocks_tooling.hpp"
 #include "zklog.hpp"
@@ -20,8 +18,8 @@ private:
 
 public:
     MerkleTreeGL(){};
-    MerkleTreeGL(uint64_t _arity, uint64_t _last_level_verification, bool custom, Goldilocks::Element *tree, uint64_t height, uint64_t width);
-    MerkleTreeGL(uint64_t _arity, uint64_t _last_level_verification, bool custom, uint64_t _height, uint64_t _width, bool allocateSource = false, bool allocateNodes = false);
+    MerkleTreeGL(uint64_t _arity, uint64_t _last_level_verification, Goldilocks::Element *tree, uint64_t height, uint64_t width);
+    MerkleTreeGL(uint64_t _arity, uint64_t _last_level_verification, uint64_t _height, uint64_t _width, bool allocateSource = false, bool allocateNodes = false);
     ~MerkleTreeGL();
 
     uint64_t numNodes;
@@ -36,7 +34,6 @@ public:
 
     uint64_t arity;
     uint64_t last_level_verification;
-    bool custom;
 
     bool isSourceAllocated = false;
     bool isNodesAllocated = false;
@@ -92,29 +89,10 @@ public:
         }
         Goldilocks::Element computedRoot[nFieldElements];
         switch (get_hash_family()) {
-        case HashFamily::Poseidon1:
-            switch(arity) {
-                case 2: PoseidonGoldilocks<8>::merkletreeReduce(computedRoot, (Goldilocks::Element *)level, numNodesLevel, arity);  break;
-                case 3: PoseidonGoldilocks<12>::merkletreeReduce(computedRoot, (Goldilocks::Element *)level, numNodesLevel, arity); break;
-                case 4: PoseidonGoldilocks<16>::merkletreeReduce(computedRoot, (Goldilocks::Element *)level, numNodesLevel, arity); break;
-                default:
-                    zklog.error("MerkleTreeGL::verifyMerkleRoot: Unsupported arity (Poseidon1 supports 2, 3, 4)");
-                    exitProcess(); exit(-1);
-            }
-            break;
-        case HashFamily::Poseidon2:
-            switch(arity) {
-                case 2: Poseidon2Goldilocks<8>::merkletreeReduce(computedRoot, (Goldilocks::Element *)level, numNodesLevel, arity);  break;
-                case 3: Poseidon2Goldilocks<12>::merkletreeReduce(computedRoot, (Goldilocks::Element *)level, numNodesLevel, arity); break;
-                case 4: Poseidon2Goldilocks<16>::merkletreeReduce(computedRoot, (Goldilocks::Element *)level, numNodesLevel, arity); break;
-                default:
-                    zklog.error("MerkleTreeGL::verifyMerkleRoot: Unsupported arity (Poseidon2 supports 2, 3, 4)");
-                    exitProcess(); exit(-1);
-            }
-            break;
         case HashFamily::Blake3:
             Blake3Goldilocks::merkletreeReduce(computedRoot, (Goldilocks::Element *)level, numNodesLevel, arity);
             break;
+        default: unsupportedHashFamily("MerkleTreeGL::verifyMerkleRoot");
         }
 
         for (uint64_t i = 0; i < nFieldElements; ++i) {

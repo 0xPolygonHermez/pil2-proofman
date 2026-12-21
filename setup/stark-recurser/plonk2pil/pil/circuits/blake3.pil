@@ -612,8 +612,7 @@ function blake3NodeBoundary(const int LANES, const int lane,
     // ordered[i]. Rounds 1..6 need nothing; they read the message back off the MSG bus.
     //
     // Each clock's cell is ordered by the key bit, matching the `ordered` branch of b3_compress_gate:
-    // key = 0 leaves the two 4-word halves in place, key = 1 swaps them. Degree 2 in (key, in), the
-    // same shape poseidonInputOrder uses in poseidon2.pil.
+    // key = 0 leaves the two 4-word halves in place, key = 1 swaps them. Degree 2 in (key, in).
     expr input_sel = 0;
     for (int i = 0; i < 8; i++) {
         const int partner = (i + 4) % 8;

@@ -1,11 +1,9 @@
 use crate::PrimeField64;
 
-/// Generic Poseidon-family hash trait. The state width is encoded in the
-/// associated `State` type (= `[F; WIDTH]`), so callers don't have to repeat
-/// the width as a separate const generic.
+/// The Merkle hash. The state width is encoded in the associated `State` type (= `[F; WIDTH]`), so
+/// callers don't have to repeat the width as a separate const generic.
 pub trait Hash<F: PrimeField64> {
     const WIDTH: usize;
-    const RATE: usize;
     const CAPACITY: usize;
     type State: Default + Copy + AsRef<[F]> + AsMut<[F]>;
 
@@ -13,99 +11,7 @@ pub trait Hash<F: PrimeField64> {
     fn hash(state: &mut Self::State);
 
     /// Digest a variable-length run of field elements: the LEAF hash of a Merkle tree.
-    ///
-    /// Separated from `hash` because the two are not the same operation for every family. A sponge
-    /// absorbs `RATE` elements at a time and carries the capacity between permutations, which is
-    /// what the default below does. A compression function like BLAKE3 has no rate to absorb at --
-    /// it takes a whole block per call and carries a chaining value in its own state -- so it
-    /// overrides this with the primitive its prover actually used. Getting this wrong does not fail
-    /// loudly: the verifier simply computes a different leaf digest and every proof is rejected.
-    fn linear_hash(input: &[F]) -> [F; 4]
-    where
-        Self: Sized,
-    {
-        let state = crate::merkle::linear_hash_seq::<F, Self>(input);
-        let s = state.as_ref();
-        [s[0], s[1], s[2], s[3]]
-    }
-}
-
-// ── Poseidon2 family ─────────────────────────────────────────────────────────
-
-use crate::{poseidon2_hash, Poseidon2_4, Poseidon2_8, Poseidon2_12, Poseidon2_16};
-
-impl<F: PrimeField64> Hash<F> for Poseidon2_4 {
-    const WIDTH: usize = 4;
-    const RATE: usize = 0;
-    const CAPACITY: usize = 4;
-    type State = [F; 4];
-    fn hash(state: &mut [F; 4]) {
-        *state = poseidon2_hash::<F, Self, 4>(state);
-    }
-}
-
-impl<F: PrimeField64> Hash<F> for Poseidon2_8 {
-    const WIDTH: usize = 8;
-    const RATE: usize = 4;
-    const CAPACITY: usize = 4;
-    type State = [F; 8];
-    fn hash(state: &mut [F; 8]) {
-        *state = poseidon2_hash::<F, Self, 8>(state);
-    }
-}
-
-impl<F: PrimeField64> Hash<F> for Poseidon2_12 {
-    const WIDTH: usize = 12;
-    const RATE: usize = 8;
-    const CAPACITY: usize = 4;
-    type State = [F; 12];
-    fn hash(state: &mut [F; 12]) {
-        *state = poseidon2_hash::<F, Self, 12>(state);
-    }
-}
-
-impl<F: PrimeField64> Hash<F> for Poseidon2_16 {
-    const WIDTH: usize = 16;
-    const RATE: usize = 12;
-    const CAPACITY: usize = 4;
-    type State = [F; 16];
-    fn hash(state: &mut [F; 16]) {
-        *state = poseidon2_hash::<F, Self, 16>(state);
-    }
-}
-
-// ── Poseidon1 family ─────────────────────────────────────────────────────────
-
-use crate::{poseidon1_hash, Poseidon1_8, Poseidon1_12, Poseidon1_16};
-
-impl<F: PrimeField64> Hash<F> for Poseidon1_8 {
-    const WIDTH: usize = 8;
-    const RATE: usize = 4;
-    const CAPACITY: usize = 4;
-    type State = [F; 8];
-    fn hash(state: &mut [F; 8]) {
-        *state = poseidon1_hash::<F, Self, 8>(state);
-    }
-}
-
-impl<F: PrimeField64> Hash<F> for Poseidon1_12 {
-    const WIDTH: usize = 12;
-    const RATE: usize = 8;
-    const CAPACITY: usize = 4;
-    type State = [F; 12];
-    fn hash(state: &mut [F; 12]) {
-        *state = poseidon1_hash::<F, Self, 12>(state);
-    }
-}
-
-impl<F: PrimeField64> Hash<F> for Poseidon1_16 {
-    const WIDTH: usize = 16;
-    const RATE: usize = 12;
-    const CAPACITY: usize = 4;
-    type State = [F; 16];
-    fn hash(state: &mut [F; 16]) {
-        *state = poseidon1_hash::<F, Self, 16>(state);
-    }
+    fn linear_hash(input: &[F]) -> [F; 4];
 }
 
 // ── BLAKE3 ───────────────────────────────────────────────────────────────────
@@ -113,15 +19,12 @@ impl<F: PrimeField64> Hash<F> for Poseidon1_16 {
 /// BLAKE3 as this tree's hash, at the one width the Merkle geometry needs.
 ///
 /// Eight field elements is a 64-byte BLAKE3 block, and at arity 2 a Merkle node is exactly two
-/// four-element digests -- so `WIDTH = 8` is not a chosen sponge width but the block itself.
+/// four-element digests -- so `WIDTH = 8` is the block itself.
 ///
 /// The C++ prover hands both jobs to ONE primitive: `Blake3Goldilocks::linearHash` is
 /// `blake3core::hash_le64(input, size)` and `permuteTrunc` is the same call with `size = 8`. So the
 /// node hash here is the leaf hash of eight elements, and `blake3_node_and_leaf_agree_at_width_8`
 /// pins that identity rather than trusting it.
-///
-/// `RATE` and `CAPACITY` are carried for the trait's sake and are not used: `linear_hash` is
-/// overridden, so nothing here ever runs the sponge absorb loop those two drive.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Blake3_8;
 
@@ -150,7 +53,6 @@ fn blake3_hash_le64<F: PrimeField64>(input: &[F]) -> [F; 4] {
 
 impl<F: PrimeField64> Hash<F> for Blake3_8 {
     const WIDTH: usize = 8;
-    const RATE: usize = 4;
     const CAPACITY: usize = 4;
     type State = [F; 8];
 
@@ -195,7 +97,6 @@ mod blake3_tests {
 
     impl<F: PrimeField64> Hash<F> for Blake3Core8 {
         const WIDTH: usize = 8;
-        const RATE: usize = 4;
         const CAPACITY: usize = 4;
         type State = [F; 8];
 
@@ -211,7 +112,7 @@ mod blake3_tests {
     }
 
     fn elems(n: usize) -> Vec<Goldilocks> {
-        // Above p on purpose: BLAKE3, unlike Poseidon, is not invariant under +p.
+        // Above p on purpose: BLAKE3 is not invariant under +p.
         (0..n as u64).map(|i| Goldilocks::from_u64(0x9E3779B97F4A7C15u64.wrapping_mul(i + 1))).collect()
     }
 

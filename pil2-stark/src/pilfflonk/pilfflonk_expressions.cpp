@@ -16,7 +16,7 @@ namespace PilFflonk {
 
 namespace {
 
-using Engine = AltBn128::Engine;
+using Engine = Curve::Engine;
 
 constexpr InvalidArgument invalid("Expressions::");
 
@@ -110,7 +110,7 @@ FrElement oneRowRoot(uint64_t nBits, BoundaryType type) {
 std::vector<FrElement> zerofiersAt(uint64_t nBits, const std::vector<Boundary> &boundaries, const FrElement &x) {
     Engine::Fr &fr = Engine::engine.fr;
     if (nBits > MAX_NBITS_EXT) {
-        throw std::invalid_argument("zerofiersAt: nBits = " + std::to_string(nBits) + " exceeds 28");
+        throw std::invalid_argument("zerofiersAt: nBits = " + std::to_string(nBits) + " exceeds " + std::to_string(MAX_NBITS_EXT));
     }
     FrElement zh;
     fr.sub(zh, power(x, uint64_t(1) << nBits), fr.one());
@@ -148,14 +148,14 @@ std::vector<FrElement> zerofiersAt(uint64_t nBits, const std::vector<Boundary> &
 
 ExpressionsDomain ExpressionsDomain::trace(uint64_t nBits) {
     if (nBits > MAX_NBITS_EXT) {
-        throw std::invalid_argument("ExpressionsDomain::trace: nBits = " + std::to_string(nBits) + " exceeds 28");
+        throw std::invalid_argument("ExpressionsDomain::trace: nBits = " + std::to_string(nBits) + " exceeds " + std::to_string(MAX_NBITS_EXT));
     }
     return ExpressionsDomain(nBits, 0);
 }
 
 ExpressionsDomain ExpressionsDomain::coset(uint64_t nBits, uint64_t nBitsExt, const std::vector<Boundary> &boundaries) {
     if (nBitsExt > MAX_NBITS_EXT || nBits > nBitsExt) {
-        throw std::invalid_argument("ExpressionsDomain::coset: needs nBits <= nBitsExt <= 28, and they are " +
+        throw std::invalid_argument("ExpressionsDomain::coset: needs nBits <= nBitsExt <= " + std::to_string(MAX_NBITS_EXT) + ", and they are " +
                                     std::to_string(nBits) + " and " + std::to_string(nBitsExt));
     }
     return cosetPart(nBits, nBitsExt, nBitsExt, 0, boundaries);
@@ -164,8 +164,8 @@ ExpressionsDomain ExpressionsDomain::coset(uint64_t nBits, uint64_t nBitsExt, co
 CosetPart cosetPartPoints(uint64_t nBits, uint64_t nBitsExt, uint64_t partBits, uint64_t part,
                           const std::vector<Boundary> &boundaries) {
     if (nBitsExt > MAX_NBITS_EXT || nBits > partBits || partBits > nBitsExt) {
-        throw std::invalid_argument("ExpressionsDomain::cosetPart: needs nBits <= partBits <= nBitsExt <= 28, and "
-                                    "they are " +
+        throw std::invalid_argument("ExpressionsDomain::cosetPart: needs nBits <= partBits <= nBitsExt <= " + std::to_string(MAX_NBITS_EXT) +
+                                    ", and they are " +
                                     std::to_string(nBits) + ", " + std::to_string(partBits) + " and " +
                                     std::to_string(nBitsExt));
     }
@@ -478,7 +478,7 @@ void Expressions::calculate(const ParserParams &params, const ParserArgs &args, 
                 break;
             case OP_MUL:
                 applyOp(res, a, b, blockRows,
-                        [](FrElement &r, const FrElement &x, const FrElement &y) { Fr_rawMMul(r.v, x.v, y.v); });
+                        [](FrElement &r, const FrElement &x, const FrElement &y) { Curve::frRawMul(r.v, x.v, y.v); });
                 break;
             default: // OP_SUB_SWAP: the reader refuses any other
                 applyOp(res, a, b, blockRows, [](FrElement &r, const FrElement &x, const FrElement &y) { frSub(r, y, x); });

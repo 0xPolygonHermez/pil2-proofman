@@ -24,7 +24,7 @@ pub struct SetupRecursiveTestOptions {
 /// Resolve the per-hash-family circom fixture.
 ///
 /// The test-recursive fixtures (test.circom + test.verifier.circom + proof.bin)
-/// live in per-hash subfolders (`poseidon1/`, `poseidon2/`). If the directory of
+/// live in per-hash subfolders (`blake3/`). If the directory of
 /// the given `circom_path` has a subfolder named after the lowercased hash that
 /// contains a same-named circom file, prefer that one. This lets a single
 /// `-c ./examples/test-recursive/test.circom` auto-select the right fixture from
@@ -58,7 +58,7 @@ pub fn run_setup_recursive_test(opts: &SetupRecursiveTestOptions) -> Result<()> 
     let circom_exec = resolve_circom_exec(&circom_helpers_dir);
     let witness_tracker = WitnessTracker::with_goldilocks_src(&goldilocks_src_dir);
 
-    // Auto-select the per-hash-family fixture (poseidon1/ or poseidon2/) when one
+    // Auto-select the per-hash-family fixture (e.g. blake3/) when one
     // exists beside the given circom path; otherwise use the path as-is.
     let circom_path = resolve_hash_circom_path(&opts.circom_path, &opts.hash);
     tracing::info!("Using circom fixture: {} (hash={})", circom_path, opts.hash);

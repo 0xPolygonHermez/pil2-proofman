@@ -31,8 +31,8 @@ enum Commands {
     Stats(StatsArgs),
     /// Generate final SNARK setup (recursivef + pilfflonk final by default, or plonk/fflonk).
     SetupSnark(SetupSnarkArgs),
-    /// Set up a BN128 pilout for the pilfflonk backend (one AIR, one instance): write its
-    /// provingKey/.
+    /// Set up a pilout over the build's curve's Fr for the pilfflonk backend (one AIR, one
+    /// instance): write its provingKey/.
     SetupPilfflonk(SetupPilfflonkArgs),
     /// Write the Solidity verifier of an existing pilfflonk vkey (pilfflonk.vkey.json), as
     /// `setup-pilfflonk --solidity` writes it with the key.
@@ -95,11 +95,12 @@ struct SetupArgs {
     #[arg(short = 'o', long)]
     output: Option<String>,
 
+    /// Hash family: blake3.
     #[arg(long, default_value = proofman_common::hash_family::DEFAULT_HASH_ID)]
     hash: String,
 
-    /// Proofs each recursive2 circuit aggregates. Must be 2 or 3. Defaults per hash family --
-    /// 2 for blake3, 3 for poseidon -- see hash_family::default_aggregation_arity.
+    /// Proofs each recursive2 circuit aggregates: 2, 3 or 4. Defaults per hash family (2 for
+    /// blake3) -- see hash_family::default_aggregation_arity.
     #[arg(long)]
     agg_arity: Option<usize>,
 
@@ -111,9 +112,8 @@ struct SetupArgs {
     #[arg(long, env = "RECURSIVE_N_BITS")]
     recursive_n_bits: Option<usize>,
 
-    /// Build the `vadcop_final_compressed` stage. Defaults per hash family: on for poseidon, off
-    /// for blake3, where it measured a 2% smaller proof for a whole extra recursion layer. A key
-    /// built without it can gain it later with `setup-compressed-final`.
+    /// Build the `vadcop_final_compressed` stage: on by default, `--compressed-final false` skips it.
+    /// A key built without it can gain it later with `setup-compressed-final`.
     #[arg(long)]
     compressed_final: Option<bool>,
 
@@ -205,8 +205,7 @@ struct SetupSnarkArgs {
     #[arg(long)]
     powers_of_tau: Option<String>,
 
-    /// Final SNARK type: pilfflonk (default), plonk or fflonk. PLONK and FFLONK take a key of a
-    /// poseidon family only (setup --hash Poseidon1 or Poseidon2)
+    /// Final SNARK type: pilfflonk, the only one (PLONK and FFLONK are no longer supported)
     #[arg(long, default_value = "pilfflonk")]
     final_snark: String,
 
@@ -234,7 +233,8 @@ struct SetupSnarkArgs {
 
 #[derive(Parser)]
 struct SetupPilfflonkArgs {
-    /// Path to the compiled .pilout file, over BN128
+    /// Path to the compiled .pilout file, over the build's curve's Fr (BLS12-381, or BN254 with the
+    /// `bn254` feature)
     #[arg(short = 'a', long)]
     airout: String,
 
@@ -360,6 +360,7 @@ struct SetupRecursiveTestArgs {
     #[arg(short = 't', long, default_value = "aggregation")]
     r#type: String,
 
+    /// Hash family: blake3.
     #[arg(long, default_value = proofman_common::hash_family::DEFAULT_HASH_ID)]
     hash: String,
 
@@ -419,8 +420,8 @@ struct CompilePilArgs {
     #[arg(short = 'u', long = "fixed-dir")]
     fixed_dir: Option<String>,
 
-    /// The prime field to compile over, passed to pil2com's `--field`: `goldilocks` (default) or
-    /// `bn128`
+    /// The prime field to compile over, passed to pil2com's `--field`: `goldilocks` (default),
+    /// `bls12381` or `bn128`
     #[arg(long = "field")]
     field: Option<String>,
 
@@ -498,8 +499,8 @@ fn main() -> anyhow::Result<()> {
                 recursive_jobs
             );
 
-            if !proofman_common::hash_family::is_known_family(&args.hash) {
-                anyhow::bail!("unknown --hash {:?}; known: {:?}", args.hash, proofman_common::hash_family::FAMILIES);
+            if let Some(refusal) = proofman_common::hash_family::family_refusal(&args.hash) {
+                anyhow::bail!("--hash {}: {refusal}", args.hash);
             }
 
             let agg_arity =
@@ -536,7 +537,13 @@ fn main() -> anyhow::Result<()> {
                 exps_stark_src: args.exps_stark_src,
             };
 
-            let result = setup::run_setup(&opts);
+            // Each airgroup's first recursive1 runs on this thread; at LANES 5 it overflows 8 MB.
+            let result = std::thread::Builder::new()
+                .stack_size(64 * 1024 * 1024)
+                .spawn(move || setup::run_setup(&opts))
+                .expect("failed to spawn setup thread")
+                .join()
+                .expect("setup thread panicked");
 
             // Log peak memory at exit for measurement validation
             if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
@@ -552,8 +559,8 @@ fn main() -> anyhow::Result<()> {
 
         Commands::Stats(args) => {
             tracing::info!("proofman-setup stats: starting");
-            if !proofman_common::hash_family::is_known_family(&args.hash) {
-                anyhow::bail!("unknown --hash {:?}; known: {:?}", args.hash, proofman_common::hash_family::FAMILIES);
+            if let Some(refusal) = proofman_common::hash_family::family_refusal(&args.hash) {
+                anyhow::bail!("--hash {}: {refusal}", args.hash);
             }
             let opts = StatsOptions {
                 proving_key_path: args.proving_key,
@@ -680,8 +687,8 @@ fn main() -> anyhow::Result<()> {
             tracing::info!("  circom: {}", args.circom_path);
             tracing::info!("  name: {}", args.circom_name);
             tracing::info!("  type: {}", args.r#type);
-            if !proofman_common::hash_family::is_known_family(&args.hash) {
-                anyhow::bail!("unknown --hash {:?}; known: {:?}", args.hash, proofman_common::hash_family::FAMILIES);
+            if let Some(refusal) = proofman_common::hash_family::family_refusal(&args.hash) {
+                anyhow::bail!("--hash {}: {refusal}", args.hash);
             }
             let build_dir = args.build_dir.clone();
             if let Some(b) = args.blowup {
@@ -709,7 +716,13 @@ fn main() -> anyhow::Result<()> {
                 blowup: args.blowup,
                 min_n_bits: args.min_n_bits,
             };
-            recursive_test_cmd::run_setup_recursive_test(&opts)?;
+            // The im-pol selection runs on this thread; at --blowup 1 it overflows 8 MB.
+            std::thread::Builder::new()
+                .stack_size(64 * 1024 * 1024)
+                .spawn(move || recursive_test_cmd::run_setup_recursive_test(&opts))
+                .expect("failed to spawn setup-recursive-test thread")
+                .join()
+                .expect("setup-recursive-test thread panicked")?;
 
             // Optionally generate the per-AIR Q-expression CUDA kernels for the
             // provingKey just produced. No-op when nvcc is absent.

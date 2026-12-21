@@ -5,8 +5,8 @@ use proofman::{SnarkProof, verify_snark_proof_with_expected};
 use colored::Colorize;
 use std::path::PathBuf;
 
-/// Verify a final SNARK proof, snark_proof.bin: PLONK and FFLONK with snarkjs, pilfflonk with its JS
-/// verifier (Node.js). Exits with 0 only if it verifies
+/// Verify a final SNARK proof, snark_proof.bin, with pilfflonk's JS verifier (Node.js). Exits with 0
+/// only if it verifies
 #[derive(Parser)]
 #[command(version, long_about = None)]
 #[command(propagate_version = true)]
@@ -15,8 +15,7 @@ pub struct VerifySnark {
     #[clap(short = 'p', long)]
     pub proof: String,
 
-    /// The final SNARK's verification key: final/final.verkey.json, snarkjs's, for PLONK and FFLONK;
-    /// final/provingKey/<name>/pilfflonk/pilfflonk.vkey.json for pilfflonk
+    /// The final SNARK's verification key: final/provingKey/<name>/pilfflonk/pilfflonk.vkey.json
     #[clap(short = 'k', long)]
     pub verkey: PathBuf,
 
@@ -53,7 +52,7 @@ impl VerifySnark {
                 let info = PublicsInfo::from_file(info)?;
                 let publics: Vec<u64> = serde_json::from_str(&std::fs::read_to_string(publics)?)?;
                 let rootc: [u64; 4] = serde_json::from_str(&std::fs::read_to_string(rootc)?)?;
-                Some(info.snark_public_digest(&publics, &rootc)?)
+                Some(info.snark_public_digest(&publics, &rootc, proofman_pilfflonk::curve::R_DECIMAL)?)
             }
             _ => None,
         };

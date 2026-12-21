@@ -14,7 +14,7 @@ namespace PilFflonk {
 
 namespace {
 
-using Engine = AltBn128::Engine;
+using Engine = Curve::Engine;
 
 constexpr InvalidArgument invalid("");
 

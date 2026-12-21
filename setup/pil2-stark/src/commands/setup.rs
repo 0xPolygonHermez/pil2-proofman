@@ -34,7 +34,7 @@ pub struct SetupOptions {
     /// If None, no stats file is written.
     pub stats_output_path: Option<String>,
     pub hash: String,
-    /// Proofs each recursive2 circuit aggregates. 2 or 3.
+    /// Proofs each recursive2 circuit aggregates: 2, 3 or 4.
     pub agg_arity: usize,
     /// Build the `vadcop_final_compressed` stage. Defaults per family -- see
     /// `hash_family::compressed_final_by_default` -- and can be added later with the
@@ -487,7 +487,7 @@ mod tests {
             recursive_jobs: 1,
             setup_jobs: 1,
             stats_output_path: None,
-            hash: "Poseidon2".to_string(),
+            hash: "blake3".to_string(),
             agg_arity: 3,
             recursive_n_bits: None,
             compressed_final: true,
@@ -546,7 +546,7 @@ mod tests {
             recursive_jobs: 1,
             setup_jobs: 1,
             stats_output_path: None,
-            hash: "Poseidon2".to_string(),
+            hash: "blake3".to_string(),
             agg_arity: 3,
             recursive_n_bits: None,
             compressed_final: true,
@@ -665,7 +665,7 @@ mod tests {
             recursive_jobs: 1,
             setup_jobs: 1,
             stats_output_path: None,
-            hash: "Poseidon2".to_string(),
+            hash: "blake3".to_string(),
             agg_arity: 3,
             recursive_n_bits: None,
             compressed_final: true,
@@ -714,7 +714,7 @@ mod tests {
             recursive_jobs: 1,
             setup_jobs: 1,
             stats_output_path: None,
-            hash: "Poseidon2".to_string(),
+            hash: "blake3".to_string(),
             agg_arity: 3,
             recursive_n_bits: None,
             compressed_final: true,

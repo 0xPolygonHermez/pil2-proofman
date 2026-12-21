@@ -41,8 +41,9 @@
 //! `c_g + 1` consecutive chunks, `Σ c_g = extraMuls`, and `extraMuls > #pols − #groups` is an error
 //! (`setup.js:231-232`).
 //! - A chunk has a size `k` with `k·N | r − 1` ([`is_valid_k`]): `k | r − 1`, as `getDivisors`
-//!   checks (`utils.js:24-32`), and `v₂(k) + nBits ≤ 28`, which shplonkjs does not check and this
-//!   grouping does. The sizes that fail are not enumerated.
+//!   checks (`utils.js:24-32`), and `v₂(k) + nBits ≤ TWO_ADICITY` (28 on BN254, 32 on
+//!   BLS12-381), which shplonkjs does not check and this grouping does. The sizes that fail are
+//!   not enumerated.
 //! - The splits of a group in `n` chunks are the non-decreasing sequences of `n` sizes that sum to
 //!   its length, in lexicographic order (`calculateSplits`, `utils.js:39-53`). A chunk costs
 //!   `max_j(deg_j·k + j)` over its polynomials `p_j`, and a split the most of its chunks'
@@ -104,7 +105,9 @@ pub struct GroupingParams {
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum GroupingError {
     #[error(
-        "an AIR of 2^{n_bits} rows: BN128's roots of unity allow at most 2^28 (pilfflonk/docs/protocol.md#notation)"
+        "an AIR of 2^{n_bits} rows: {}'s roots of unity allow at most 2^{} (pilfflonk/docs/protocol.md#notation)",
+        proofman_pilfflonk::curve::NAME,
+        proofman_pilfflonk::curve::TWO_ADICITY
     )]
     NBits { n_bits: u64 },
 

@@ -14,8 +14,7 @@
 #include <utility>
 #include <vector>
 
-#include "alt_bn128.hpp"
-#include "evaluations.hpp"
+#include "pilfflonk_curve.hpp"
 #include "fft.hpp"
 #include "pilfflonk_gpu.hpp"
 #include "pilfflonk_lde.hpp"
@@ -28,7 +27,7 @@ namespace PilFflonkTest {
 
 namespace {
 
-using Engine = AltBn128::Engine;
+using Engine = PilFflonk::Curve::Engine;
 using FrElement = Engine::FrElement;
 using PilFflonk::Lde;
 using Column = std::vector<FrElement>;
@@ -86,12 +85,12 @@ void rMinusOneOver2ToThe(uint64_t k, mpz_t out) {
     mpz_fdiv_q_2exp(out, out, k);
 }
 
-// ω_{2^k} = 5^((r-1)/2^k), computed from r: independent of ffiasm's FFT tables.
+// ω_{2^k} = ROOT_GENERATOR^((r-1)/2^k), computed from r: independent of ffiasm's FFT tables.
 FrElement rootOfUnity(uint64_t k) {
     mpz_t e;
     mpz_init(e);
     rMinusOneOver2ToThe(k, e);
-    const FrElement w = power(fromUI(5), e);
+    const FrElement w = power(rootGenerator(), e);
     mpz_clear(e);
     return w;
 }
@@ -150,7 +149,8 @@ void interpolateCoset(const Lde &lde, const FrElement *evals, FrElement *coefs) 
 // (pilfflonk/docs/protocol.md#notation).
 void testCosetShift() {
     assert(PilFflonk::COSET_SHIFT == 5);
-    assert(PilFflonk::MAX_NBITS_EXT == 28);
+    assert(PilFflonk::MAX_NBITS_EXT == PilFflonk::Curve::TWO_ADICITY);
+    constexpr int S = PilFflonk::Curve::TWO_ADICITY;
 
     mpz_t half; // (r - 1) / 2: Euler's criterion
     mpz_init(half);
@@ -161,26 +161,28 @@ void testCosetShift() {
     assert(equal(power(fromUI(5), half), E.fr.negOne()));
     mpz_clear(half);
 
-    // 2-adicity 28: ω_{2^28} is a primitive 2^28-th root of unity.
-    FrElement w = rootOfUnity(28);
-    for (int i = 0; i < 27; ++i) {
+    // 2-adicity S: ω_{2^S} is a primitive 2^S-th root of unity.
+    FrElement w = rootOfUnity(S);
+    for (int i = 0; i < S - 1; ++i) {
         E.fr.square(w, w);
     }
     assert(equal(w, E.fr.negOne()));
 
-    // 5^(2^28) != 1: 5 is in no subgroup of order 2^k with k <= 28, so no coset g·H' meets H'.
+    // 5^(2^S) != 1: 5 is in no subgroup of order 2^k with k <= S, so no coset g·H' meets H'.
     FrElement g = fromUI(5);
-    for (int i = 0; i < 28; ++i) {
+    for (int i = 0; i < S; ++i) {
         E.fr.square(g, g);
     }
     assert(!equal(g, E.fr.one()));
 
-    // ffiasm's roots are the powers of 5^((r-1)/2^k): 5 is its nqr. (root(0, 1) would read past its
-    // table.)
+#if defined(PILFFLONK_CURVE_BN254)
+    // BN128's roots are ffiasm's, the powers of 5^((r-1)/2^k): 5 is its nqr. (root(0, 1) would read
+    // past its table.)
     FFT<Engine::Fr> fft(uint64_t(1) << 10);
     for (uint32_t k = 1; k <= 10; ++k) {
         assert(equal(fft.root(k, 1), rootOfUnity(k)));
     }
+#endif
 }
 
 // The INTT against Horner's rule on H: the coefficients evaluate back to the evaluations.
@@ -244,19 +246,19 @@ void testExtendMatchesHorner() {
 
 void testRoundTrips() {
     Random random(3);
-    FFT<Engine::Fr> referenceFft(uint64_t(1) << 16);
     for (uint64_t nBits = 0; nBits <= 16; ++nBits) {
         for (uint64_t nBitsExt = nBits; nBitsExt <= nBits + 3; ++nBitsExt) {
             const Lde lde(nBits, nBitsExt);
             const uint64_t N = lde.domainSize();
             const uint64_t NExt = lde.extendedSize();
 
-            // H: evaluations → coefficients → evaluations, the way back by rapidsnark's Evaluations.
+            // H: evaluations → coefficients → evaluations, the way back by the reference NTT.
             Column evals = random.column(N);
             Column coefs(N);
             const std::unique_ptr<Lde::Poly> poly = intt(lde, evals, coefs, 0);
-            const Evaluations<Engine> back(E, &referenceFft, *poly, N);
-            assert(identical(back.eval, evals.data(), N));
+            Column back(poly->coef, poly->coef + N);
+            referenceTransform(back.data(), nBits);
+            assert(identical(back.data(), evals.data(), N));
 
             // g·H': coefficients → evaluations → coefficients, zero-padded to N'.
             const uint64_t nCoefs = 1 + random.below(NExt);
@@ -287,12 +289,11 @@ void testRoundTrips() {
     }
 }
 
-// The NTT (Lde::ntt) is the INTT's inverse, bit for bit, and rapidsnark's Evaluations: coefficients
+// The NTT (Lde::ntt) is the INTT's inverse, bit for bit, and the reference NTT: coefficients
 // to their evaluations on H, out of place and in place, one column or a batch of more columns than
 // threads, which run one per thread.
 void testNttInvertsTheIntt() {
     Random random(9);
-    FFT<Engine::Fr> referenceFft(uint64_t(1) << 12);
     for (uint64_t nBits = 0; nBits <= 12; ++nBits) {
         const Lde lde(nBits, nBits + 1);
         const uint64_t N = lde.domainSize();
@@ -309,8 +310,9 @@ void testNttInvertsTheIntt() {
         lde.ntt(out.data(), again.data(), nCols);
         for (uint64_t c = 0; c < nCols; ++c) {
             assert(identical(back[c].data(), evals[c].data(), N));
-            const Evaluations<Engine> reference(E, &referenceFft, *polys[c], N);
-            assert(identical(reference.eval, evals[c].data(), N));
+            Column reference(polys[c]->coef, polys[c]->coef + N);
+            referenceTransform(reference.data(), nBits);
+            assert(identical(reference.data(), evals[c].data(), N));
         }
         lde.ntt(out.data(), out.data(), nCols);
         for (uint64_t c = 0; c < nCols; ++c) {
@@ -327,11 +329,10 @@ void testThePartShiftsNeedNoTable() {
     Random random(10);
     for (uint64_t nBitsExt = 1; nBitsExt <= 12; ++nBitsExt) {
         const Lde lde(nBitsExt - 1, nBitsExt);
-        FFT<Engine::Fr> fft(lde.extendedSize());
         assert(equal(lde.partShift(0), fromUI(5)));
         for (uint64_t part : {uint64_t(1), uint64_t(2), lde.extendedSize() / 2, lde.extendedSize() - 1,
                               random.below(lde.extendedSize())}) {
-            const FrElement expected = E.fr.mul(fromUI(5), power(fft.root(static_cast<uint32_t>(nBitsExt), 1), part));
+            const FrElement expected = E.fr.mul(fromUI(5), power(referenceRoot(nBitsExt), part));
             const FrElement shift = lde.partShift(part);
             assert(identical(&shift, &expected, 1));
         }
@@ -539,10 +540,12 @@ void expectInvalid(Call call, const char *message) {
 }
 
 void testRefusedArguments() {
-    expectInvalid([] { Lde(29, 29); }, "nBitsExt = 29 exceeds 28");
-    expectInvalid([] { Lde(0, 29); }, "nBitsExt = 29 exceeds 28");
-    expectInvalid([] { Lde(64, 64); }, "nBitsExt = 64 exceeds 28");
-    expectInvalid([] { Lde(0, UINT64_MAX); }, "exceeds 28");
+    constexpr uint64_t S = PilFflonk::Curve::TWO_ADICITY;
+    const std::string above = std::to_string(S + 1), max = " exceeds " + std::to_string(S);
+    expectInvalid([] { Lde(S + 1, S + 1); }, ("nBitsExt = " + above + max).c_str());
+    expectInvalid([] { Lde(0, S + 1); }, ("nBitsExt = " + above + max).c_str());
+    expectInvalid([] { Lde(64, 64); }, ("nBitsExt = 64" + max).c_str());
+    expectInvalid([] { Lde(0, UINT64_MAX); }, max.c_str());
     expectInvalid([] { Lde(5, 4); }, "nBits = 5 exceeds nBitsExt = 4");
 
     Random random(6);
@@ -628,22 +631,17 @@ void testTheGpuIsTheCpu() {
     using PilFflonk::Gpu;
     Random random(8);
     const uint64_t maxBits = 20;
-    FFT<Engine::Fr> fft(uint64_t(1) << maxBits);
     const PilFflonk::DeviceBuffer data((uint64_t(1) << maxBits) * sizeof(FrElement));
     for (uint64_t bits = 0; bits <= maxBits; ++bits) {
         const uint64_t n = uint64_t(1) << bits;
         const Column values = random.column(n);
         for (bool inverse : {false, true}) {
             Column expected = values;
-            if (inverse) {
-                fft.ifft(expected.data(), n);
-            } else {
-                fft.fft(expected.data(), n);
-            }
-            gpu_plonk_memcpy_h2d(data.data(), values.data(), n * sizeof(FrElement));
+            referenceTransform(expected.data(), bits, inverse);
+            pilfflonk_cuda_memcpy_h2d(data.data(), values.data(), n * sizeof(FrElement));
             PilFflonk::transformOnDevice(data.data(), bits, inverse);
             Column out(n);
-            gpu_plonk_memcpy_d2h(out.data(), data.data(), n * sizeof(FrElement));
+            pilfflonk_cuda_memcpy_d2h(out.data(), data.data(), n * sizeof(FrElement));
             assert(identical(out.data(), expected.data(), n));
         }
     }

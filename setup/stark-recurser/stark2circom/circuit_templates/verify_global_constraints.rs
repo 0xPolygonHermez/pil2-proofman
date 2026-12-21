@@ -346,7 +346,8 @@ pub fn gen_verify_global_constraints(vadcop_info: &Value) -> String {
     out.push_str("\n    signal input globalChallenge[3];\n\n");
     out.push_str(&format!("    signal challenges[{num_challenges_1}][3];\n"));
 
-    let hash_family = vadcop_info.get("hash").and_then(|v| v.as_str()).unwrap_or("Poseidon2");
+    let hash_family =
+        vadcop_info.get("hash").and_then(|v| v.as_str()).unwrap_or(proofman_common::hash_family::DEFAULT_HASH_ID);
 
     // Transcript to derive challenges from globalChallenge
     let mut transcript = Transcript::new(None, hash_family);

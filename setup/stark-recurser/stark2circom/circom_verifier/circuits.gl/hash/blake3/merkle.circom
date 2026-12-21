@@ -9,8 +9,7 @@ include "utils.circom";
     node is the left or right child at each level), calculate the merkle root.
 
     Blake3 forces arity 2, so each level has one sibling and one key bit. The
-    ordering happens inside the gate, exactly as CustPoseidon2_16 does it: the
-    AIR folds the key into its block binding as a masked combination, which
+    ordering happens inside the gate: the AIR folds the key into its block binding as a masked combination, which
     costs a degree bump instead of the ~8 plonk rows per level that circom
     muxes would spend.
 */

@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use crate::{plan_stream_layout, StreamClass, StreamLayout};
 use crate::{plan_buffer, BufferPlan, BufferPlanInput, CacheInput, CONST_CACHE_SLOTS_PLAN_MAX};
+use crate::{CancellationInfo, CancellationInfoExt};
 use crate::{GpuWitnessAir, GpuWitnessAirs, MpiCtx, ProofmanError};
 use borsh::{BorshDeserialize, BorshSerialize};
 use std::fs::File;
@@ -70,11 +71,6 @@ pub const DEFAULT_N_PRINT_CONSTRAINTS: usize = 10;
 /// Extra free memory (MB) kept when the layout adds the phase-A recursion alias stream: its CUDA
 /// graphs and per-stream device buffers (measured ~0.3 GB at 712 tx, rounded up).
 const PHASE_A_ALIAS_HEADROOM_MB: u64 = 512;
-
-/// Unified-buffer floor (bytes) for final-snark runs: the snark prover borrows the buffer
-/// whole and carves ~27.97 GiB (2^24 plonk key), regardless of what the streams need.
-/// Padded from the layout's unused slack only, so it never eats into the reserve.
-const GPU_UNIFIED_BUFFER_MIN_SNARK_BYTES: u64 = 30_386_893_620;
 
 #[derive(Clone)]
 pub struct ProofOptions {
@@ -262,9 +258,7 @@ impl ProofmanOptions {
     }
 
     /// Declare that this run will produce final SNARKs with the key at `proving_key_snark`, whose
-    /// recursivef a blake3 key's run proves. Gates the unified-buffer snark floor
-    /// (GPU_UNIFIED_BUFFER_MIN_SNARK_BYTES): runs without a wrapper never borrow the buffer at that
-    /// size, so they skip the padding and keep the layout slack free.
+    /// recursivef a blake3 key's run proves.
     pub fn final_snark(&mut self, proving_key_snark: impl Into<PathBuf>) {
         self.final_snark = Some(proving_key_snark.into());
     }
@@ -407,6 +401,9 @@ pub struct ProofCtx<F: PrimeField64> {
     /// This prover's GPU witness declarations, copied from the options at startup: the one source the
     /// witness side asks before staging kernel inputs.
     pub gpu_witness_airs: GpuWitnessAirs,
+    /// The cancellation of the current proof, shared with `Proofman`, which cancels and resets it;
+    /// see [`Self::is_cancelled`].
+    cancellation_info: Arc<RwLock<CancellationInfo>>,
 }
 
 pub const MAX_INSTANCES: u64 = 1 << 17;
@@ -415,12 +412,6 @@ pub const MAX_INSTANCES: u64 = 1 << 17;
 const UBL_AUX_ALIGN_BYTES: u64 = 1 << 20;
 /// Streams stay 1 MiB-sized when the mops floor grows them (words).
 const MIB_WORDS: usize = (1 << 20) / 8;
-
-/// Pad (elements) that brings the buffer to `floor_bytes`, aligning auxBase exactly as `ubl::plan` does.
-fn snark_pad_elems(below_aux_bytes: u64, above_aux_elems: u64, floor_bytes: u64) -> u64 {
-    let end = below_aux_bytes.next_multiple_of(UBL_AUX_ALIGN_BYTES) + above_aux_elems * 8;
-    floor_bytes.saturating_sub(end).div_ceil(8)
-}
 
 /// The phase-B basic stream's size: at least the mops floor, at most all the slack.
 fn phase_b_target(current: usize, unused: usize, mops_floor: usize, headroom_extra: usize, align: usize) -> usize {
@@ -470,6 +461,7 @@ impl<F: PrimeField64> ProofCtx<F> {
         Ok(Self {
             prover_owned_tables: RwLock::new(Vec::new()),
             gpu_witness_airs: GpuWitnessAirs::default(),
+            cancellation_info: Arc::new(RwLock::new(CancellationInfo::default())),
             device_owned_table_airs: RwLock::new(Vec::new()),
             prover_counts: RwLock::new(HashMap::new()),
             mpi_ctx,
@@ -538,6 +530,20 @@ impl<F: PrimeField64> ProofCtx<F> {
 
     pub fn set_witness_tx(&self, witness_tx: Option<crossbeam_channel::Sender<usize>>) {
         *self.witness_tx.write().unwrap() = witness_tx;
+    }
+
+    /// Whether the current proof was cancelled: by the caller, by an error in any of its stages, or
+    /// by another process. A witness component that waits inside a proofman call reads it to stop
+    /// waiting for work that will no longer be done. Cleared when the next proof starts.
+    pub fn is_cancelled(&self) -> bool {
+        self.cancellation_info.read_recover().token.is_cancelled()
+    }
+
+    /// The cancellation [`Self::is_cancelled`] reads. Only for `Proofman`, which cancels and resets
+    /// it; nothing else may write it.
+    #[doc(hidden)]
+    pub fn cancellation_info(&self) -> Arc<RwLock<CancellationInfo>> {
+        self.cancellation_info.clone()
     }
 
     /// Queue this instance for dispatch, at most once per proof; urgency is its declared
@@ -1000,6 +1006,12 @@ impl<F: PrimeField64> ProofCtx<F> {
             .collect()
     }
 
+    /// Size of a per-instance buffer indexed by `dctx_get_instance_local_idx`: every instance this
+    /// process was assigned, skipped ones included, since skips happen during the run.
+    pub fn dctx_n_process_instances(&self) -> usize {
+        self.dctx.read().unwrap().process_instances.len()
+    }
+
     pub fn dctx_skip_process_instance(&self, instance_id: usize) {
         let mut dctx = self.dctx.write().unwrap();
         dctx.skip_instance(instance_id);
@@ -1432,7 +1444,6 @@ impl<F: PrimeField64> ProofCtx<F> {
         gpu: bool,
         max_number_streams_gpu: usize,
         max_number_recursive_streams_gpu: usize,
-        final_snark: bool,
         // One witness prefetch unit (words), half the largest basic trace (0 = no zone).
         prefetch_unit_words: u64,
         // Late region (bytes), and the streaming-commit slots (count, bytes each).
@@ -1445,7 +1456,6 @@ impl<F: PrimeField64> ProofCtx<F> {
             self.mpi_ctx.node_rank as u32,
             self.mpi_ctx.node_n_processes as u32,
             &self.mpi_ctx.numa_nodes,
-            self.global_info.transcript_arity as u32,
             sctx.max_n_bits_ext as u32,
         )));
 
@@ -1779,41 +1789,7 @@ impl<F: PrimeField64> ProofCtx<F> {
             n_recursive_streams_per_gpu as u64,
             recursive_stream_size as u64,
             max_pinned_proof_size,
-            self.global_info.transcript_arity as u64,
         );
-
-        // Pad the unified buffer up to the snark floor (see GPU_UNIFIED_BUFFER_MIN_SNARK_BYTES),
-        // taking only the layout's unused slack. Runs without a wrapper skip it, and so do blake3
-        // keys': their final SNARK carves no BN128 recursivef nor rapidsnark prover.
-        let unified_buffer_pad_area: u64 = if gpu && final_snark && self.global_info.hash != "blake3" {
-            let below_aux_bytes = (total_const_area + prefetch_region_area) * 8 + late_region_bytes;
-            let above_aux_elems = aux_trace_sizes.iter().sum::<u64>()
-                + if self.phase_b {
-                    0
-                } else {
-                    n_recursive_streams_per_gpu as u64 * max_prover_recursive2_buffer_size as u64
-                }
-                + total_const_area_aggregation;
-            let need = snark_pad_elems(below_aux_bytes, above_aux_elems, GPU_UNIFIED_BUFFER_MIN_SNARK_BYTES);
-            let pad = need.min(layout.unused as u64);
-            if pad > 0 {
-                tracing::info!(
-                    "Padding the unified buffer by {} to reach the {} snark floor",
-                    format_bytes(pad as f64 * 8.0),
-                    format_bytes(GPU_UNIFIED_BUFFER_MIN_SNARK_BYTES as f64),
-                );
-                if need > layout.unused as u64 {
-                    tracing::warn!(
-                        "Snark floor not reachable: layout slack is {} short; the final snark \
-                         prover will not fit the unified buffer",
-                        format_bytes((need - layout.unused as u64) as f64 * 8.0),
-                    );
-                }
-            }
-            pad
-        } else {
-            0
-        };
 
         self.aggregation_const_words = total_const_area_aggregation;
         alloc_device_large_buffers_c(
@@ -1821,7 +1797,6 @@ impl<F: PrimeField64> ProofCtx<F> {
             recursive_stream_size as u64,
             total_const_area,
             total_const_area_aggregation,
-            unified_buffer_pad_area,
             prefetch_region_area,
             phase_a_alias_offset as u64,
             late_region_bytes,
@@ -1904,21 +1879,6 @@ mod tests {
 
     type Pctx = super::ProofCtx<Goldilocks>;
 
-    /// The padded buffer reaches the floor whatever alignment auxBase gets.
-    #[test]
-    fn snark_pad_matches_the_aux_alignment() {
-        const MIB: u64 = 1 << 20;
-        let end = |below: u64, above: u64, pad: u64| below.next_multiple_of(MIB) + (above + pad) * 8;
-        for below in [MIB, MIB + 8, 2 * MIB - 8] {
-            let floor = 64 * MIB + 4;
-            let pad = super::snark_pad_elems(below, 1000, floor);
-            assert!(end(below, 1000, pad) >= floor);
-            assert!(end(below, 1000, pad) < floor + 8);
-        }
-        // Already past the floor: no pad.
-        assert_eq!(super::snark_pad_elems(64 * MIB, 0, 32 * MIB), 0);
-    }
-
     /// At arity 2 a leaf pays for a whole recursive2 proof, at arity 3 for half of one
     #[test]
     fn recursion_weight_scales_with_the_aggregation_arity() {
@@ -1931,17 +1891,6 @@ mod tests {
     fn recursion_weight_splits_over_the_recursive1_batch() {
         assert_eq!(Pctx::recursion_weight(1000, 400, 2, 2), 700);
         assert_eq!(Pctx::recursion_weight(1000, 400, 2, 0), 1400, "0 reads as unbatched");
-    }
-
-    /// Real setup weights: blake3 charges ~15.8x Poseidon, 11.8x circuit x 1.33x arity. This
-    /// ratio is what keeps the balance hash-agnostic with no per-family branch.
-    #[test]
-    fn recursion_weight_separates_the_hash_families() {
-        let blake3 = Pctx::recursion_weight(1_228_931_072, 1_228_931_072, 2, 1);
-        let poseidon = Pctx::recursion_weight(103_809_024, 103_809_024, 3, 1);
-        assert_eq!(blake3, 2_457_862_144);
-        assert_eq!(poseidon, 155_713_536);
-        assert!((15.7..15.9).contains(&(blake3 as f64 / poseidon as f64)));
     }
 
     const MIB: usize = (1 << 20) / 8;
