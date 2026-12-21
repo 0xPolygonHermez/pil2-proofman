@@ -10,9 +10,10 @@ use constraint_dag::{ConstraintDag, DagBoundary, DagField, DagNode, DagRoot};
 use proofman_common::{load_ml_key, GlobalInfo, ProofType, StarkInfo};
 use proofman_fields::{Field, Goldilocks, PrimeField64};
 use proofman_verifier::multilinear::{
-    block_query_bits, boolean_point, challenge_ids_for_stage, check_bus_phase, eq_eval, fold_schedule, gruen_round,
-    interpolate_at, lagrange_d, layer_f, mle_eval, ml_transcript, pow_eval, rot_kernel_eval, skip_kernel_eval,
-    split_claims, verifier_sumcheck_round, verify_air, Ext, Grind, MlGrinding, MlProof, MlSeed, MlVerifierKey, PowSite,
+    block_query_bits, boolean_point, domain_point, fold_leaf_query, challenge_ids_for_stage, check_bus_phase, eq_eval,
+    fold_schedule, gruen_round, interpolate_at, lagrange_d, layer_f, mle_eval, ml_transcript, pow_eval,
+    rot_kernel_eval, skip_kernel_eval, split_claims, verifier_sumcheck_round, verify_air, Ext, Grind, MlGrinding,
+    MlProof, MlSeed, MlVerifierKey, PowSite,
 };
 
 use super::basic_values_tests::{env_basic_proofs, BasicProof};
@@ -295,11 +296,11 @@ fn ml_sumcheck_matches_native() {
           component e0 = MlEq(0);\n  signal output eq0[3] <== e0.out;\n\
           signal output eqb[3] <== MlEqBool(4, 11)(a);\n\
           signal output eqt[8][3] <== MlEqTable(3)(z3);\n\
-          signal output pw[3] <== MlPow(4)(x, a);\n\
+          signal output pw[3] <== MlPow(4)(x[0], a);\n\
           signal input m8[8][3];\n  signal output mle3[3] <== MlMle(3)(m8, z3);\n\
           signal output mle1[3] <== MlMle(1)([m8[0], m8[1]], [z3[0]]);\n\
           component m0 = MlMle(0);\n  m0.evals <== [m8[5]];\n  signal output mle0[3] <== m0.out;\n\
-          component p0 = MlPow(0);\n  p0.z <== x;\n  signal output pw0[3] <== p0.out;\n\
+          component p0 = MlPow(0);\n  p0.z <== x[0];\n  signal output pw0[3] <== p0.out;\n\
           signal output sk[3] <== MlSkipRound(2, 10)(v, rp, sclaim, x, en);\n\
           signal output sk1[3] <== MlSkipRound(1, 4)(v1, rp1, sclaim1, x, en);\n\
           signal output sk4[3] <== MlSkipRound(4, 31)(v4, rp4, sclaim4, x, en);\n\
@@ -347,7 +348,7 @@ fn ml_sumcheck_matches_native() {
         ("eq", eq_eval(&a, &b)),
         ("eq0", Ext::ONE),
         ("eqb", eq_eval(&boolean_point(11, 4), &a)),
-        ("pw", pow_eval(x, &a)),
+        ("pw", pow_eval(Ext::from_base(x.value[0]), &a)),
         ("pw0", Ext::ONE),
         ("mle3", mle_eval(&m8, &z3)),
         ("mle1", mle_eval(&m8[..2], &z3[..1])),
@@ -755,5 +756,221 @@ fn ml_scalar_terms_match_native() {
         let c = final_check_circuit(&dir.0, &format!("sc{i}"), si, &ml, &vk);
         let got = c.witness::<Goldilocks>(&final_check_input(&vk, proof, proof, &env), "w");
         assert_eq!(got.is_ok(), ok, "[{ag}:{air}] {terms:?}: circuit");
+    }
+}
+
+/// `MlFoldLeaf` is `fold_leaf_query` and its point `domain_point(dom, k, p)`, for k = 1, 3, 4.
+#[test]
+fn ml_fold_leaf_matches_native() {
+    let Some(exec) = circom_exec() else { return };
+    const CASES: [(usize, usize, u64); 3] = [(1, 7, 45), (3, 8, 29), (4, 10, 63)];
+    let mut main = "pragma circom 2.1.0;\npragma custom_templates;\ninclude \"verifier/ml/fold.circom\";\n\
+        template Main() {\n"
+        .to_string();
+    for (i, (k, dom, _)) in CASES.iter().enumerate() {
+        main += &format!(
+            "  signal input leaf{i}[{}][3]; signal input p{i}[{}]; signal input a{i}[{k}][3];\n  \
+             signal {{binary}} pb{i}[{}];\n  for (var j = 0; j < {}; j++) {{ p{i}[j] * (p{i}[j] - 1) === 0; pb{i}[j] <== p{i}[j]; }}\n  \
+             component f{i} = MlFoldLeaf({k}, {dom});\n  f{i}.leaf <== leaf{i};\n  f{i}.pBits <== pb{i};\n  \
+             f{i}.alphas <== a{i};\n  signal output out{i}[3] <== f{i}.out;\n  signal output pt{i} <== f{i}.point;\n",
+            1 << k,
+            dom - k,
+            dom - k,
+            dom - k,
+        );
+    }
+    main += "}\ncomponent main = Main();\n";
+    let dir = Scratch::new("ml_fold_leaf");
+    let c = compile(&Circom { exec: &exec, libs: &gl_libs() }, &dir.0, "fl", &main, "goldilocks", Backend::Wasm)
+        .unwrap_or_else(|e| panic!("{e:#}"));
+
+    let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+    let mut input = serde_json::Map::new();
+    let mut want = Vec::new();
+    for (i, &(k, dom, p)) in CASES.iter().enumerate() {
+        let (leaf, alphas) = (rng.exts(1 << k), rng.exts(k));
+        input.insert(format!("leaf{i}"), ext_json(&leaf));
+        input.insert(format!("a{i}"), ext_json(&alphas));
+        input.insert(format!("p{i}"), (0..dom - k).map(|j| ((p >> j) & 1).to_string()).collect());
+        want.push((fold_leaf_query(&leaf, dom, p, &alphas), domain_point(dom, k, p)));
+    }
+    let w: Vec<Goldilocks> = c.witness(&serde_json::Value::Object(input).to_string(), "ok").unwrap();
+    let at = |name: String| w[c.wire(&name).unwrap_or_else(|| panic!("{name}"))];
+    for (i, (out, pt)) in want.into_iter().enumerate() {
+        let got = Ext::from_array(&std::array::from_fn::<_, 3, _>(|e| at(format!("out{i}[{e}]"))));
+        assert_eq!(got, out, "fold {i}");
+        assert_eq!(at(format!("pt{i}")), pt, "point {i}");
+    }
+}
+
+/// `proof` with Φ's entry at query `q`'s point moved by 1 and a second entry of its fibre moved so the fold value
+/// stays, Φ's path, last level and root rebuilt (arity 2) and the other queries' siblings on that path updated:
+/// only the check of the entry against the stage rows can refuse it.
+fn forge_phi_entry(vk: &MlVerifierKey, proof: &MlProof, gc: Ext, q: usize) -> MlProof {
+    use proofman_fields::{partial_merkle_tree, Blake3_8, Hash};
+    use proofman_verifier::multilinear::{block_fiber_bits, WhirOracleOpening};
+    assert_eq!(vk.params.hash.arity(), 2, "forged for binary trees");
+    let ch = ml_transcript(vk, proof, MlSeed::Global(gc)).unwrap();
+    let n = vk.n_bits as usize;
+    let (ks, n0) = (fold_schedule(&vk.params, n).unwrap(), vk.params.n0_bits(n));
+    let fb = block_fiber_bits(n0, &ks, 0);
+    let (blk, xs) = (&ch.whir.blocks[0], &ch.whir.blocks[0].queries);
+    let (p, e) = (xs[q] & ((1 << fb) - 1), (xs[q] >> fb) as usize);
+    let e2 = e ^ 1;
+    // the fold is linear in the leaf: move e by 1 and e2 by -c_e/c_e2
+    let unit = |t: usize| -> Ext {
+        let leaf: Vec<Ext> = (0..1 << ks[0]).map(|i| if i == t { Ext::ONE } else { Ext::ZERO }).collect();
+        fold_leaf_query(&leaf, n0, p, &blk.alphas)
+    };
+    let mut out = proof.clone();
+    let WhirOracleOpening::First { phi_leaf, phi_path, .. } = &out.opening.blocks[0].query_openings[q] else {
+        unreachable!()
+    };
+    let mut leaf = phi_leaf.clone();
+    let path = phi_path.clone();
+    leaf[e] += Ext::ONE;
+    leaf[e2] -= unit(e) * unit(e2).inverse();
+    // our path's node at every level, from the leaf's hash
+    let flat: Vec<Goldilocks> = leaf.iter().flat_map(|v| v.value).collect();
+    let mut nodes = vec![<Blake3_8 as Hash<Goldilocks>>::linear_hash(&flat)];
+    for (lvl, sib) in path.iter().enumerate() {
+        let mut st = [Goldilocks::ZERO; 8];
+        let me = ((p >> lvl) & 1) as usize;
+        st[me * 4..me * 4 + 4].copy_from_slice(&nodes[lvl]);
+        st[(1 - me) * 4..(1 - me) * 4 + 4].copy_from_slice(sib);
+        <Blake3_8 as Hash<Goldilocks>>::hash(&mut st);
+        nodes.push(st[..4].try_into().unwrap());
+    }
+    for (j, &x) in xs.iter().enumerate() {
+        let WhirOracleOpening::First { phi_leaf, phi_path, .. } = &mut out.opening.blocks[0].query_openings[j] else {
+            unreachable!()
+        };
+        let pj = x & ((1 << fb) - 1);
+        if pj == p {
+            *phi_leaf = leaf.clone();
+        } else if let Some(lvl) = (0..path.len()).find(|&l| (pj >> (l + 1)) == (p >> (l + 1))) {
+            phi_path[lvl].copy_from_slice(&nodes[lvl]);
+        }
+    }
+    let levels = path.len();
+    let top = nodes[levels];
+    let ll = &mut out.opening.phi_last_level;
+    if ll.is_empty() {
+        out.phi_root = top;
+    } else {
+        let at = (p >> levels) as usize * 4;
+        ll[at..at + 4].copy_from_slice(&top);
+        out.phi_root = partial_merkle_tree::<Goldilocks, Blake3_8>(ll, ll.len() as u64 / 4, 2);
+    }
+    out
+}
+
+/// `MlWhirVerify` behind `MlVerifierTranscript` on each multilinear air, on `checked` while the transcript reads the
+/// proof as proven (a regrind would move the queries): the proof passes; a changed row, Φ leaf, fold leaf, path,
+/// last level, OOD answer, round, tail round or final polynomial is refused.
+#[test]
+#[ignore = "needs PIL2_PROVING_KEY and PIL2_BASIC_PROOFS"]
+fn ml_whir_matches_native() {
+    use proofman_verifier::multilinear::WhirOracleOpening;
+    let Some(exec) = circom_exec() else { return };
+    let env = env_ml_airs();
+    let dir = Scratch::new("ml_whir");
+    for (ag, air, vk, proof) in &env.airs {
+        let main = format!(
+            "pragma circom 2.1.0;\npragma custom_templates;\ninclude \"hash/blake3/pow.circom\";\n\
+             include \"tree/treeselector4.circom\";\ninclude \"hash/blake3/merklehash.circom\";\n\
+             include \"verifier/transcript_blake3.circom\";\ninclude \"verifier/ml/transcript.circom\";\ninclude \"verifier/ml/whir.circom\";\n{}\
+             template Main() {{\n    signal input proof[key_proofSize(0)];\n    signal input checked[key_proofSize(0)];\n    \
+             signal input publics[key_nPublics(0)];\n    signal input globalChallenge[3];\n    signal input rootC[4];\n    \
+             signal input enable;\n    enable * (enable - 1) === 0;\n    signal {{binary}} e <== enable;\n    \
+             component t = MlVerifierTranscript(0);\n    t.proof <== proof;\n    t.publics <== publics;\n    \
+             t.globalChallenge <== globalChallenge;\n    t.enable <== e;\n    component w = MlWhirVerify(0);\n    \
+             w.proof <== checked;\n    w.publics <== publics;\n    w.rootC <== rootC;\n    w.delta <== t.delta;\n    \
+             w.u <== t.u;\n    w.whirAlpha <== t.whirAlpha;\n    w.whirOod <== t.whirOod;\n    \
+             w.whirQueries <== t.whirQueries;\n    w.whirGamma <== t.whirGamma;\n    w.tail <== t.tail;\n    \
+             w.enable <== e;\n}}\ncomponent main = Main();\n",
+            key_functions(std::slice::from_ref(&KeyData::ml(vk).unwrap())),
+        );
+        let stem = format!("whir_{ag}_{air}");
+        let c = compile(&Circom { exec: &exec, libs: &gl_libs() }, &dir.0, &stem, &main, "goldilocks", Backend::Wasm)
+            .unwrap_or_else(|e| panic!("{stem}: {e:#}"));
+        let with = |checked: &MlProof| {
+            let words = proof.to_flat(vk).unwrap();
+            let mut v: serde_json::Value = serde_json::from_str(&input(&words, &env.publics, env.gc)).unwrap();
+            v["checked"] = checked.to_flat(vk).unwrap().iter().map(u64::to_string).collect();
+            v["rootC"] = proof.const_root.iter().map(|g| g.as_canonical_u64().to_string()).collect();
+            v.to_string()
+        };
+        c.witness::<Goldilocks>(&with(proof), &stem).unwrap_or_else(|e| panic!("[{ag}:{air}] the real proof: {e:#}"));
+
+        let one = Goldilocks::ONE;
+        let mut bad: Vec<(&str, MlProof)> = Vec::new();
+        let mut p = proof.clone();
+        if let WhirOracleOpening::First { rows, .. } = &mut p.opening.blocks[0].query_openings[0] {
+            *rows.last_mut().unwrap().last_mut().unwrap() += one;
+        }
+        bad.push(("row", p));
+        let mut p = proof.clone();
+        if let WhirOracleOpening::First { phi_leaf, .. } = &mut p.opening.blocks[0].query_openings[1] {
+            phi_leaf[0] += Ext::ONE;
+        }
+        bad.push(("Φ leaf", p));
+        let mut p = proof.clone();
+        if let WhirOracleOpening::First { row_paths, .. } = &mut p.opening.blocks[0].query_openings[2] {
+            row_paths[0][0][0] += one;
+        }
+        bad.push(("row path", p));
+        let mut p = proof.clone();
+        if let WhirOracleOpening::First { phi_path, .. } = &mut p.opening.blocks[0].query_openings[3] {
+            phi_path[0][0] += one;
+        }
+        bad.push(("Φ path", p));
+        if !proof.opening.phi_last_level.is_empty() {
+            let mut p = proof.clone();
+            p.opening.phi_last_level[0] += one;
+            bad.push(("Φ last level", p));
+            let mut p = proof.clone();
+            p.opening.stage_last_levels[0][5] += one;
+            bad.push(("stage last level", p));
+        }
+        let last = proof.opening.blocks.len() - 1;
+        if last > 0 {
+            let mut p = proof.clone();
+            if let WhirOracleOpening::Fold { leaf, .. } = &mut p.opening.blocks[last].query_openings[0] {
+                leaf[1] += Ext::ONE;
+            }
+            bad.push(("fold leaf", p));
+            let mut p = proof.clone();
+            if let WhirOracleOpening::Fold { path, .. } = &mut p.opening.blocks[last].query_openings[0] {
+                path[0][0] += one;
+            }
+            bad.push(("fold path", p));
+            let mut p = proof.clone();
+            *p.opening.blocks[0].ood_answer.as_mut().unwrap() += Ext::ONE;
+            bad.push(("OOD answer", p));
+        }
+        let mut p = proof.clone();
+        p.opening.blocks[last].round_polys[0][1] += Ext::ONE;
+        bad.push(("round", p));
+        if !proof.opening.tail_round_polys.is_empty() {
+            let mut p = proof.clone();
+            p.opening.tail_round_polys[0][0] += Ext::ONE;
+            bad.push(("tail round", p));
+        }
+        let mut p = proof.clone();
+        p.opening.final_poly[0] += Ext::ONE;
+        bad.push(("final polynomial", p));
+        let mut p = proof.clone();
+        p.column_evals[0] += Ext::ONE;
+        bad.push(("column value", p));
+        bad.push(("Φ entry", forge_phi_entry(vk, proof, env.gc, 0)));
+        for (what, p) in &bad {
+            assert!(c.witness::<Goldilocks>(&with(p), "bad").is_err(), "[{ag}:{air}] a changed {what}");
+        }
+        eprintln!(
+            "[{ag}:{air}] WHIR matches ({} blocks; refused: {})",
+            last + 1,
+            bad.iter().map(|b| b.0).collect::<Vec<_>>().join(", ")
+        );
     }
 }

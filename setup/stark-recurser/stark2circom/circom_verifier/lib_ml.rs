@@ -2,9 +2,10 @@
 //! WHIR schedules, the grinding bits per site and where each section of its flat proof (`MlProofLayout`) starts.
 //! Names a univariate key also has keep its meaning; an offset is -1 for a section the key's proof has none of.
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use proofman_verifier::multilinear::{
-    block_query_counts, challenge_ids_for_stage, fold_schedule, gkr_steps, KernelSpec, MlProofLayout, MlVerifierKey,
+    block_fiber_bits, block_query_counts, challenge_ids_for_stage, fold_schedule, gkr_steps, KernelSpec, MlProofLayout,
+    MlVerifierKey,
 };
 
 use super::lib_params::{a, n, Val};
@@ -97,6 +98,13 @@ pub(crate) fn ml_fields(vk: &MlVerifierKey, layout: &MlProofLayout) -> Result<Ve
     let nb = vk.n_bits as usize;
     let ks = fold_schedule(params, nb).map_err(|e| anyhow!("{e}"))?;
     let queries = block_query_counts(params, ks.len()).map_err(|e| anyhow!("{e}"))?;
+    let (n0, llv) = (params.n0_bits(nb), params.last_level_verification);
+    // the circuit takes arity^llv last-level nodes (univariate's format): every tree needs that many leaves
+    if let Some(bits) = (0..ks.len()).map(|b| block_fiber_bits(n0, &ks, b)).min() {
+        if llv > 0 && (1u64 << bits) < params.hash.arity().pow(llv as u32) {
+            bail!("a WHIR tree of 2^{bits} leaves is below the {llv} last levels sent in clear");
+        }
+    }
     let blocks = 1..ks.len() + 1;
     let bus = vk.bus();
     let steps = bus.as_ref().map_or_else(Vec::new, |b| gkr_steps(b.term_bits() + nb));
@@ -139,7 +147,7 @@ pub(crate) fn ml_fields(vk: &MlVerifierKey, layout: &MlProofLayout) -> Result<Ve
         ("nGkrSteps", n(steps.len())),
         ("GKR_ROUNDS", a(&steps.iter().map(|s| s.0).collect::<Vec<_>>())),
         ("GKR_ARITY", a(&steps.iter().map(|s| s.1).collect::<Vec<_>>())),
-        ("n0Bits", n(params.n0_bits(nb))),
+        ("n0Bits", n(n0)),
         ("nBlocks", n(ks.len())),
         ("WHIR_K", a(&ks)),
         ("WHIR_QUERIES", a(&queries)),

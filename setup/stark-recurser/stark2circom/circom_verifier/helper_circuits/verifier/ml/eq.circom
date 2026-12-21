@@ -113,24 +113,24 @@ template MlMle(n) {
     out <== t[0];
 }
 
-// Π_d (1 − rs_d + rs_d·z^(2^d)), as `pow_eval`.
+// Π_d (1 − rs_d + rs_d·z^(2^d)), as `pow_eval`, for z in the base field (WHIR's domain points).
 template MlPow(n) {
-    signal input z[3];
+    signal input z;
     signal input rs[n][3];
     signal output out[3];
 
     var one[3] = [1, 0, 0];
-    signal zp[n][3];
+    signal zp[n];
     signal rz[n][3];
     component prod = MlProd(n);
     for (var d = 0; d < n; d++) {
         if (d == 0) {
             zp[0] <== z;
         } else {
-            zp[d] <== CMul()(zp[d - 1], zp[d - 1]);
+            zp[d] <== zp[d - 1] * zp[d - 1];
         }
-        rz[d] <== CMul()(rs[d], zp[d]);
         for (var e = 0; e < 3; e++) {
+            rz[d][e] <== rs[d][e] * zp[d];
             prod.f[d][e] <== one[e] - rs[d][e] + rz[d][e];
         }
     }
