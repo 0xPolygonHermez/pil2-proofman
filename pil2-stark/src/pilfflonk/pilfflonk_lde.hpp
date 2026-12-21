@@ -6,7 +6,7 @@
 #include <mutex>
 #include <vector>
 
-#include "alt_bn128.hpp"
+#include "pilfflonk_curve.hpp"
 #include "pilfflonk_fr.hpp"
 #include "pilfflonk_ntt.hpp"
 #include "polynomial.hpp"
@@ -14,18 +14,18 @@
 namespace PilFflonk {
 
 // The shift g of the extended coset g·H' on which Q is evaluated
-// (pilfflonk/docs/protocol.md#extended-coset): 5, the smallest quadratic non-residue mod r. It is
-// the `nqr` that ffiasm's FFT finds and raises to get its roots of unity, and g^(2^28) != 1, so g
+// (pilfflonk/docs/protocol.md#extended-coset): 5, the smallest quadratic non-residue mod r on both
+// curves, which on BLS12-381 is not Curve::ROOT_GENERATOR. g^(2^Curve::TWO_ADICITY) != 1, so g
 // lies in no subgroup of order 2^k: g·H' meets neither H' nor H, and Z_H does not vanish on it.
 // Internal to the prover; the verifier never sees it.
 constexpr unsigned int COSET_SHIFT = 5;
 
-// Moves BN128 columns between evaluations on the trace domain H (N = 2^nBits points), their
+// Moves columns of Fr between evaluations on the trace domain H (N = 2^nBits points), their
 // coefficients, and evaluations on the extended coset g·H' (N' = 2^nBitsExt points, N <= N').
-// Its transforms are Ntt's (pilfflonk_ntt.hpp), the values of ffiasm's FFT, around a scaling by the
-// powers of g for the coset ones.
+// Its transforms are Ntt's (pilfflonk_ntt.hpp), around a scaling by the powers of g for the coset
+// ones.
 //
-// - The roots are ffiasm's, ω_k = 5^((r-1)/k) (pilfflonk/docs/protocol.md#notation): H = <ω_N>
+// - The roots are ω_k = ROOT_GENERATOR^((r-1)/k) (pilfflonk/docs/protocol.md#notation): H = <ω_N>
 //   and H' = <ω_N'>.
 // - Coefficients go in increasing degree. Evaluations go in natural order: the i-th is at ω_N^i on
 //   H, or at g·ω_N'^i on the coset.
@@ -48,7 +48,7 @@ constexpr unsigned int COSET_SHIFT = 5;
 // (AirKey::fixedEvaluations).
 class Lde {
 public:
-    using Engine = AltBn128::Engine;
+    using Engine = Curve::Engine;
     using Poly = Polynomial<Engine>;
 
     // Throws std::invalid_argument unless nBits <= nBitsExt <= MAX_NBITS_EXT, and
@@ -100,8 +100,8 @@ public:
     void interpolateCoset(const FrElement *const *evals, FrElement *const *coefs, uint64_t nCols) const;
 
     // The shift c = g·ω_N'^part of part `part` of the coset, whatever the size of the parts
-    // (extendCosetPart): part 0's is g itself. For part < N'. ω_N' is rootOfUnity(nBitsExt), the
-    // root ffiasm's FFT has (pilfflonk_expressions.hpp).
+    // (extendCosetPart): part 0's is g itself. For part < N'. ω_N' is rootOfUnity(nBitsExt)
+    // (pilfflonk_expressions.hpp).
     FrElement partShift(uint64_t part) const;
     // g^-1, whose powers interpolateCoset scales by.
     const FrElement &shiftInverse() const { return shiftInv; }

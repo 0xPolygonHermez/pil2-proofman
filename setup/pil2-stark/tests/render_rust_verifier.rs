@@ -4,7 +4,7 @@
 // key to regenerate or cross-check a verifier without re-running the whole recursive setup:
 //
 //   STARKINFO=<circuit.starkinfo.json> VERIFIERINFO=<circuit.verifierinfo.json> \
-//   OUT=<out.rs> [HASH=Poseidon2] \
+//   OUT=<out.rs> [HASH=blake3] \
 //     cargo test --test render_rust_verifier -- --ignored
 use pil2_stark_setup::output::verifier::write_verifier_rust_file;
 use pil2_stark_setup::types::stark_info::{StarkInfo, VerifierInfo};
@@ -15,7 +15,7 @@ fn render_rust_verifier_from_files() {
     let starkinfo_path = std::env::var("STARKINFO").expect("set STARKINFO to a starkinfo.json");
     let verifierinfo_path = std::env::var("VERIFIERINFO").expect("set VERIFIERINFO to a verifierinfo.json");
     let out_path = std::env::var("OUT").expect("set OUT to the .rs file to write");
-    let hash = std::env::var("HASH").unwrap_or_else(|_| "Poseidon2".to_string());
+    let hash = std::env::var("HASH").unwrap_or_else(|_| "blake3".to_string());
 
     let starkinfo_json: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&starkinfo_path).expect("read STARKINFO"))

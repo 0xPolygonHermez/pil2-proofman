@@ -56,7 +56,7 @@ using PilFflonk::ParserParams;
 using PilFflonk::PilfflonkInfo;
 using PilFflonk::PointValues;
 using PilFflonk::ProverValues;
-using Engine = AltBn128::Engine;
+using Engine = PilFflonk::Curve::Engine;
 
 Engine::Fr &F() { return Engine::engine.fr; }
 
@@ -138,7 +138,7 @@ void expectEntry(const ParserParams &p, const ParserArgs &args, uint32_t stage, 
 // Every field of Sample.bin: sample() of setup/pilfflonk/tests/bytecode.rs, for nStages = 2, so
 // Zi is type 4, and the tmp buffer is 6: public 8, number 9, air value 10, proof value 11, airgroup
 // value 12, challenge 13, evaluation 14. Openings 0 … 4 are −2 … 2.
-void testReadsTheRustSample() {
+[[maybe_unused]] void testReadsTheRustSample() {
     const ExpressionsBin bin = ExpressionsBin::load(fixture("Sample.bin"));
     assert(bin.nStages == 2 && bin.maxTmp == 3 && bin.maxArgs == 64 && bin.maxOps == 8);
     assert(bin.types().zi() == 4 && bin.types().tmp() == 6 && bin.types().evals() == 14);
@@ -228,7 +228,7 @@ void testReadsTheRustSample() {
 }
 
 // What the Rust reader refuses, the C++ one refuses too.
-void testRefusesWhatIsNotRevision3() {
+[[maybe_unused]] void testRefusesWhatIsNotRevision3() {
     const std::vector<uint8_t> bytes = readBytes(fixture("Sample.bin"));
     auto refused = [&](std::vector<uint8_t> b, const std::string &why) {
         const std::string message = thrown<FormatError>([&] { ExpressionsBin::parse(b.data(), b.size(), "Sample.bin"); });
@@ -324,7 +324,7 @@ void expectValues(const std::vector<FrElement> &got, const json &expected, const
     }
 }
 
-void testSampleGivesTheRustEvaluatorsValues() {
+[[maybe_unused]] void testSampleGivesTheRustEvaluatorsValues() {
     const json j = readJson(fixture("Sample.expected.json"));
     const ExpressionsBin bin = ExpressionsBin::load(fixture("Sample.bin"));
     PilfflonkInfo info{};
@@ -426,14 +426,16 @@ void testSampleGivesTheRustEvaluatorsValues() {
 // boundary, with ffiasm's FFT's roots.
 void testZerofiersOnTheCoset() {
     const uint64_t nBits = 3, nBitsExt = 5, n = 8, m = 32;
-    FFT<Engine::Fr> fft(m);
-    const FrElement w = fft.root(nBitsExt, 1);
-    const FrElement wN = fft.root(nBits, 1);
+    const FrElement w = referenceRoot(nBitsExt);
+    const FrElement wN = referenceRoot(nBits);
     assert(eq(PilFflonk::rootOfUnity(nBitsExt), w) && eq(PilFflonk::rootOfUnity(nBits), wN));
-    // ω_{2^28} has order 2^28: squared 27 times it is −1.
-    FrElement w28 = PilFflonk::rootOfUnity(28);
-    for (int i = 0; i < 27; ++i) F().mul(w28, w28, w28);
-    assert(eq(w28, fr(std::string("21888242871839275222246405745257275088548364400416034343698204186575808495616"))));
+    // ω_{2^S} has order 2^S: squared S − 1 times it is −1.
+    constexpr int S = PilFflonk::Curve::TWO_ADICITY;
+    FrElement wS = PilFflonk::rootOfUnity(S);
+    for (int i = 0; i < S - 1; ++i) F().mul(wS, wS, wS);
+    FrElement minusOne;
+    F().neg(minusOne, F().one());
+    assert(eq(wS, minusOne));
 
     const std::vector<Boundary> boundaries = {{BoundaryType::EveryRow, 0, 0},
                                               {BoundaryType::FirstRow, 0, 0},
@@ -484,14 +486,17 @@ void testZerofiersOnTheCoset() {
     assert(ExpressionsDomain::trace(nBits).nZerofiers() == 0 && ExpressionsDomain::trace(nBits).size() == n);
     assert(contains(thrown<std::invalid_argument>([&] { PilFflonk::zerofiersAt(nBits, boundaries, power(wN, 3)); }),
                     "in H"));
+    const std::string maxBits = std::to_string(PilFflonk::Curve::TWO_ADICITY);
+    const uint64_t aboveS = PilFflonk::Curve::TWO_ADICITY + 1;
     assert(contains(thrown<std::invalid_argument>([&] { ExpressionsDomain::coset(4, 3, boundaries); }),
-                    "nBits <= nBitsExt <= 28"));
-    assert(contains(thrown<std::invalid_argument>([&] { ExpressionsDomain::coset(3, 29, boundaries); }),
-                    "nBits <= nBitsExt <= 28"));
+                    "nBits <= nBitsExt <= " + maxBits));
+    assert(contains(thrown<std::invalid_argument>([&] { ExpressionsDomain::coset(3, aboveS, boundaries); }),
+                    "nBits <= nBitsExt <= " + maxBits));
     assert(contains(thrown<std::invalid_argument>(
                         [&] { ExpressionsDomain::coset(3, 4, {{BoundaryType::EveryFrame, 5, 4}}); }),
                     "everyFrame excludes 5 + 4 rows of 8"));
-    assert(contains(thrown<std::invalid_argument>([] { PilFflonk::rootOfUnity(29); }), "order 2^29"));
+    assert(contains(thrown<std::invalid_argument>([&] { PilFflonk::rootOfUnity(aboveS); }),
+                    "order 2^" + std::to_string(aboveS)));
 
     // The coset in parts (pilfflonk/docs/protocol.md#q-in-parts): point i of part p of 2^partBits
     // points is point p + (N'/S)·i of the coset, Zi and all, bit for bit, and a column at an opening
@@ -512,9 +517,9 @@ void testZerofiersOnTheCoset() {
         }
     }
     assert(contains(thrown<std::invalid_argument>([&] { ExpressionsDomain::cosetPart(3, 5, 2, 0, boundaries); }),
-                    "nBits <= partBits <= nBitsExt <= 28"));
+                    "nBits <= partBits <= nBitsExt <= " + maxBits));
     assert(contains(thrown<std::invalid_argument>([&] { ExpressionsDomain::cosetPart(3, 5, 6, 0, boundaries); }),
-                    "nBits <= partBits <= nBitsExt <= 28"));
+                    "nBits <= partBits <= nBitsExt <= " + maxBits));
     assert(contains(thrown<std::invalid_argument>([&] { ExpressionsDomain::cosetPart(3, 5, 4, 2, boundaries); }),
                     "part 2 of the 2 of 2^4 points"));
     assert(contains(thrown<std::invalid_argument>(
@@ -622,7 +627,7 @@ uint64_t firstNonZeroFrom(const std::vector<FrElement> &q, uint64_t from) {
     return q.size();
 }
 
-void testTheFibonaccisQIsAPolynomialOfItsDegree() {
+[[maybe_unused]] void testTheFibonaccisQIsAPolynomialOfItsDegree() {
     const Fibonacci fib;
     const Expressions expressions(fib.bin, fib.info);
     const uint64_t nBitsExt = nBitsExtOf(fib.info);
@@ -679,7 +684,7 @@ void testTheFibonaccisQIsAPolynomialOfItsDegree() {
 }
 
 // The verifier mode: the qVerifier at ξ, from the oracle's evaluations, is the oracle's Q(ξ).
-void testTheFibonaccisQVerifierIsTheOracles() {
+[[maybe_unused]] void testTheFibonaccisQVerifierIsTheOracles() {
     const Fibonacci fib;
     const ExpressionsBin qVerifier = ExpressionsBin::load(fixture("fibonacci/Fibonacci.qverifier.bin"));
     const Expressions expressions(qVerifier, fib.info);
@@ -702,12 +707,15 @@ void testTheFibonaccisQVerifierIsTheOracles() {
 } // namespace
 
 void runExpressionsTests() {
+    testZerofiersOnTheCoset();
+    // setup-pilfflonk's fixtures are BN254's.
+#if defined(PILFFLONK_CURVE_BN254)
     testReadsTheRustSample();
     testRefusesWhatIsNotRevision3();
     testSampleGivesTheRustEvaluatorsValues();
-    testZerofiersOnTheCoset();
     testTheFibonaccisQIsAPolynomialOfItsDegree();
     testTheFibonaccisQVerifierIsTheOracles();
+#endif
 }
 
 } // namespace PilFflonkTest

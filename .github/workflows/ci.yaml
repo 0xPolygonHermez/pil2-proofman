@@ -23,7 +23,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v2
         with:
-          node-version: "18"
+          node-version: "24"
       - name: Install Node dependencies (pil2-compiler)
         run: npm install
         working-directory: setup/pil2-stark
@@ -35,7 +35,18 @@ jobs:
           path: ~/.cache/pilfflonk/ptau/powersOfTau28_hez_final_12.ptau
           key: ptau-powersOfTau28_hez_final_12.ptau
       - name: Download the official ptau
-        run: pilfflonk/tests/download-ptau.sh 12
+        run: pilfflonk/tests/download-ptau.sh --curve bn254 12
+      - name: Install snarkjs
+        run: npm install -g snarkjs@0.8.0
+      - name: Cache the BLS12-381 official ptau of powers 12 and 15
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/pilfflonk/ptau/pot28_bls12381_0008_prepared_12.ptau
+            ~/.cache/pilfflonk/ptau/pot28_bls12381_0008_prepared_15.ptau
+          key: ptau-pot28_bls12381_0008_prepared-12-15
+      - name: Download the BLS12-381 official ptau
+        run: pilfflonk/tests/download-ptau.sh 12 15
       - name: cargo test
         run: cargo test --workspace
   cargo-check:
@@ -146,7 +157,8 @@ jobs:
         run: cargo audit
   test-fibo:
     name: Test Fibonacci Square (with aggregation)
-    runs-on: ubuntu-latest
+    # Its blake3 aggregation peaks at ~23 GB RSS: past ubuntu-latest's RAM.
+    runs-on: rocket
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -191,7 +203,7 @@ jobs:
           cargo build --release --workspace
           cargo install --path circom
 
-      - name: Install Node dependencies (pil2-compiler, snarkjs)
+      - name: Install Node dependencies (pil2-compiler, circomlib)
         run: npm install
         working-directory: setup/pil2-stark
 
@@ -208,7 +220,7 @@ jobs:
 
       - name: Generate setup Fibonacci Square
         run: |
-          cargo run --bin proofman-setup -- setup -a ./examples/fibonacci-square/pil/build.pilout -b ./examples/fibonacci-square/build -r -u ./examples/fibonacci-square/build/fixed --hash Poseidon1
+          cargo run --bin proofman-setup -- setup -a ./examples/fibonacci-square/pil/build.pilout -b ./examples/fibonacci-square/build -r -u ./examples/fibonacci-square/build/fixed
 
       - name: Generate PIL Helpers Fibonacci Square
         run: |
@@ -245,8 +257,8 @@ jobs:
       #     mpirun --bind-to none -np 3 -x OMP_NUM_THREADS=80 target/debug/proofman-cli  prove --witness-lib ./target/debug/libfibonacci_square.so --public-inputs examples/fibonacci-square/src/inputs.json --proving-key examples/fibonacci-square/build/provingKey/ --output-dir examples/fibonacci-square/build/proofs -a
 
   test-pilfflonk:
-    # pilfflonk's tests that need neither the BN128 compiler nor a GPU (pilfflonk/docs/README.md#tests):
-    # the C++ tests against the CPU library (pil2-stark/test/pilfflonk), which also guard the
+    # pilfflonk's tests that need neither the compiler nor a GPU (pilfflonk/docs/README.md#tests):
+    # the C++ tests against the CPU library, on both curves (pil2-stark/test/pilfflonk), which also guard the
     # rapidsnark Polynomial methods FFLONK shares, and the JS verifier's (pilfflonk/js).
     name: Test pilfflonk (C++ and JS verifier)
     runs-on: ubuntu-latest
@@ -275,10 +287,23 @@ jobs:
           path: ~/.cache/pilfflonk/ptau/powersOfTau28_hez_final_12.ptau
           key: ptau-powersOfTau28_hez_final_12.ptau
       - name: Download the official ptau
-        run: pilfflonk/tests/download-ptau.sh 12
+        run: pilfflonk/tests/download-ptau.sh --curve bn254 12
 
-      - name: C++ tests (CPU)
+      - name: Cache the BLS12-381 official ptau of powers 12 and 15
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/pilfflonk/ptau/pot28_bls12381_0008_prepared_12.ptau
+            ~/.cache/pilfflonk/ptau/pot28_bls12381_0008_prepared_15.ptau
+          key: ptau-pot28_bls12381_0008_prepared-12-15
+      - name: Download the BLS12-381 official ptau
+        run: pilfflonk/tests/download-ptau.sh 12 15
+
+      - name: C++ tests (CPU, BLS12-381)
         run: make -C pil2-stark -j"$(nproc)" pilfflonk_test
+
+      - name: C++ tests (CPU, BN254, test-only)
+        run: make -C pil2-stark -j"$(nproc)" PILFFLONK_CURVE=BN254 pilfflonk_test
 
       - name: JS verifier tests
         working-directory: pilfflonk/js
@@ -286,23 +311,21 @@ jobs:
           npm install
           npm test
 
-  test-pilfflonk-bn128:
-    # pilfflonk's tests that compile PIL over BN128, #[ignore]d without PIL2C_EXEC
-    # (pilfflonk/docs/README.md#tests): the std over BN128 and the oracle, the setup (the bytecode and
-    # the Solidity verifier on Foundry), the fixtures' witness libraries, the wrap's witness, pil-info
-    # over BN128, plonk2pil's BN128 family and the wrap's gates, and the CLI's `pilfflonk check`,
-    # `verify` and `prove`, with Foundry's end to end and the differential fuzzer
-    # (pilfflonk/docs/verifier.md#tests). The compiler is setup/pil2-stark's;
-    # Foundry and solc are the pinned ones (pilfflonk/docs/verifier.md#tools), solc checked against
-    # the sha256 of soliditylang.org's list.
+  test-pilfflonk-bn254:
+    # pilfflonk over BN254, a test-only curve kept so the curve-generic code does not rot: the suites
+    # of test-pilfflonk with `--features ...bn254`, plus what only BN254 has so far: the official
+    # ptau and pil-info over BN128 (pilfflonk/docs/verifier.md#tests). The compiler is setup/pil2-stark's; Foundry and solc are the
+    # pinned ones (pilfflonk/docs/verifier.md#tools), solc checked against the sha256 of
+    # soliditylang.org's list.
     #
     # Skipped: the wrap-witness test of a real final circuit, which needs one (PILFFLONK_WRAP_FINAL,
     # PILFFLONK_WRAP_ZKIN); the GPU tests skip themselves without a GPU. The suites run
     # with two test threads (pilfflonk/docs/README.md#tests, Threads).
-    name: Test pilfflonk (BN128)
+    name: Test pilfflonk (BN254, test-only)
     runs-on: ubuntu-latest
     env:
-      CARGO_FEATURES: proofman-starks-lib-c/cpu-only
+      CARGO_FEATURES: proofman-starks-lib-c/cpu-only,proofman-pilfflonk/bn254
+      FIXTURES_BN254: pilfflonk-fibonacci/bn254,pilfflonk-connection/bn254,pilfflonk-all/bn254
       FOUNDRY_VERSION: v1.8.3
       SOLC_URL: https://binaries.soliditylang.org/linux-amd64/solc-linux-amd64-v0.8.37+commit.f401782d
       SOLC_SHA256: 5de843c2c93563cc66425c99a4fb13fdbf32b4c4ae07469480faaf126e14404a
@@ -323,9 +346,12 @@ jobs:
         with:
           node-version: "24"
 
-      - name: Install Node dependencies (pil2-compiler, snarkjs)
+      - name: Install Node dependencies (pil2-compiler, circomlib)
         run: npm install
         working-directory: setup/pil2-stark
+
+      - name: Install snarkjs
+        run: npm install -g snarkjs@0.8.0
 
       - name: Install Node dependencies (pilfflonk JS verifier)
         run: npm install
@@ -375,7 +401,7 @@ jobs:
           path: ~/.cache/pilfflonk/ptau/powersOfTau28_hez_final_22.ptau
           key: ptau-powersOfTau28_hez_final_22.ptau
       - name: Download the official ptau
-        run: pilfflonk/tests/download-ptau.sh 12 19 22
+        run: pilfflonk/tests/download-ptau.sh --curve bn254 12 19 22
 
       - name: The std over BN128, the oracle and setup-pilfflonk from setup-snark's crate
         run: |
@@ -383,58 +409,60 @@ jobs:
             -p pil2-stark-setup --test setup_pilfflonk -- --ignored --test-threads 2
 
       - name: setup-pilfflonk (with the Solidity verifier on Foundry)
-        run: cargo test --release --features "$CARGO_FEATURES" -p pilfflonk-setup -- --ignored --test-threads 2
+        run: |
+          cargo test --release --features "$CARGO_FEATURES,pilfflonk-setup/bn254" -p pilfflonk-setup \
+            -- --ignored --test-threads 2
 
       - name: The fixtures' witness libraries and the wrap's witness
         run: |
-          cargo test --release --features "$CARGO_FEATURES" -p pilfflonk-fibonacci -p pilfflonk-connection -p pilfflonk-all \
-            -p proofman-starks-lib-c -p pilfflonk-wrap-witness -- --ignored --test-threads 2 \
+          cargo test --release --features "$CARGO_FEATURES,$FIXTURES_BN254" -p pilfflonk-fibonacci -p pilfflonk-connection \
+            -p pilfflonk-all -p proofman-starks-lib-c -p pilfflonk-wrap-witness -- --ignored --test-threads 2 \
             --skip the_witness_of_a_final_circuit_checks
 
       - name: pil-info over BN128
         run: cargo test --release -p pil-info --test bn128 -- --ignored --test-threads 2
 
-      # Not #[ignore]d: without node, setup/pil2-stark's snarkjs or PIL2C_EXEC they say why and pass,
-      # as the workspace's cargo test has them; here they have all three.
-      - name: plonk2pil's BN128 family and the wrap's gates
+      # Not #[ignore]d: without snarkjs or PIL2C_EXEC they say why and pass,
+      # as the workspace's cargo test has them; here they have both.
+      - name: plonk2pil's wrap family and the wrap's gates
         run: |
           cargo test --release --features "$CARGO_FEATURES" -p pil2-stark-recurser -p proofman-starks-lib-c \
-            --test plonk2pil_bn128 --test poseidon_bn128_wrap --test range_check_bn128 -- --test-threads 2
+            --test plonk2pil_bn128 --test range_check_bn128 -- --test-threads 2
+
+      # The workspace's cargo test runs these over BLS12-381 only: the tests that are not #[ignore]d
+      # of the crates with a BN254 part, those under `cfg(feature = "bn254")` included.
+      - name: The tests that are not ignored, over BN254
+        run: |
+          cargo test --release --features "$CARGO_FEATURES,proofman-cli/bn254" -p proofman-pilfflonk \
+            -p proofman-starks-lib-c -p pilfflonk-setup -p proofman-cli -- --test-threads 2
 
       - name: pilfflonk check and verify
         run: |
-          cargo test --release --features "$CARGO_FEATURES" -p proofman-cli --test pilfflonk_check --test pilfflonk_verify \
+          cargo test --release --features "$CARGO_FEATURES,proofman-cli/bn254" -p proofman-cli --test pilfflonk_check \
+            --test pilfflonk_verify \
             -- --ignored --test-threads 2
 
       - name: pilfflonk prove (with Foundry's end to end and the differential fuzzer)
         run: |
-          cargo test --release --features "$CARGO_FEATURES" -p proofman-cli --test pilfflonk_prove \
+          cargo test --release --features "$CARGO_FEATURES,proofman-cli/bn254" -p proofman-cli --test pilfflonk_prove \
             -- --ignored --test-threads 2
 
-  test-pilfflonk-wrap:
-    # The final SNARK wrap with pilfflonk, end to end on fibonacci-square: a vadcop_final proof,
-    # setup-snark --final-snark pilfflonk, and cli/tests/snark_pilfflonk.rs, whose tests run
-    # prove-snark and verify-snark on that key and proof, and on the Fibonacci fixture, and check
-    # that verify-snark refuses a changed evaluation, a changed public and another key's vkey.
+  test-pilfflonk-bls12381:
+    # pilfflonk over BLS12-381, the product curve, #[ignore]d tests included (pilfflonk/docs/README.md#tests):
+    # the oracle, the setup, the fixtures' witness libraries, the wrap's witness, plonk2pil's wrap
+    # family and the wrap's gates, and the CLI's `pilfflonk check`, `verify` and `prove`, with the
+    # EIP-2537 Solidity verifier on Foundry and its differential fuzzer.
+    # Foundry and solc are the pinned ones, as test-pilfflonk-bn254's.
     #
-    # The wrap's AIR is compiled over BN128, which needs a pil2com that has `--field`
-    # (pilfflonk/docs/README.md#compile-pil): setup/pil2-stark's, which package.json takes from
-    # pil2-compiler's branch develop-0.15.0.
-    #
-    # The ptau is the official one of power 22 (pilfflonk/tests/download-ptau.sh), the smallest that
-    # holds the powers setup-snark needs for this key, 13·2^19 + 12 for 2^19 rows: 2^23 − 1 powers,
-    # 4.8 GB, kept in the cache. The Fibonacci fixture's keys of snark_pilfflonk.rs read the one of
-    # power 12.
-    #
-    # The key is Poseidon2's, not the default blake3 one: the blake3 wrap of fibonacci-square needs
-    # about 35 GB of memory in prove-snark and the ptau of power 23 (9.7 GB), more than this runner
-    # and the cache hold. setup/pil2-stark/tests/setup_snark.rs covers how setup-snark sets up a
-    # blake3 key's recursivef, and test-pilfflonk-bn128 the blake3 wrap's witness and key.
-    name: Test pilfflonk wrap (fibonacci-square)
+    # Skipped: the wrap-witness tests of a real final circuit and of a blake3 wrap key, whose ptau
+    # (2^22) is more than the development ones; the GPU tests skip themselves without a GPU.
+    name: Test pilfflonk (BLS12-381)
     runs-on: ubuntu-latest
     env:
       CARGO_FEATURES: proofman-starks-lib-c/cpu-only
-      WRAP: target/pilfflonk-wrap
+      FOUNDRY_VERSION: v1.8.3
+      SOLC_URL: https://binaries.soliditylang.org/linux-amd64/solc-linux-amd64-v0.8.37+commit.f401782d
+      SOLC_SHA256: 5de843c2c93563cc66425c99a4fb13fdbf32b4c4ae07469480faaf126e14404a
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -452,7 +480,7 @@ jobs:
         with:
           node-version: "24"
 
-      - name: Install Node dependencies (pil2-compiler, snarkjs)
+      - name: Install Node dependencies (pil2-compiler, circomlib)
         run: npm install
         working-directory: setup/pil2-stark
 
@@ -467,55 +495,124 @@ jobs:
           sudo apt install -y build-essential libbenchmark-dev libomp-dev libgmp-dev nlohmann-json3-dev nasm libsodium-dev cmake
           sudo apt-get install -y openmpi-bin openmpi-common libopenmpi-dev
 
-      # circom is the committed setup/circom/circom (2.2.3), which compiles the final circuit's
-      # custom templates. compile-pil and setup run setup/pil2-stark's pil2com
-      # (resolve_pil2com_exec), and PIL2C_EXEC names it for snark_pilfflonk.rs, which compiles the
-      # Fibonacci fixture over BN128 with it.
-      - name: Set up circom and the BN128 compiler
+      # circom is the committed setup/circom/circom (2.2.3); PIL2C_EXEC is setup/pil2-stark's
+      # pil2com, which needs `--field bls12381`.
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+
+      - name: Install solc
         run: |
+          curl -sSfL "$SOLC_URL" -o "$RUNNER_TEMP/solc"
+          echo "$SOLC_SHA256  $RUNNER_TEMP/solc" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/solc"
+
+      - name: Set up circom, the compiler, snarkjs, Foundry and solc
+        run: |
+          npm install -g snarkjs@0.8.0
+          echo "$GITHUB_WORKSPACE/setup/circom" >> "$GITHUB_PATH"
+          echo "PIL2C_EXEC=$GITHUB_WORKSPACE/setup/pil2-stark/node_modules/pil2-compiler/src/pil.js" >> "$GITHUB_ENV"
+          echo "PILFFLONK_FORGE=$(command -v forge)" >> "$GITHUB_ENV"
+          echo "PILFFLONK_SOLC=$RUNNER_TEMP/solc" >> "$GITHUB_ENV"
+
+      - name: Cache the BLS12-381 official ptau of powers 12 and 15
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/pilfflonk/ptau/pot28_bls12381_0008_prepared_12.ptau
+            ~/.cache/pilfflonk/ptau/pot28_bls12381_0008_prepared_15.ptau
+          key: ptau-pot28_bls12381_0008_prepared-12-15
+      - name: Download the BLS12-381 official ptau
+        run: pilfflonk/tests/download-ptau.sh 12 15
+
+      - name: The oracle and setup-pilfflonk from setup-snark's crate
+        run: |
+          cargo test --release --features "$CARGO_FEATURES" -p proofman-pilfflonk --test fibonacci \
+            -p pil2-stark-setup --test setup_pilfflonk -- --ignored --test-threads 2
+
+      - name: setup-pilfflonk (with the Solidity verifier on Foundry)
+        run: cargo test --release --features "$CARGO_FEATURES" -p pilfflonk-setup -- --ignored --test-threads 2
+
+      - name: The fixtures' witness libraries and the wrap's witness
+        run: |
+          cargo test --release --features "$CARGO_FEATURES" -p pilfflonk-fibonacci -p pilfflonk-connection -p pilfflonk-all \
+            -p proofman-starks-lib-c -p pilfflonk-wrap-witness -- --ignored --test-threads 2 \
+            --skip the_witness_of_a_final_circuit_checks --skip device --skip the_witness_checks_and_binds_its_inverses
+
+      - name: plonk2pil's wrap family and the wrap's gates
+        run: |
+          cargo test --release --features "$CARGO_FEATURES" -p pil2-stark-recurser -p proofman-starks-lib-c \
+            --test plonk2pil_bn128 --test range_check_bn128 -- --test-threads 2
+
+      - name: pilfflonk check, verify and prove (with Foundry's end to end)
+        run: |
+          cargo test --release --features "$CARGO_FEATURES" -p proofman-cli --test pilfflonk_check --test pilfflonk_verify \
+            --test pilfflonk_prove -- --ignored --test-threads 2
+
+  test-snark-pilfflonk:
+    # prove-snark's proofs and verify-snark on the Fibonacci fixture (cli/tests/snark_pilfflonk.rs):
+    # its JSON views, and verify-snark accepting it and refusing a changed evaluation, a changed
+    # public and another key's vkey. The wrap of a real vadcop_final proof is not run here: the
+    # blake3 wrap of fibonacci-square needs about 35 GB of memory and a ptau of 2^24.
+    name: Test the final SNARK on the Fibonacci fixture
+    runs-on: ubuntu-latest
+    env:
+      CARGO_FEATURES: proofman-starks-lib-c/cpu-only
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install rust
+        uses: actions-rs/toolchain@v1
+        with:
+          toolchain: stable
+          override: true
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Install Node dependencies (pil2-compiler, circomlib)
+        run: npm install
+        working-directory: setup/pil2-stark
+
+      - name: Install Node dependencies (pilfflonk JS verifier)
+        run: npm install
+        working-directory: pilfflonk/js
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler
+          sudo apt install -y build-essential libbenchmark-dev libomp-dev libgmp-dev nlohmann-json3-dev nasm libsodium-dev cmake
+          sudo apt-get install -y openmpi-bin openmpi-common libopenmpi-dev
+
+      # circom is the committed setup/circom/circom (2.2.3); PIL2C_EXEC is setup/pil2-stark's
+      # pil2com, which needs `--field bls12381`.
+      - name: Set up circom, the compiler and snarkjs
+        run: |
+          npm install -g snarkjs@0.8.0
           echo "$GITHUB_WORKSPACE/setup/circom" >> "$GITHUB_PATH"
           echo "PIL2C_EXEC=$GITHUB_WORKSPACE/setup/pil2-stark/node_modules/pil2-compiler/src/pil.js" >> "$GITHUB_ENV"
 
-      - name: Cargo build (release)
-        run: cargo build --release -p pil2-stark-setup -p proofman-cli -p fibonacci-square --features "$CARGO_FEATURES"
-
-      - name: Setup Fibonacci Square
-        run: |
-          mkdir -p "$WRAP/build"
-          target/release/proofman-setup compile-pil --pil ./examples/fibonacci-square/pil/build.pil -I ./pil2-components/lib/std/pil -o "$WRAP/build.pilout" -u "$WRAP/build/fixed" --fixed-to-file
-          target/release/proofman-setup setup -a "$WRAP/build.pilout" -b "$WRAP/build" -r -u "$WRAP/build/fixed" --hash Poseidon2
-
-      - name: Generate the vadcop_final proof of Fibonacci Square
-        run: |
-          target/release/proofman-cli gen-custom-commits-fixed --witness-lib target/release/libfibonacci_square.so --proving-key "$WRAP/build/provingKey/" --custom-commits rom="$WRAP/build/rom.bin"
-          target/release/proofman-cli prove --witness-lib target/release/libfibonacci_square.so --proving-key "$WRAP/build/provingKey/" --public-inputs examples/fibonacci-square/src/inputs.json --output-dir "$WRAP/proofs" --custom-commits rom="$WRAP/build/rom.bin" -a
-          target/release/proofman-cli verify-stark --proof "$WRAP/proofs/vadcop_final_proof.bin" --verkey "$WRAP/build/provingKey/build/vadcop_final/vadcop_final.verkey.bin"
-
-      # The official ptau files the tests read (pilfflonk/docs/README.md#tests), checked against the
-      # blake2b of snarkjs's README: downloaded when the cache does not have them.
-      - name: Cache the official ptau of power 12
+      - name: Cache the BLS12-381 official ptau of powers 12 and 15
         uses: actions/cache@v4
         with:
-          path: ~/.cache/pilfflonk/ptau/powersOfTau28_hez_final_12.ptau
-          key: ptau-powersOfTau28_hez_final_12.ptau
-      - name: Cache the official ptau of power 22
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/pilfflonk/ptau/powersOfTau28_hez_final_22.ptau
-          key: ptau-powersOfTau28_hez_final_22.ptau
-      - name: Download the official ptau
-        run: pilfflonk/tests/download-ptau.sh 12 22
+          path: |
+            ~/.cache/pilfflonk/ptau/pot28_bls12381_0008_prepared_12.ptau
+            ~/.cache/pilfflonk/ptau/pot28_bls12381_0008_prepared_15.ptau
+          key: ptau-pot28_bls12381_0008_prepared-12-15
+      - name: Download the BLS12-381 official ptau
+        run: pilfflonk/tests/download-ptau.sh 12 15
 
-      - name: Setup SNARK with pilfflonk
+      - name: verify-snark on a pilfflonk proof of the fixture
         run: |
-          target/release/proofman-setup setup-snark -b "$WRAP/build" --final-snark pilfflonk --powers-of-tau "$HOME/.cache/pilfflonk/ptau/powersOfTau28_hez_final_22.ptau" --publics-info examples/fibonacci-square/src/publics_info.json
-
-      - name: Prove and verify the wrap with pilfflonk
-        env:
-          PROVE_SNARK_PROVING_KEY: ${{ github.workspace }}/${{ env.WRAP }}/build/provingKeySnark
-          PROVE_SNARK_PROOF: ${{ github.workspace }}/${{ env.WRAP }}/proofs/vadcop_final_proof.bin
-        run: |
-          cargo test --release -p proofman-cli --features "$CARGO_FEATURES" --test snark_pilfflonk -- --ignored --test-threads 1
+          cargo test --release -p proofman-cli --features "$CARGO_FEATURES" --test snark_pilfflonk \
+            -- --ignored verify_snark_accepts_a_pilfflonk_proof_and_refuses_every_change
 
   test-recursive:
     name: Test Recursive
@@ -575,78 +672,38 @@ jobs:
           sudo apt install -y build-essential libbenchmark-dev libomp-dev libgmp-dev nlohmann-json3-dev nasm libsodium-dev cmake
           sudo apt-get install -y openmpi-bin openmpi-common libopenmpi-dev
 
-      # ---------------------------------------------------------------------
-      # Poseidon2. The hash family is selected at runtime from the setup, so it
-      # is passed explicitly via --hash (no feature flag, no compile-time
-      # default). Both setup types (compressor + aggregation) reuse the same
-      # workspace build; only the setup-recursive-test step differs.
-      # ---------------------------------------------------------------------
-      - name: Setup Recursive Poseidon2 (Compressor)
+      # blake3. Both setup types share one build.
+      - name: Setup Recursive blake3 (Compressor)
         run: |
-          cargo run --bin proofman-setup -- setup-recursive-test -b ./examples/test-recursive/build -c ./examples/test-recursive/test.circom -n test -t compressor --hash Poseidon2
+          cargo run --bin proofman-setup -- setup-recursive-test -b ./examples/test-recursive/build -c ./examples/test-recursive/test.circom -n test -t compressor --hash blake3
 
-      - name: Cargo build Poseidon2
+      - name: Cargo build
         run: RUST_BACKTRACE=1 cargo build -v --workspace
 
-      - name: Verify constraints Recursive Poseidon2 (Compressor)
+      - name: Verify constraints Recursive blake3 (Compressor)
         run: |
           cargo run --bin proofman-cli verify-constraints --witness-lib ./target/debug/libtest_recursive.so --proving-key examples/test-recursive/build/provingKey
 
-      - name: Generate proof Recursive Poseidon2 (Compressor)
+      - name: Generate proof Recursive blake3 (Compressor)
         run: |
           cargo run --bin proofman-cli prove --witness-lib ./target/debug/libtest_recursive.so --proving-key examples/test-recursive/build/provingKey/ --output-dir examples/test-recursive/build/proofs -y
 
-      - name: Clean proof dir Poseidon2 (Compressor)
+      - name: Clean proof dir blake3 (Compressor)
         run: rm -rf examples/test-recursive/build/proofs
 
-      - name: Setup Recursive Poseidon2 (Aggregation)
+      - name: Setup Recursive blake3 (Aggregation)
         run: |
-          cargo run --bin proofman-setup -- setup-recursive-test -b ./examples/test-recursive/build -c ./examples/test-recursive/test.circom -n test -t aggregation --hash Poseidon2
+          cargo run --bin proofman-setup -- setup-recursive-test -b ./examples/test-recursive/build -c ./examples/test-recursive/test.circom -n test -t aggregation --hash blake3
 
-      - name: Verify constraints Recursive Poseidon2 (Aggregation)
-        run: |
-          cargo run --bin proofman-cli verify-constraints --witness-lib ./target/debug/libtest_recursive.so --proving-key examples/test-recursive/build/provingKey
-
-      - name: Generate proof Recursive Poseidon2 (Aggregation)
-        run: |
-          cargo run --bin proofman-cli prove --witness-lib ./target/debug/libtest_recursive.so --proving-key examples/test-recursive/build/provingKey/ --output-dir examples/test-recursive/build/proofs -y
-
-      - name: Clean proof dir Poseidon2 (Aggregation)
-        run: rm -rf examples/test-recursive/build/proofs
-
-      # ---------------------------------------------------------------------
-      # Poseidon1 (Hades). The hash family is selected at runtime from the
-      # setup, so only the setup needs --hash Poseidon1; the already-built
-      # binaries are reused (no rebuild, no feature flag).
-      # ---------------------------------------------------------------------
-      - name: Setup Recursive Poseidon1 (Compressor)
-        run: |
-          cargo run --bin proofman-setup -- setup-recursive-test -b ./examples/test-recursive/build -c ./examples/test-recursive/test.circom -n test -t compressor --hash Poseidon1
-
-      - name: Verify constraints Recursive Poseidon1 (Compressor)
+      - name: Verify constraints Recursive blake3 (Aggregation)
         run: |
           cargo run --bin proofman-cli verify-constraints --witness-lib ./target/debug/libtest_recursive.so --proving-key examples/test-recursive/build/provingKey
 
-      - name: Generate proof Recursive Poseidon1 (Compressor)
+      - name: Generate proof Recursive blake3 (Aggregation)
         run: |
           cargo run --bin proofman-cli prove --witness-lib ./target/debug/libtest_recursive.so --proving-key examples/test-recursive/build/provingKey/ --output-dir examples/test-recursive/build/proofs -y
 
-      - name: Clean proof dir Poseidon1 (Compressor)
-        run: rm -rf examples/test-recursive/build/proofs
-
-      - name: Setup Recursive Poseidon1 (Aggregation)
-        run: |
-          cargo run --bin proofman-setup -- setup-recursive-test -b ./examples/test-recursive/build -c ./examples/test-recursive/test.circom -n test -t aggregation --hash Poseidon1
-
-      - name: Verify constraints Recursive Poseidon1 (Aggregation)
-        run: |
-          cargo run --bin proofman-cli verify-constraints --witness-lib ./target/debug/libtest_recursive.so --proving-key examples/test-recursive/build/provingKey
-
-      - name: Generate proof Recursive Poseidon1 (Aggregation)
-        run: |
-          cargo run --bin proofman-cli prove --witness-lib ./target/debug/libtest_recursive.so --proving-key examples/test-recursive/build/provingKey/ --output-dir examples/test-recursive/build/proofs -y
-
-      - name: Clean proof dir Poseidon1 (Aggregation)
+      - name: Clean proof dir blake3 (Aggregation)
         run: rm -rf examples/test-recursive/build/proofs
   test-std:
     name: Test STD
@@ -682,7 +739,7 @@ jobs:
         run: |
           python -m pip install z3-solver
 
-      - name: Install Node dependencies (pil2-compiler, snarkjs)
+      - name: Install Node dependencies (pil2-compiler, circomlib)
         run: npm install
         working-directory: setup/pil2-stark
 

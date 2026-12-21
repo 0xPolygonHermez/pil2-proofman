@@ -43,17 +43,10 @@ pub(crate) fn run_recursive_setup(
     use crate::proving_key::compressed_final;
     use crate::proving_key::final_setup;
 
-    // Recursion needs Poseidon basic proofs: the wrap circuits only carry in-circuit Poseidon1 /
-    // Poseidon2 transcripts and Merkle verifiers (and the generated native Rust verifiers likewise).
-    // Anything else would fail deep inside circom with an unrelated-looking
-    // "template Poseidon does not exist".
-    if !matches!(opts.hash.as_str(), "Poseidon1" | "Poseidon2" | "blake3") {
-        anyhow::bail!(
-            "Recursive setup requires --hash Poseidon1, Poseidon2, or blake3 (got {:?}): the recursion circuits have no \
-             in-circuit {} verifier",
-            opts.hash,
-            opts.hash
-        );
+    // The recursion circuits carry an in-circuit verifier only for the setup families; anything
+    // else would fail deep inside circom with an unrelated-looking missing template.
+    if let Some(refusal) = proofman_common::hash_family::family_refusal(&opts.hash) {
+        anyhow::bail!("Recursive setup: --hash {}: {refusal}", opts.hash);
     }
 
     let build_dir = &opts.build_dir;
@@ -681,7 +674,7 @@ mod tests {
         let build_dir = tmp.join("build");
         let pk_dir = build_dir.join("provingKey");
         std::fs::create_dir_all(&pk_dir).unwrap();
-        std::fs::write(pk_dir.join("pilout.globalInfo.json"), r#"{"name":"zisk","nPublics":68,"hash":"Poseidon2"}"#)
+        std::fs::write(pk_dir.join("pilout.globalInfo.json"), r#"{"name":"zisk","nPublics":68,"hash":"blake3"}"#)
             .unwrap();
 
         let pilout = pb::PilOut::decode(std::fs::read(&pilout_path).unwrap().as_slice()).unwrap();
@@ -694,7 +687,7 @@ mod tests {
             recursive_jobs: 1,
             setup_jobs: 1,
             stats_output_path: None,
-            hash: "Poseidon2".to_string(),
+            hash: "blake3".to_string(),
             agg_arity: 3,
             recursive_n_bits: None,
             compressed_final: true,
@@ -727,7 +720,7 @@ mod tests {
         std::fs::create_dir_all(&pk_dir).unwrap();
         let ginfo = build_dir.join("provingKey");
         std::fs::write(ginfo.join("pilout.globalInfo.json"),
-            r#"{"name":"zisk","nPublics":68,"numProofValues":[8],"proofValuesMap":[],"publicsMap":[],"airGroupsInfo":[{"airGroupId":0,"nAirs":35}],"aggTypes":[[]],"hash":"Poseidon2"}"#
+            r#"{"name":"zisk","nPublics":68,"numProofValues":[8],"proofValuesMap":[],"publicsMap":[],"airGroupsInfo":[{"airGroupId":0,"nAirs":35}],"aggTypes":[[]],"hash":"blake3"}"#
         ).unwrap();
         std::fs::write(ginfo.join("pilout.globalConstraints.json"), r#"{"constraints":[],"hints":[]}"#).unwrap();
         std::fs::write(pk_dir.join("Dma.starkinfo.json"), r#"{"nStages":2}"#).unwrap();
@@ -743,7 +736,7 @@ mod tests {
             recursive_jobs: 1,
             setup_jobs: 1,
             stats_output_path: None,
-            hash: "Poseidon2".to_string(),
+            hash: "blake3".to_string(),
             agg_arity: 3,
             recursive_n_bits: None,
             compressed_final: true,
@@ -777,7 +770,7 @@ mod tests {
         let build_dir = tmp.join("build");
         let pk_dir = build_dir.join("provingKey");
         std::fs::create_dir_all(&pk_dir).unwrap();
-        std::fs::write(pk_dir.join("pilout.globalInfo.json"), r#"{"name":"test","nPublics":0,"hash":"Poseidon2"}"#)
+        std::fs::write(pk_dir.join("pilout.globalInfo.json"), r#"{"name":"test","nPublics":0,"hash":"blake3"}"#)
             .unwrap();
         std::fs::write(pk_dir.join("pilout.globalConstraints.json"), r#"{"constraints":[],"hints":[]}"#).unwrap();
 
@@ -795,7 +788,7 @@ mod tests {
             recursive_jobs: 1,
             setup_jobs: 1,
             stats_output_path: None,
-            hash: "Poseidon2".to_string(),
+            hash: "blake3".to_string(),
             agg_arity: 3,
             recursive_n_bits: None,
             compressed_final: true,

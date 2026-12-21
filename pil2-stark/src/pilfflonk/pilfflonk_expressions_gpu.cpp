@@ -1,6 +1,6 @@
 // The prover mode of the interpreter on the device (pilfflonk_expressions_gpu.hpp): compiled into
 // the GPU library only (the Makefile's %_gpu.cpp rule), with g++. It calls the kernels of
-// pilfflonk_expressions.cu and the PLONK GPU prover's helpers (rapidsnark/plonk_prover.cu) through
+// pilfflonk_expressions.cu and the CUDA runtime's helpers (pilfflonk_device.cu) through
 // their C linkage.
 #include "pilfflonk_expressions_gpu.hpp"
 
@@ -27,7 +27,7 @@ static_assert(sizeof(FrElement) == OPERAND_BYTES, "an operand is one element");
 
 namespace {
 
-// The blocks of gpu_plonk_precompute_omega_tables_async's tables, ω^(256·b) and ω^t for t < 256.
+// The blocks of pilfflonk_gpu_power_tables_async's tables, ω^(256·b) and ω^t for t < 256.
 constexpr uint64_t TABLE_BLOCK = 256;
 // The scalar types, publics() … challenges().
 constexpr uint32_t N_SCALAR_TYPES = 6;
@@ -120,9 +120,9 @@ ExpressionsDomainGpu ExpressionsDomainGpu::cosetPart(uint64_t nBits, uint64_t nB
         }
     }
     FrElement *w = static_cast<FrElement *>(workspace);
-    gpu_plonk_memcpy_h2d(w + l.zh, tables.data(), tables.size() * sizeof(FrElement));
-    gpu_plonk_precompute_omega_tables_async(w + l.bases, w + l.powers, &points.root, TABLE_BLOCK,
-                                            static_cast<uint32_t>(S / TABLE_BLOCK + 1), nullptr);
+    pilfflonk_cuda_memcpy_h2d(w + l.zh, tables.data(), tables.size() * sizeof(FrElement));
+    pilfflonk_gpu_power_tables_async(w + l.bases, w + l.powers, &points.root, TABLE_BLOCK,
+                                     static_cast<uint32_t>(S / TABLE_BLOCK + 1), nullptr);
 
     ExpressionsDomainGpu domain(nBits, partBits - nBits);
     for (size_t b = 0; b < boundaries.size(); ++b) {
@@ -355,7 +355,7 @@ void ExpressionsGpu::calculateExpression(uint64_t expId, const ExpressionsDomain
     encodeOperands(layout, types, values, code.numbers, host.shifts(domain.size(), domain.extendBits()),
                    domain.zerofiers(), domain.zerofierMasks(), bytes.data(), tables.data());
     // Ordered after the evaluations before, which read the tables.
-    gpu_plonk_memcpy_h2d(tables.data(), bytes.data(), bytes.size());
+    pilfflonk_cuda_memcpy_h2d(tables.data(), bytes.data(), bytes.size());
 
     const bool inShared = uint64_t(params.nTemp) * EXPRESSION_ROWS * OPERAND_BYTES <= sharedBytes;
     const uint64_t chunks = (domain.size() + EXPRESSION_ROWS - 1) / EXPRESSION_ROWS;

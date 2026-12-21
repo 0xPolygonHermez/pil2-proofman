@@ -14,26 +14,22 @@ class TimerGPU;
 //
 // Instead of materializing the full NExt x nCols extension and hashing rows
 // (unpack -> LDE -> merkletree), it keeps a small fixed working set of data
-// + state columns (Poseidon1: 12 + 4; blake3: 8 + 4, or 8 + 8 when a row is
-// wider than 128 columns) and loops over column chunks:
+// + state columns (blake3: 8 + 4, or 8 + 8 when a row is wider than 128
+// columns) and loops over column chunks:
 //   1) unpack the chunk compactly (ColMajor, stride N) at the data base
 //   2) LDE it in place (ldeColMajor equal-base aliasing)
 //   3) per extended row, fold the chunk into the carried hash state
 // After the last chunk the state columns are the leaf digests; the node
 // reduction runs in the then-dead data region.
 //
-// Two hash families, chunked identically to their row-hash reference so the
+// Each hash family is chunked identically to its row-hash reference so the
 // slot root is bit-identical to the legacy commit path:
-//   * Poseidon1 (arity 4): W=16 sponge, chunks of RATE=12, digest carried in
-//     the 4 capacity columns (matches linearHashKernel_pos1).
 //   * blake3 (arity 2): chunks of 8 (one 64-byte block), raw chaining value
 //     carried in the 4 state columns, packed to the digest on the final
 //     block (matches b3_hash_row block for block). A row wider than one
 //     blake3 chunk (128 words) spans several: the chaining values of completed
 //     left subtrees are parked in a stack of 4-column state slots and the leaf
-//     is the chunk tree's root node, as b3_hash_row builds it. The 12-column
-//     working set (+4 per parked value) keeps a blake3 slot smaller than a
-//     Poseidon1 one for rows of up to two chunks.
+//     is the chunk tree's root node, as b3_hash_row builds it.
 //
 // All working memory lives inside one caller-provided slot (see layout in
 // streamCommitSlotElems); concurrent calls on different slots/streams are
@@ -48,7 +44,7 @@ static constexpr uint64_t SC_MAX_LANES = 256;
 
 // Hash family the slot commits with. Must match the proving key's family --
 // the caller (commit_witness_streaming_gpu) derives it from get_hash_family().
-enum class StreamCommitHash : uint32_t { Poseidon1 = 0, Blake3 = 1, Poseidon2 = 2 };
+enum class StreamCommitHash : uint32_t { Blake3 = 1 };   // 0 and 2 were Poseidon1/Poseidon2
 
 struct StreamCommitDims {
     uint64_t nBits;        // log2 trace rows
@@ -76,12 +72,11 @@ struct StreamCommitDims {
 //   [0, SC_MAX_COLS)              column bit widths (nCols used)
 //   [SC_MAX_COLS, +N*wordsPerRow) packed witness
 //   [.., +W*NExt)              hash working set (data | state), ColMajor;
-//                              W = 16 (Poseidon1/2: 12 + 4 state) or, for
-//                              blake3, 8 + 4 state + 4 per parked chaining
-//                              value (bitlen(chunks - 1) of them)
+//                              W = for blake3, 8 + 4 state + 4 per parked
+//                              chaining value (bitlen(chunks - 1) of them)
 //   [.., +N)                   LDE scratch
 uint64_t streamCommitSlotElems(const StreamCommitDims &dims,
-                               StreamCommitHash hash = StreamCommitHash::Poseidon1);
+                               StreamCommitHash hash = StreamCommitHash::Blake3);
 
 // Commit the bit-packed witness at hPacked (N*wordsPerRow u64, row- or column-major) and
 // write the 4-element root to hRoot. colWidths: per-column bit widths (nCols
@@ -140,12 +135,18 @@ int64_t streamCommitPacked(gl64_t *slotBase, const StreamCommitDims &dims,
                            const uint8_t *dColSource = nullptr,
                            const uint8_t *dColLane = nullptr,
                            const uint64_t *dTable = nullptr,
-                           StreamCommitHash hash = StreamCommitHash::Poseidon1,
+                           StreamCommitHash hash = StreamCommitHash::Blake3,
                            StreamCommitHook hook = nullptr, void *hookUser = nullptr,
                            TimerGPU *timer = nullptr,
                            StreamCommitChunkHook chunkHook = nullptr, void *chunkUser = nullptr,
                            // Elements the slot owns; colMajorForHook transposes into the
                            // unused tail. 0 disables it.
-                           uint64_t slotElems = 0);
+                           uint64_t slotElems = 0,
+                           // Non-null: also copy tree levels >= upperLevel here (arity 2).
+                           uint64_t *hUpper = nullptr, uint32_t upperLevel = 0);
+
+// Arity-2 tree over nLeaves: offset and size (root included) of its levels >= upperLevel.
+uint64_t streamCommitUpperOffset(uint64_t nLeaves, uint32_t upperLevel);
+uint64_t streamCommitUpperWords(uint64_t nLeaves, uint32_t upperLevel);
 
 #endif

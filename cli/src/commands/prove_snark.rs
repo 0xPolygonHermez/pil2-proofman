@@ -6,12 +6,11 @@ use proofman_fields::Goldilocks;
 
 use proofman::{ProofMan, SnarkWrapper};
 use proofman_common::ProofmanOptions;
-use proofman::generate_and_verify_recursivef;
 use proofman_verifier::VadcopFinalProof;
 
-/// Wrap a vadcop_final proof in the recursivef and the final SNARK of setup-snark: PLONK or FFLONK
-/// (final/final.zkey) or pilfflonk (final/provingKey/), through proofman's final SNARK, as `prove -s`
-/// does. Writes snark_proof.bin
+/// Wrap a vadcop_final proof of a blake3 key in its recursivef and the final SNARK of setup-snark,
+/// pilfflonk (final/provingKey/), through proofman's final SNARK, as `prove -s` does. Writes
+/// snark_proof.bin
 #[derive(Parser)]
 #[command(version, long_about = None)]
 #[command(propagate_version = true)]
@@ -37,10 +36,6 @@ pub struct ProveSnarkCmd {
     #[arg(short, long, action = clap::ArgAction::Count, help = "Increase verbosity level")]
     pub verbose: u8, // Using u8 to hold the number of `-v`
 
-    /// Prove and verify the recursivef only, and compute the final SNARK's witness, without its proof
-    #[clap(short = 'r', long, default_value_t = false)]
-    pub only_recursivef: bool,
-
     /// Prove on the GPU: the recursivef and the final SNARK (with pilfflonk, its MSMs and NTTs). Needs a
     /// build with CUDA (nvcc found, no feature cpu-only) and a GPU
     #[clap(short = 'g', long, default_value_t = false)]
@@ -55,25 +50,7 @@ impl ProveSnarkCmd {
         let proof = VadcopFinalProof::load(&self.proof)
             .map_err(|e| format!("Failed to load VadcopFinalProof from file {}: {}", self.proof, e))?;
 
-        if self.only_recursivef {
-            if proof.hash == "blake3" {
-                return Err("a blake3 key's recursivef is a STARK of its proving key, not of setup-snark".into());
-            }
-            let valid = generate_and_verify_recursivef::<Goldilocks>(
-                &self.proving_key_snark,
-                &proof,
-                self.verbose.into(),
-                self.gpu,
-            )?;
-            if !valid {
-                tracing::info!("··· {}", "\u{2717} Stark RecursiveF proof was not verified".bright_red().bold());
-                return Err("Stark proof was not verified".into());
-            }
-            tracing::info!("    {}", "\u{2713} Stark RecursiveF proof was verified".bright_green().bold());
-            return Ok(());
-        }
-
-        // As `prove -s`: the wrapper on proofman's buffers, and proofman's final SNARK, of either hash.
+        // As `prove -s`: the wrapper on proofman's buffer, and proofman's final SNARK.
         let proving_key = match &self.proving_key {
             Some(key) => key.clone(),
             None => self.proving_key_snark.parent().unwrap_or(Path::new(".")).join("provingKey"),
@@ -85,13 +62,11 @@ impl ProveSnarkCmd {
         options.final_snark(self.proving_key_snark.clone());
         options.verbose_mode(self.verbose.into());
         let proofman = ProofMan::<Goldilocks>::new(proving_key, options)?;
-        let (aux_trace, d_buffers, reload_fixed_pols_gpu) = proofman.get_preallocated_buffers();
+        let d_buffers = proofman.get_device_buffers_ptr();
         let wrapper = SnarkWrapper::<Goldilocks>::new_with_preallocated_buffers(
             &self.proving_key_snark,
             self.verbose.into(),
-            Some(aux_trace),
             self.gpu.then_some(d_buffers),
-            Some(reload_fixed_pols_gpu),
             false,
             self.gpu,
         )?;

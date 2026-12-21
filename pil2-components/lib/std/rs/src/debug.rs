@@ -48,7 +48,7 @@ pub struct BusValue {
 #[derive(Debug)]
 pub struct BusValueInfo {
     local_data: LocalBusMap, // Data grouped by: airgroup_id -> air_id -> AirData -> instance_id -> InstanceData
-    global_data: Option<GlobalAirGroupData>,
+    global_data: Vec<GlobalOrigin>, // one per global hint, each counted
 }
 
 #[derive(Debug)]
@@ -58,22 +58,13 @@ struct SharedData {
     num_assumes: u64,
 }
 
-#[derive(Default, Debug)]
-pub struct GlobalAirGroupData(u32);
-
-impl GlobalAirGroupData {
-    fn new(airgroup_id: u8, hint_id: u16, is_prod: bool) -> Self {
-        let prod_flag = if is_prod { 1u32 } else { 0u32 };
-        let val = ((airgroup_id as u32) << 24) | ((hint_id as u32) << 8) | prod_flag;
-        GlobalAirGroupData(val)
-    }
-
-    fn unpack(&self) -> (u8, u16, bool) {
-        let airgroup_id = (self.0 >> 24) as u8;
-        let hint_id = ((self.0 >> 8) & 0xFFFF) as u16;
-        let is_prod = (self.0 & 0xFF) != 0;
-        (airgroup_id, hint_id, is_prod)
-    }
+#[derive(Debug)]
+pub struct GlobalOrigin {
+    airgroup_id: usize,
+    hint_id: usize,
+    is_prod: bool,
+    is_proves: bool,
+    times: u64,
 }
 
 #[derive(Debug, Copy, Clone, Hash, Eq, PartialEq)]
@@ -134,16 +125,10 @@ pub fn update_global_debug_data<F: PrimeField64>(
     let bus_info_opid = debug_data_info.entry(opid).or_default();
     let bus_info_val = bus_info_opid
         .entry(hash)
-        .or_insert_with(|| BusValueInfo { local_data: FxHashMap::default(), global_data: None });
+        .or_insert_with(|| BusValueInfo { local_data: FxHashMap::default(), global_data: Vec::new() });
 
-    // Skip if already processed
-    if bus_info_val.global_data.is_some() {
-        return Ok(());
-    }
-
-    // Store global data for this airgroup
-    let global_info_data = GlobalAirGroupData::new(airgroup_id as u8, hint_id as u16, is_prod);
-    bus_info_val.global_data = Some(global_info_data);
+    // Every global hint is a separate bus term, even with the same value.
+    bus_info_val.global_data.push(GlobalOrigin { airgroup_id, hint_id, is_prod, is_proves, times });
 
     if is_proves {
         bus_val.shared_data.num_proves += times;
@@ -192,7 +177,7 @@ pub fn update_local_debug_data<F: PrimeField64>(
         let bus_info_opid = debug_data_info.entry(opid).or_default();
         let bus_info_val = bus_info_opid
             .entry(hash)
-            .or_insert_with(|| BusValueInfo { local_data: FxHashMap::default(), global_data: None });
+            .or_insert_with(|| BusValueInfo { local_data: FxHashMap::default(), global_data: Vec::new() });
 
         let local = bus_info_val
             .local_data
@@ -461,23 +446,23 @@ pub fn print_debug_info<F: PrimeField64>(
 
         // Print global data first (if it exists)
         if let Some(bus_info) = bus_data {
-            if let Some(global_data) = &bus_info.global_data {
+            for global_data in bus_info.global_data.iter().filter(|g| g.is_proves == proves) {
                 let gprod_debug_data_global = get_hint_ids_by_name(sctx.get_global_bin(), "gprod_debug_data_global");
                 let gsum_debug_data_global = get_hint_ids_by_name(sctx.get_global_bin(), "gsum_debug_data_global");
 
-                let (airgroup_id, hint_id, is_prod) = global_data.unpack();
-                let airgroup_name = pctx.global_info.get_air_group_name(airgroup_id as usize);
+                let GlobalOrigin { airgroup_id, hint_id, is_prod, times, .. } = *global_data;
+                let airgroup_name = pctx.global_info.get_air_group_name(airgroup_id);
                 writeln!(output, "\t        - Airgroup: {airgroup_name} (id: {airgroup_id})").expect("Write error");
 
                 let name_piop = match is_prod {
                     true => get_global_hint_field_constant_as_string(
                         sctx,
-                        gprod_debug_data_global[1 + hint_id as usize],
+                        gprod_debug_data_global[1 + hint_id],
                         "name_piop",
                     )?,
                     false => get_global_hint_field_constant_as_string(
                         sctx,
-                        gsum_debug_data_global[1 + hint_id as usize],
+                        gsum_debug_data_global[1 + hint_id],
                         "name_piop",
                     )?,
                 };
@@ -485,19 +470,19 @@ pub fn print_debug_info<F: PrimeField64>(
                 let name_exprs = match is_prod {
                     true => get_global_hint_field_constant_a_as_string(
                         sctx,
-                        gprod_debug_data_global[1 + hint_id as usize],
+                        gprod_debug_data_global[1 + hint_id],
                         "name_exprs",
                     )?,
                     false => get_global_hint_field_constant_a_as_string(
                         sctx,
-                        gsum_debug_data_global[1 + hint_id as usize],
+                        gsum_debug_data_global[1 + hint_id],
                         "name_exprs",
                     )?,
                 };
 
                 writeln!(output, "\t          PIOP: {}", name_piop).expect("Write error");
                 writeln!(output, "\t          Expression: {:?}", name_exprs).expect("Write error");
-                writeln!(output, "\t          Num: 1").expect("Write error");
+                writeln!(output, "\t          Num: {times}").expect("Write error");
             }
 
             // Print local data

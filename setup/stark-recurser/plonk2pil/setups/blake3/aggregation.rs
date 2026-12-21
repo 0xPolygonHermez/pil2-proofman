@@ -7,8 +7,6 @@
 //! `q0`) shared by all six `plonk` calls, and it adds no piggyback to the custom-gate rows. So the
 //! six gates of a row are interchangeable but must share their coefficients, and planning reduces
 //! to: group the constraints by coefficient key, and let each group of at most six fill one row.
-//! Poseidon needs a tier system because it has two coefficient sets per row and piggybacks on
-//! poseidon/cmul/evpol rows; none of that applies here.
 //!
 //! One coefficient set rather than two, because of how recursion r1cs files are shaped:
 //! Real recursion r1cs files have a wildly skewed key distribution -- one key is 64-75% of all
@@ -104,8 +102,7 @@ pub fn plan_plonk_rows<F: PlonkField>(
 /// Where `constFFT[i]` lives in the blake3 band.
 ///
 /// `fft4` reads nine constants, but this air has only `C[5]`, so they straddle the gate's two rows:
-/// `[C0..C4]` on the gate row and `[C0'..C3']` on the next. Poseidon has `C[10]` and needs no
-/// straddle, which is why its packer writes `cv[i]` directly -- copying that indexing here silently
+/// `[C0..C4]` on the gate row and `[C0'..C3']` on the next. Writing `cv[i]` directly silently
 /// put fft_type-2's three twiddles into `constFFT[0..3]` instead of `constFFT[6..9]`.
 fn fft4_const_slot(i: usize) -> (usize, usize) {
     if i < C_COLS {
@@ -611,7 +608,6 @@ pub fn build_blake3_air(r1cs: &R1csFile<Goldilocks>, options: &PlonkOptions) -> 
     }
 
     // ── EvPol4: 27 signals over two rows of the band ─────────────────────────
-    // The poseidon airs place only the first 21 and bind nothing to the rest.
     tracing::info!("Processing {} evPol4 gates...", ev_pol4_uses.len());
     alloc.open(n_ev_pol4, TWO_ROW_GATE_ROWS);
     for cgu in &ev_pol4_uses {
@@ -633,7 +629,7 @@ pub fn build_blake3_air(r1cs: &R1csFile<Goldilocks>, options: &PlonkOptions) -> 
             s_map[j][r] = *pair.0 as u32;
             s_map[j][r + 1] = *pair.1 as u32;
         }
-        // Build constFFT by ITS OWN index, exactly as poseidon does, then scatter through
+        // Build constFFT by ITS OWN index, then scatter through
         // fft4_const_slot. Writing cv[..] directly would silently misplace fft_type 2.
         let p = cgi.fft4_parameters.get(&cgu.id).expect("FFT4 params");
         for (i, v) in fft4_constants(p).iter().enumerate() {
@@ -668,7 +664,7 @@ pub fn build_blake3_air(r1cs: &R1csFile<Goldilocks>, options: &PlonkOptions) -> 
     // One coefficient set per row, so a row holds up to six constraints that share `ckey`. A row
     // that ends partly filled has its LAST constraint duplicated into the free gates: every gate's
     // constraint fires wherever PLONK is 1, so an untouched gate would read signal 0 in all three
-    // wires and fail. Duplication is what poseidon's `partial`/`half` slots do too.
+    // wires and fail.
     tracing::info!("Placing {} plonk constraints...", plonk_constraints.len());
     let mut by_key: HashMap<String, Vec<&PlonkConstraint<Goldilocks>>> = HashMap::new();
     for c in &plonk_constraints {
@@ -1061,8 +1057,8 @@ mod tests {
         assert_eq!(p, PlonkPlan { rows_needed: 50, rows_in_blocks: 0, rows_dedicated: 50 });
     }
 
-    /// The nine constFFT slots against the air's `[C[0..4], C[0..3]']`. Pinned because copying
-    /// poseidon's `cv[i]` indexing put fft_type 2's twiddles three slots too low, which no
+    /// The nine constFFT slots against the air's `[C[0..4], C[0..3]']`. Pinned because a direct
+    /// `cv[i]` indexing put fft_type 2's twiddles three slots too low, which no
     /// compile-pil would catch -- only a failed proof.
     #[test]
     fn fft4_constants_straddle_the_two_rows_in_order() {
@@ -1076,7 +1072,7 @@ mod tests {
         assert!((6..9).all(|i| fft4_const_slot(i).1 == 1));
     }
 
-    /// Signal counts read off the circom templates, not off `cells_per_gate` or poseidon's
+    /// Signal counts read off the circom templates, not off `cells_per_gate` or a
     /// `.take(n)` -- `take` truncates silently where an assert does not.
     #[test]
     fn gate_signal_counts_match_the_circom_templates() {

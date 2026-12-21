@@ -17,7 +17,11 @@ use crate::common::*;
 /// that a JavaScript canonicaliser (keys sorted by `sort()`, `JSON.stringify` of each value) writes
 /// for `pilfflonk.vkey.json` as this test writes it: an implementation of the digest
 /// (pilfflonk/docs/formats.md#digest) independent of this one, and of the Keccak of the C++ core.
+#[cfg(feature = "bn254")]
 const SAMPLE_DIGEST: &str = "0x0d0a871547df85cf3f811d77135800ef101a2538ac40e315441369ee3ae0eb42";
+/// Over BLS12-381, this implementation's value, kept to catch a change.
+#[cfg(not(feature = "bn254"))]
+const SAMPLE_DIGEST: &str = "0xccf49f8f0d721975a74ec5d79cb6081736f2b79349465a1f992b5a850add4fbd";
 
 fn f(stage: u64, pols: &[(u64, &str)], offsets: &[i64], degree: u64) -> LayoutEntry {
     LayoutEntry {

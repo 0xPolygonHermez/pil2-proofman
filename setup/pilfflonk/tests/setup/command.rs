@@ -227,7 +227,7 @@ fn the_command_writes_the_files_of_the_proving_key() {
 
     // The SRS holds exactly the largest degree of the layout, Q's 11 powers.
     let srs_bytes = fs::read(gi.srs_path(&proving_key)).unwrap();
-    assert_eq!(srs_bytes.len(), 12 + 3 * 12 + 88 + 11 * 64 + 2 * 128);
+    assert_eq!(srs_bytes.len(), srs_len(11));
     let srs = PilFflonkSrs::load(&gi.srs_path(&proving_key)).unwrap();
     assert!(srs.commit_fixed(N_BITS, 1, &vec![[0u8; 32]; N]).is_ok());
 
@@ -383,7 +383,7 @@ fn the_command_groups_the_polynomials_by_default() {
 
     // The SRS holds the 17 powers of the largest f.
     let srs_bytes = fs::read(gi.srs_path(&proving_key)).unwrap();
-    assert_eq!(srs_bytes.len(), 12 + 3 * 12 + 88 + 17 * 64 + 2 * 128);
+    assert_eq!(srs_bytes.len(), srs_len(17));
     // The commitments of C[1] and of C[0] and L1 packed, in that order.
     let srs = PilFflonkSrs::load(&gi.srs_path(&proving_key)).unwrap();
     let fixed = FixedColumns::from_air(&pilout().air_groups[0].airs[0]).unwrap();

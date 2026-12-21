@@ -5,10 +5,9 @@
 // Regenerate with
 //   cd pil2-stark && STIR_DUMP_DIR=$(realpath ../verifier/tests/data) make stir_test
 //
-// Hash geometry matches the C++ tests: Poseidon2 family, Merkle/transcript arity 4 (width-16
-// hashes), width-8 grinding permutation.
+// Hash geometry matches the C++ tests: blake3 family, Merkle arity 2.
 
-use proofman_fields::{CubicExtensionField, Goldilocks, Poseidon2_16, Poseidon2_8, Transcript};
+use proofman_fields::{Blake3Transcript, Blake3_8, CubicExtensionField, Goldilocks};
 use proofman_verifier::{parse_stir_section, stir_section_size_words, stir_verify, StirParams};
 
 struct Fixture {
@@ -81,11 +80,11 @@ fn run(fx: &Fixture, section: &[u64]) -> bool {
     let parsed = parse_stir_section(section, &mut p, &fx.params);
     assert_eq!(p, section.len());
 
-    let mut transcript: Transcript<Goldilocks, Poseidon2_16> = Transcript::new();
+    let mut transcript = Blake3Transcript::<Goldilocks>::new();
     transcript.put(&fx.seed);
 
     let mut claims_ok = true;
-    let ok = stir_verify::<Poseidon2_16, Poseidon2_16, Transcript<Goldilocks, Poseidon2_16>, Poseidon2_8>(
+    let ok = stir_verify::<Blake3_8, Blake3_8, Blake3Transcript<Goldilocks>, Blake3_8>(
         &mut transcript,
         &parsed,
         &fx.params,

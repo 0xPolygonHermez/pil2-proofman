@@ -50,7 +50,7 @@ the STARK, so the STARK tools refuse this file by themselves and cannot load it 
 - **The STARK's common fields**, with their names and meaning: `name`, `airs` (per airgroup, each
   `{name, num_rows}`), `air_groups`, `aggTypes`, `nPublics`, `numChallenges`, `numProofValues`,
   `proofValuesMap`, `publicsMap`.
-- **pilfflonk's**: `"backend": "pilfflonk"`, `"formatVersion": 1`, `"field": "bn128"`, `"modulus"`
+- **pilfflonk's**: `"backend": "pilfflonk"`, `"formatVersion": 1`, `"field"` (the curve's `FIELD_NAME`: `"bls12381"`, or `"bn128"` on BN254), `"modulus"`
   (`r` in decimal), `"transcript": "keccak256"`, and `setupParams`, the arguments that fix the layout
   and the degrees: `maxConstraintDegree`, `extraMuls`, `maxQDegree` (the option, whether or not it
   splits `Q`) and `packing` (`false` with `--no-packing`).
@@ -102,8 +102,8 @@ code that computes `Q(ξ)` from the evaluations, and no `queryVerifier`. The set
 `<air>.bin`, revision 3: the code the prover runs over `Fr` (the im pols, `Q`, and the expressions the
 hints refer to), the constraints for `pilfflonk check`, and the prover hints. It is the STARK's prover
 `.bin` field by field (`setup/pil2-stark/src/io/bin_file.rs`, read by `expressions_bin.cpp` and run by
-`expressions_pack.hpp`), every value of dimension 1, and it departs from it only where BN128 and
-dimension 1 force it to:
+`expressions_pack.hpp`), every value of dimension 1, and it departs from it only where the curve's `Fr`
+and dimension 1 force it to:
 
 - no dimension fields: no `destDim`, `nTemp3`, `maxTmp3` or temporaries of the extension field, and no
   `dim` of an expression in the hints;
@@ -250,15 +250,17 @@ layout, as decimal strings: `[["x", "y"], …]`. The vkey holds the same points.
 contents; integers little-endian), of type `"pfsr"`, with three sections, which take the ids of
 their counterparts in the ptau:
 
-1. header, 88 bytes: `u32 n8q = 32`, `q` (32 bytes, little-endian), `u32 n8r = 32`, `r` (32 bytes,
-   little-endian), `u64 nG1` (`1 ≤ nG1 ≤ 2^32 − 1`, the MSM's limit), `u64 nG2 = 2`;
-2. `[τ^i]₁` for `i < nG1`, 64 bytes each;
-3. `[1]₂` and `[τ]₂`, 128 bytes each (`Fq2` as `c0‖c1`).
+1. header, `56 + n8q` bytes (88 on BN254, 104 on BLS12-381): `u32 n8q` (`FQ_BYTES`: 48 on BLS12-381,
+   32 on BN254), `q` (`n8q` bytes, little-endian), `u32 n8r = 32`, `r` (32 bytes, little-endian),
+   `u64 nG1` (`1 ≤ nG1 ≤ 2^32 − 1`, the MSM's limit), `u64 nG2 = 2`;
+2. `[τ^i]₁` for `i < nG1`, `2·n8q` bytes each;
+3. `[1]₂` and `[τ]₂`, `4·n8q` bytes each (`Fq2` as `c0‖c1`).
 
 The points are affine `x‖y`, each coordinate in Montgomery form, little-endian: sections 2 and 3 of
 the ptau, copied byte for byte. `nG1` is the largest `degree` of the layout. Every point is checked
 as the setup reads it from the ptau, and as the setup reads the file back: coordinates below `q`, on
-the curve, `[1]₁` and `[1]₂` the generators, and `[τ]₂` in G2. That catches a corrupt file; whether
+the curve, in G1 (a subgroup check on BLS12-381, whose G1 has a cofactor), `[1]₁` and `[1]₂` the
+generators, and `[τ]₂` in G2. That catches a corrupt file; whether
 the points are powers of one `τ` takes pairings (`snarkjs powersoftau verify`). A prover loads the
 file unchecked but for `[τ]₂` against the vkey's `X_2`; a debug build checks every point
 (`pilfflonk_ctx_check_srs`).
@@ -270,7 +272,7 @@ and the opening's `W` and `W'`), `Σ_{i<n} h^(i+1)·[τ^i]₁` over the SRS, `h`
 the GPU's MSMs (`msmShiftRatio`): sppark's Pippenger is fast on scalars that look random, so the GPU
 adds `h^(i+1)` to the `i`-th scalar and subtracts this sum. The header
 ([Precomputed files](#precomputed-files)), then, little-endian, a `u64` count and for each length in
-increasing order `u64 n` and its sum as a vkey point (64 bytes, `encodeG1`). The setup
+increasing order `u64 n` and its sum as a vkey point (`2·FQ_BYTES` bytes, `encodeG1`). The setup
 computes them with the CPU's MSM; a key on the GPU refuses an AIR with an MSM length the file lacks
 (a setup before the file existed).
 
@@ -280,7 +282,7 @@ computes them with the CPU's MSM; a key on the GPU refuses an AIR with an MSM le
 verifiers need, and nothing else. The verifiers read no other file of the key. Its fields, in the
 order of `pilfflonk/src/vkey.rs`:
 
-- `protocol` (`"pilfflonk"`), `curve` (`"bn128"`), `formatVersion` (1), `nPublic`;
+- `protocol` (`"pilfflonk"`), `curve` (the curve's `FIELD_NAME`, `"bls12381"` or `"bn128"`), `formatVersion` (1), `nPublic`;
 - `power` (`nBits`) and `powerW` (the lcm of the layout's `k`);
 - `X_2`, `[τ]₂` as `[[x.c0, x.c1], [y.c0, y.c1]]`: a point of G2, never the point at infinity. While
   the setup has not read the SRS it is `[1]₂`;
@@ -331,7 +333,8 @@ digest = keccak256( "pilfflonk-v1" ‖ canonical(vkey without its digest field) 
 The proof's format is that of the existing FFLONK wrap: bytes, as `gen_final_snark_proof` writes, and
 a JSON view in snarkjs's style, as `snark_proof_to_json` writes.
 
-**Bytes**, in order, each point `x‖y` and each coordinate or scalar 32 bytes big-endian:
+**Bytes**, in order, each point `x‖y`, each coordinate `FQ_BYTES` bytes (48 on BLS12-381, 32 on
+BN254) and each scalar 32 bytes, big-endian:
 
 1. the commitments of the non-fixed `f`, in the global order
    ([protocol.md#global-order](protocol.md#global-order)); the fixed ones are the vkey's, never the
@@ -352,7 +355,7 @@ publics hash), `public_bytes` the vadcop publics the Solidity verifier hashes, a
 `0x7066`, proofman's own (`PILFFLONK_PROTOCOL_ID`: a zkey names PLONK 2 and FFLONK 10). Its JSON views
 need the vkey (`SnarkProof::convert_to_json_with_vkey`), and are `proof.json` and `publics.json`.
 
-**`proof.json`**: `{"protocol": "pilfflonk", "curve": "bn128", "polynomials": {name: [x, y, "1"]},
+**`proof.json`**: `{"protocol": "pilfflonk", "curve": "bls12381", "polynomials": {name: [x, y, "1"]},
 "evaluations": {name: value}}`, keys sorted.
 
 ### Proof names
@@ -408,9 +411,10 @@ The arguments of the Solidity verifier's
 `verifyProof(bytes32[W] calldata proof, uint256[P] calldata pubSignals)`, with `P = nPublic` (no
 `pubSignals` if it is 0, as Solidity has no `uint256[0]`):
 
-- `proof`: the proof's bytes as 32-byte words, `2·(n_f + 2) + n_evals + n_pieces + 2` of them: the
-  commitments of the non-fixed `f` (`x`, `y`), `W`, `W'`, the evaluations, the `Q_i(ξ)` if `Q` is
-  split, `inv` and `invZh`;
+- `proof`: the proof's bytes as 32-byte words, `P_w·(n_f + 2) + n_evals + n_pieces + 2` of them: the
+  commitments of the non-fixed `f` (`x‖y`, `FQ_BYTES` each, big-endian), `W`, `W'`, the evaluations,
+  the `Q_i(ξ)` if `Q` is split, `inv` and `invZh`. A point is `P_w = 2·FQ_BYTES/32` words
+  (`POINT_WORDS`): 3 on BLS12-381, 2 on BN254;
 - then one **auxiliary inverse** per `firstRow` or `lastRow` boundary, in the order of the boundaries:
   `1/(ξ − ω^j)`, with `j = 0` or `j = N − 1`. The `Zi` of those boundaries is `Z_H(ξ)/(ξ − ω^j)`, the
   only division of the verifier that neither `inv` nor `invZh` covers. The contract checks

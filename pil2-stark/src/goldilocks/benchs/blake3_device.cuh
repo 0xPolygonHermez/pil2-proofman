@@ -6,8 +6,7 @@
 //
 // Direct port of the official BLAKE3 portable reference (public domain CC0 /
 // Apache-2.0) to a scalar __device__ implementation: one CUDA thread hashes one
-// input, mirroring the one-thread-per-row mapping of the Poseidon linearHash
-// kernels so the comparison is apples-to-apples.
+// input, one thread per row.
 //
 // SCOPE: single-chunk inputs only, i.e. <= 1024 bytes = <= 128 Goldilocks u64
 // elements. This covers the linear/leaf-hash benchmark widths (<= 56 columns);
@@ -277,10 +276,10 @@ __global__ void linearHashKernelMulti(uint64_t *__restrict__ out,
     for (int i = 0; i < 4; ++i) o[i] = digest[i];
 }
 
-static constexpr uint32_t TPB = 128;  // threads/block, matches the Poseidon path
-static constexpr uint32_t CAPACITY = 4;  // digest words (matches Poseidon CAPACITY)
+static constexpr uint32_t TPB = 128;  // threads/block
+static constexpr uint32_t CAPACITY = 4;  // digest words
 
-// Host launcher: same shape as PoseidonGoldilocksGPU<W>::linearHash (RowMajor).
+// Host launcher (RowMajor input).
 // Dispatches to the single-chunk kernel for num_cols <= 128 (fast, register-only)
 // or the multi-chunk tree kernel for wider rows.
 inline void blake3_linear_hash(uint64_t *d_out, const uint64_t *d_in,
@@ -301,8 +300,7 @@ inline void blake3_linear_hash(uint64_t *d_out, const uint64_t *d_in,
 // Merkle tree reduction. One internal node hashes `arity` child digests
 // (arity * 4 u64 = arity * 32 bytes) into a 4-u64 parent digest. arity<=4 means
 // the node input is <= 16 u64 = 128 bytes = a single chunk (1-2 blocks). The
-// tree layout (cursor offsets, zero padding) mirrors PoseidonGoldilocksGPU's
-// merkletree so a Poseidon-sized tree buffer is reused unchanged.
+// tree layout (cursor offsets, zero padding) is the prover's merkletree one.
 // ---------------------------------------------------------------------------
 __global__ void merkleNodeKernel(uint64_t *cursor, uint64_t nextN,
                                  uint64_t nextIndex, uint64_t pending, uint32_t arity)

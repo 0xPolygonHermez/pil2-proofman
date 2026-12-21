@@ -69,6 +69,9 @@ public:
     // elements of aux_trace, i.e. tmp1 up to the end of the buffer, the region Q uses too.
     uint64_t expsScratchOff = 0;
     uint64_t expsScratchElems = 0;
+    // The interpreter's own scratch, [tmp1, end of destVals): sized for nBlocks of the most
+    // demanding expression, so a lighter one fits more blocks in it.
+    uint64_t interpScratchElems = 0;
 
     ExpressionsGPU(SetupCtx &setupCtx, uint32_t nRowsPack = 128, uint32_t nBlocks = 4096);
     ~ExpressionsGPU();

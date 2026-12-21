@@ -4,11 +4,11 @@
 #include <cstddef>
 #include <cstdint>
 
-#include "alt_bn128.hpp"
+#include "pilfflonk_curve.hpp"
 
 namespace PilFflonk {
 
-using FrElement = AltBn128::Engine::FrElement;
+using FrElement = Curve::Engine::FrElement;
 
 // Where the prover's blinding factors come from (pilfflonk/docs/protocol.md#blinding): the
 // coefficients of each b(X) in p'(X) = p(X) + (X^N − 1)·b(X). The prover draws them in a fixed
@@ -27,8 +27,8 @@ public:
 // - seeded (insecure, for tests and CI only): a stream that is a function of the 32-byte seed alone.
 //   Anyone who knows the seed can remove the blinding, so a seeded proof is not zero-knowledge.
 //
-// Each element is uniform in Fr: 32 random bytes read little-endian, the top two bits cleared
-// (r < 2^254), and drawn again while not below r (probability r/2^254 > 3/4 of acceptance).
+// Each element is uniform in Fr: 32 random bytes read little-endian, the bits from r's bit length up
+// cleared, and drawn again while not below r (acceptance r/2^FR_BITS: > 3/4 on BN254, 0.906 on BLS12-381).
 //
 // The seeded stream is made of blocks of BLOCK_BYTES bytes, block b being
 // randombytes_buf_deterministic(BLOCK_BYTES, s_b) with the sub-seed s_b = BLAKE2b-256 (libsodium's

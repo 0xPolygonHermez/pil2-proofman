@@ -24,11 +24,14 @@ use std::process::{Command, Output};
 use pilfflonk_setup::command::{DEFAULT_EXTRA_MULS, DEFAULT_MAX_CONSTRAINT_DEGREE, DEFAULT_MAX_Q_DEGREE, PROVING_KEY_DIR};
 use pilfflonk_setup::digest::seal_vkey;
 use pilfflonk_setup::{run_setup_pilfflonk, SetupPilfflonkOptions};
-use proofman_pilfflonk::{prove, JsonFile, PilfflonkGlobalInfo, ProveOptions, ProvingKey, Vkey, BN128_R};
+use proofman_pilfflonk::{prove, JsonFile, PilfflonkGlobalInfo, ProveOptions, ProvingKey, Vkey, R_DECIMAL};
 use serde_json::{json, Value};
 
 /// The Fibonacci's publics for the inputs 1 and 2 (`pil-fflonk/runtime/public.json`).
+#[cfg(feature = "bn254")]
 const PUBLICS: [&str; 3] = ["1", "2", "590308608561184158373097535019708483037277117989374906445627411437315467687"];
+#[cfg(not(feature = "bn254"))]
+const PUBLICS: [&str; 3] = ["1", "2", "31653229806404067713716656836977671407092462436785586318578412302789708021035"];
 
 /// A fresh directory for the test under the target's temporary directory, removed when dropped.
 struct TestDir(PathBuf);
@@ -72,7 +75,7 @@ fn compile_fibonacci(pilout: &Path) {
     let out = Command::new(compiler)
         .current_dir(repo_root())
         .arg("pilfflonk/tests/fixtures/fibonacci/fibonacci.pil")
-        .args(["-I", "pil2-components/lib/std/pil", "--field", "bn128", "-o"])
+        .args(["-I", "pil2-components/lib/std/pil", "--field", proofman_pilfflonk::curve::FIELD_NAME, "-o"])
         .arg(pilout)
         .output()
         .expect("PIL2C_EXEC runs");
@@ -90,7 +93,7 @@ fn verify(vkey: &Path, publics: &Path, proof: &Path) -> Output {
 
 /// `value + 1 mod r`, in decimal.
 fn plus_one(value: &Value) -> Value {
-    let r = num_bigint::BigUint::parse_bytes(BN128_R.as_bytes(), 10).unwrap();
+    let r = num_bigint::BigUint::parse_bytes(R_DECIMAL.as_bytes(), 10).unwrap();
     let v = num_bigint::BigUint::parse_bytes(value.as_str().unwrap().as_bytes(), 10).unwrap();
     json!(((v + 1u32) % r).to_string())
 }

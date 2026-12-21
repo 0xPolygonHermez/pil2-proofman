@@ -13,17 +13,29 @@ include!("../bindings_pilfflonk.rs");
 // The C struct's layout (pilfflonk_wrap_exec.hpp).
 const _: () = assert!(std::mem::size_of::<pilfflonk_wrap_block>() == 512);
 
-/// Size of a BN128 scalar at the C API: a canonical (< r) little-endian integer.
+/// The pairing curve the C++ library is built for (`PILFFLONK_CURVE` of pil2-stark/Makefile).
+#[cfg(feature = "bn254")]
+pub const PILFFLONK_CURVE: &str = "bn254";
+#[cfg(not(feature = "bn254"))]
+pub const PILFFLONK_CURVE: &str = "bls12_381";
+
+/// Size of a scalar of the curve's `Fr` at the C API: a canonical (< r) little-endian integer
+/// (`FR_BYTES` of pilfflonk_curve.hpp).
 pub const PILFFLONK_FR_BYTES: usize = 32;
 
-/// Size of a G1 point at the C API: affine `x‖y`, each coordinate a canonical (< q) little-endian
-/// integer of 32 bytes.
-pub const PILFFLONK_G1_BYTES: usize = 64;
+/// Size of a coordinate, an element of the curve's base field `Fq`, at the C API: a canonical
+/// (< q) little-endian integer (`FQ_BYTES` of pilfflonk_curve.hpp).
+#[cfg(feature = "bn254")]
+pub const PILFFLONK_FQ_BYTES: usize = 32;
+#[cfg(not(feature = "bn254"))]
+pub const PILFFLONK_FQ_BYTES: usize = 48;
+
+/// Size of a G1 point at the C API: affine `x‖y`, each coordinate [`PILFFLONK_FQ_BYTES`].
+pub const PILFFLONK_G1_BYTES: usize = 2 * PILFFLONK_FQ_BYTES;
 
 /// Size of a G2 point at the C API: affine `x‖y`, each coordinate an `Fq2` element `c0 + c1·u`
-/// written `c0‖c1`, and each of the four `Fq` values a canonical (< q) little-endian integer of 32
-/// bytes: `x.c0‖x.c1‖y.c0‖y.c1`.
-pub const PILFFLONK_G2_BYTES: usize = 128;
+/// written `c0‖c1`, and each of the four `Fq` values [`PILFFLONK_FQ_BYTES`]: `x.c0‖x.c1‖y.c0‖y.c1`.
+pub const PILFFLONK_G2_BYTES: usize = 4 * PILFFLONK_FQ_BYTES;
 
 /// The status code of a failed pilfflonk call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,7 +164,7 @@ impl PilFflonkTranscript {
     }
 
     /// Absorbs affine G1 points on the curve. The C API refuses the point at infinity and points
-    /// with a coordinate below 2^192, which `Keccak256Transcript` does not encode as `x‖y`.
+    /// with a coordinate whose top 64-bit word is 0, which `Keccak256Transcript` does not encode as `x‖y`.
     pub fn absorb_g1(&mut self, points: &[[u8; PILFFLONK_G1_BYTES]]) -> Result<(), PilFflonkError> {
         self.absorb(points.as_flattened(), points.len(), PILFFLONK_TRANSCRIPT_G1)
     }
@@ -185,7 +197,7 @@ impl Drop for PilFflonkTranscript {
 ///
 /// Fails with [`InvalidArgument`](PilFflonkErrorKind::InvalidArgument) if `n_g1` is 0 or above
 /// 2^32 - 1, or the ptau holds fewer powers; [`Io`](PilFflonkErrorKind::Io) if a file cannot be
-/// opened, read or written; [`Format`](PilFflonkErrorKind::Format) if the ptau is not a BN128 one,
+/// opened, read or written; [`Format`](PilFflonkErrorKind::Format) if the ptau is not one of the curve,
 /// is cut short or holds a point that is not valid.
 pub fn pilfflonk_srs_from_ptau_c(ptau_path: &Path, n_g1: u64, srs_path: &Path) -> Result<(), PilFflonkError> {
     const FUNCTION: &str = "pilfflonk_srs_from_ptau";
@@ -1041,93 +1053,99 @@ mod tests {
         bytes
     }
 
-    /// An affine point `x‖y` from big-endian hex coordinates.
-    fn point(x: &str, y: &str) -> [u8; PILFFLONK_G1_BYTES] {
-        let mut bytes = [0u8; PILFFLONK_G1_BYTES];
-        bytes[..PILFFLONK_FR_BYTES].copy_from_slice(&from_hex(x));
-        bytes[PILFFLONK_FR_BYTES..].copy_from_slice(&from_hex(y));
-        bytes
-    }
+    /// pil-fflonk's transcript vectors, BN254's: points of its G1 and challenges in its Fr.
+    #[cfg(feature = "bn254")]
+    mod bn254_vectors {
+        use super::*;
 
-    const ONE: &str = "0000000000000000000000000000000000000000000000000000000000000001";
-    const R_MINUS_ONE: &str = "30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000000";
+        /// An affine point `x‖y` from big-endian hex coordinates.
+        fn point(x: &str, y: &str) -> [u8; PILFFLONK_G1_BYTES] {
+            let mut bytes = [0u8; PILFFLONK_G1_BYTES];
+            bytes[..PILFFLONK_FR_BYTES].copy_from_slice(&from_hex(x));
+            bytes[PILFFLONK_FR_BYTES..].copy_from_slice(&from_hex(y));
+            bytes
+        }
 
-    /// k·G for the generator G = (1, 2).
-    const P2: [&str; 2] = [
-        "030644e72e131a029b85045b68181585d97816a916871ca8d3c208c16d87cfd3",
-        "15ed738c0e0a7c92e7845f96b2ae9c0a68a6a449e3538fc7ff3ebf7a5a18a2c4",
-    ];
-    const P3: [&str; 2] = [
-        "0769bf9ac56bea3ff40232bcb1b6bd159315d84715b8e679f2d355961915abf0",
-        "2ab799bee0489429554fdb7c8d086475319e63b40b9c5b57cdf1ff3dd9fe2261",
-    ];
-    const P5: [&str; 2] = [
-        "17c139df0efee0f766bc0204762b774362e4ded88953a39ce849a8a7fa163fa9",
-        "01e0559bacb160664764a357af8a9fe70baa9258e0b959273ffc5718c6d4cc7c",
-    ];
+        const ONE: &str = "0000000000000000000000000000000000000000000000000000000000000001";
+        const R_MINUS_ONE: &str = "30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000000";
 
-    /// The challenges of the sequence in `reproduces_the_pinned_challenges`, as the C++ test
-    /// computes them by hand from the transcript's encoding (pilfflonk/docs/protocol.md#transcript):
-    /// `PINNED_HEX` in pil2-stark/test/pilfflonk/pilfflonk_transcript_test.cpp. Keep both in sync.
-    const PINNED: [&str; 3] = [
-        "26ecd6b31f13f24a81bb71f60ef433df1185225122b3b101c736948874b1a41f",
-        "11dba4dd6851bff01335d5e5b90efe759da23fce9a86a1c050daefdcd6948c14",
-        "1a94293663ade82c5745a10779392a00a28435f34adb91d46084d9e50bee7a69",
-    ];
+        /// k·G for the generator G = (1, 2).
+        const P2: [&str; 2] = [
+            "030644e72e131a029b85045b68181585d97816a916871ca8d3c208c16d87cfd3",
+            "15ed738c0e0a7c92e7845f96b2ae9c0a68a6a449e3538fc7ff3ebf7a5a18a2c4",
+        ];
+        const P3: [&str; 2] = [
+            "0769bf9ac56bea3ff40232bcb1b6bd159315d84715b8e679f2d355961915abf0",
+            "2ab799bee0489429554fdb7c8d086475319e63b40b9c5b57cdf1ff3dd9fe2261",
+        ];
+        const P5: [&str; 2] = [
+            "17c139df0efee0f766bc0204762b774362e4ded88953a39ce849a8a7fa163fa9",
+            "01e0559bacb160664764a357af8a9fe70baa9258e0b959273ffc5718c6d4cc7c",
+        ];
 
-    /// Runs the pinned sequence, calling `between` on the transcript before each of its steps.
-    fn pinned_sequence(mut between: impl FnMut(&mut PilFflonkTranscript)) -> [[u8; PILFFLONK_FR_BYTES]; 3] {
-        let mut transcript = PilFflonkTranscript::new().unwrap();
-        between(&mut transcript);
-        transcript.absorb_fr(&[from_hex(ONE), from_hex(R_MINUS_ONE)]).unwrap();
-        between(&mut transcript);
-        transcript.absorb_g1(&[point(P2[0], P2[1]), point(P3[0], P3[1])]).unwrap();
-        between(&mut transcript);
-        let first = transcript.squeeze().unwrap();
-        between(&mut transcript);
-        transcript.absorb_g1(&[point(P5[0], P5[1])]).unwrap();
-        between(&mut transcript);
-        let second = transcript.squeeze().unwrap();
-        between(&mut transcript);
-        let third = transcript.squeeze().unwrap();
-        [first, second, third]
-    }
+        /// The challenges of the sequence in `reproduces_the_pinned_challenges`, as the C++ test
+        /// computes them by hand from the transcript's encoding (pilfflonk/docs/protocol.md#transcript):
+        /// `PINNED_HEX` in pil2-stark/test/pilfflonk/pilfflonk_transcript_test.cpp. Keep both in sync.
+        const PINNED: [&str; 3] = [
+            "26ecd6b31f13f24a81bb71f60ef433df1185225122b3b101c736948874b1a41f",
+            "11dba4dd6851bff01335d5e5b90efe759da23fce9a86a1c050daefdcd6948c14",
+            "1a94293663ade82c5745a10779392a00a28435f34adb91d46084d9e50bee7a69",
+        ];
 
-    #[test]
-    fn transcript_reproduces_the_pinned_challenges() {
-        assert_eq!(pinned_sequence(|_| {}), PINNED.map(from_hex));
-    }
+        /// Runs the pinned sequence, calling `between` on the transcript before each of its steps.
+        fn pinned_sequence(mut between: impl FnMut(&mut PilFflonkTranscript)) -> [[u8; PILFFLONK_FR_BYTES]; 3] {
+            let mut transcript = PilFflonkTranscript::new().unwrap();
+            between(&mut transcript);
+            transcript.absorb_fr(&[from_hex(ONE), from_hex(R_MINUS_ONE)]).unwrap();
+            between(&mut transcript);
+            transcript.absorb_g1(&[point(P2[0], P2[1]), point(P3[0], P3[1])]).unwrap();
+            between(&mut transcript);
+            let first = transcript.squeeze().unwrap();
+            between(&mut transcript);
+            transcript.absorb_g1(&[point(P5[0], P5[1])]).unwrap();
+            between(&mut transcript);
+            let second = transcript.squeeze().unwrap();
+            between(&mut transcript);
+            let third = transcript.squeeze().unwrap();
+            [first, second, third]
+        }
 
-    #[test]
-    fn transcript_empty_absorbs_change_nothing() {
-        let challenges = pinned_sequence(|transcript| {
-            transcript.absorb_fr(&[]).unwrap();
-            transcript.absorb_g1(&[]).unwrap();
-        });
-        assert_eq!(challenges, PINNED.map(from_hex));
-    }
+        #[test]
+        fn transcript_reproduces_the_pinned_challenges() {
+            assert_eq!(pinned_sequence(|_| {}), PINNED.map(from_hex));
+        }
 
-    #[test]
-    fn transcript_refuses_bad_input_and_stays_as_it_was() {
-        let r = from_hex("30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001");
-        let off_curve = point(ONE, "0000000000000000000000000000000000000000000000000000000000000003");
-        let infinity = [0u8; PILFFLONK_G1_BYTES];
-        let generator = point(ONE, "0000000000000000000000000000000000000000000000000000000000000002");
+        #[test]
+        fn transcript_empty_absorbs_change_nothing() {
+            let challenges = pinned_sequence(|transcript| {
+                transcript.absorb_fr(&[]).unwrap();
+                transcript.absorb_g1(&[]).unwrap();
+            });
+            assert_eq!(challenges, PINNED.map(from_hex));
+        }
 
-        let challenges = pinned_sequence(|transcript| {
-            let refusals = [
-                (transcript.absorb_fr(&[from_hex(ONE), r]), PilFflonkErrorKind::NonCanonical, "element 1"),
-                (transcript.absorb_g1(&[off_curve]), PilFflonkErrorKind::InvalidPoint, "not on the curve"),
-                (transcript.absorb_g1(&[infinity]), PilFflonkErrorKind::InvalidPoint, "point at infinity"),
-                (transcript.absorb_g1(&[generator]), PilFflonkErrorKind::InvalidPoint, "below 2^192"),
-            ];
-            for (result, kind, text) in refusals {
-                let err = result.unwrap_err();
-                assert_eq!(err.kind, kind, "{err}");
-                assert!(err.message.contains("pilfflonk_transcript_absorb") && err.message.contains(text), "{err}");
-            }
-        });
-        assert_eq!(challenges, PINNED.map(from_hex));
+        #[test]
+        fn transcript_refuses_bad_input_and_stays_as_it_was() {
+            let r = from_hex("30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001");
+            let off_curve = point(ONE, "0000000000000000000000000000000000000000000000000000000000000003");
+            let infinity = [0u8; PILFFLONK_G1_BYTES];
+            let generator = point(ONE, "0000000000000000000000000000000000000000000000000000000000000002");
+
+            let challenges = pinned_sequence(|transcript| {
+                let refusals = [
+                    (transcript.absorb_fr(&[from_hex(ONE), r]), PilFflonkErrorKind::NonCanonical, "element 1"),
+                    (transcript.absorb_g1(&[off_curve]), PilFflonkErrorKind::InvalidPoint, "not on the curve"),
+                    (transcript.absorb_g1(&[infinity]), PilFflonkErrorKind::InvalidPoint, "point at infinity"),
+                    (transcript.absorb_g1(&[generator]), PilFflonkErrorKind::InvalidPoint, "top 64-bit word is 0"),
+                ];
+                for (result, kind, text) in refusals {
+                    let err = result.unwrap_err();
+                    assert_eq!(err.kind, kind, "{err}");
+                    assert!(err.message.contains("pilfflonk_transcript_absorb") && err.message.contains(text), "{err}");
+                }
+            });
+            assert_eq!(challenges, PINNED.map(from_hex));
+        }
     }
 
     /// 32 bytes from 64 hex digits in the order they are written: a hash as Keccak outputs it.

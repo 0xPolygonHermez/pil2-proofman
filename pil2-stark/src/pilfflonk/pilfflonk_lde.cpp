@@ -99,7 +99,7 @@ void reverseCopy(FrElement *dst, const FrElement *src, uint64_t k, const FrEleme
     for (uint64_t d = 0; d < n; ++d) {
         const FrElement &v = src[Ntt::reverse(d, k)];
         if (factor != nullptr) {
-            Fr_rawMMul(dst[d].v, v.v, factor->v);
+            Curve::frRawMul(dst[d].v, v.v, factor->v);
         } else {
             dst[d] = v;
         }
@@ -119,7 +119,7 @@ std::unique_ptr<FrElement[]> powersOf(const FrElement &base, uint64_t n) {
             FrElement factor = power(base, begin);
             for (uint64_t j = begin; j < end; ++j) {
                 powers[j] = factor;
-                Fr_rawMMul(factor.v, factor.v, base.v);
+                Curve::frRawMul(factor.v, factor.v, base.v);
             }
         }
     }
@@ -171,7 +171,7 @@ void foldByPowers(FrElement *dst, const FrElement *src, uint64_t n, uint64_t s, 
 Lde::Lde(uint64_t _nBits, uint64_t _nBitsExt) {
     if (_nBitsExt > MAX_NBITS_EXT) {
         throw invalid("Lde", "nBitsExt = " + std::to_string(_nBitsExt) + " exceeds " + std::to_string(MAX_NBITS_EXT) +
-                                 ", the 2-adicity of the BN128 scalar field");
+                                 ", the 2-adicity of the " + Curve::NAME + " scalar field");
     }
     if (_nBits > _nBitsExt) {
         throw invalid("Lde",
@@ -334,7 +334,7 @@ void Lde::extendPart(const FrElement *const *coefs, FrElement *const *evals, uin
                         fr.add(acc, acc, src[top - S]);
                     }
                 }
-                Fr_rawMMul(dst[d].v, acc.v, powers[r].v);
+                Curve::frRawMul(dst[d].v, acc.v, powers[r].v);
             }
         }
         transform.fromBitReversed(dst, partBits, false, parallel);

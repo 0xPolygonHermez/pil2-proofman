@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-#include "alt_bn128.hpp"
+#include "pilfflonk_curve.hpp"
 #include "pilfflonk_commit.hpp"
 #include "pilfflonk_srs.hpp"
 #include "pilfflonk_transcript.hpp"
@@ -82,10 +82,10 @@ struct ShplonkProof {
 // ShPlonkProver orchestration (shplonk.cpp) for an arbitrary ordered list of packed f_i, each with
 // its own k and signed offsets, on rapidsnark's Polynomial and pack() and Srs::commit.
 //
-// The roots (derived, not stored; pilfflonk/docs/protocol.md#roots): w_k = 5^((r-1)/k), and for
-// offset s the k roots of f are x_j = xiSeed^(powerW/k) · ω_{kN}^s · w_k^j, j < k: the x with
-// x^k = ξ·ω_N^s, where ω_{kN} = 5^((r-1)/(kN)) (so ω_{kN}^k = ω_N, the generator of H that ffiasm's
-// FFT uses). T_i is the union of the roots of f_i's offsets, offset-major: T_i[m·k + j] is x_j of
+// The roots (derived, not stored; pilfflonk/docs/protocol.md#roots): w_k = g^((r-1)/k) for
+// g = Curve::ROOT_GENERATOR, and for offset s the k roots of f are x_j = xiSeed^(powerW/k) ·
+// ω_{kN}^s · w_k^j, j < k: the x with x^k = ξ·ω_N^s, where ω_{kN} = g^((r-1)/(kN)) (so
+// ω_{kN}^k = ω_N, the generator of H, rootOfUnityOfOrder). T_i is the union of the roots of f_i's offsets, offset-major: T_i[m·k + j] is x_j of
 // offset O_i[m].
 //
 // The opening (pil-fflonk's convention, shplonk.cpp:83-101, 263-270, at the version of
@@ -107,11 +107,11 @@ public:
     using Evaluator = std::function<Evaluations(const ShplonkProver &prover)>;
 
     // Checks the opening, derives the roots and computes the evaluations. Throws
-    // std::invalid_argument, before any work, if there are no polynomials; if nBits exceeds 28;
+    // std::invalid_argument, before any work, if there are no polynomials; if nBits exceeds Curve::TWO_ADICITY;
     // if powerW is not the lcm of every k; if xiSeed is zero; if an f_i has no components, a null
     // one, one of no coefficients or one elsewhere whose degree is not below its number of
     // coefficients; if its k does not divide r - 1 or kN goes beyond the 2-adicity
-    // 2^28 of r - 1 (v₂(k) + nBits > 28); if its offsets are none, not distinct modulo N, or some
+    // of r - 1 (v₂(k) + nBits > Curve::TWO_ADICITY); if its offsets are none, not distinct modulo N, or some
     // |s| >= N; or if k times the most coefficients of a p_j, or k·|O_i|, exceeds INT_MAX (the
     // most rapidsnark's Polynomial counts in its interpolation, a bound kept for f_i's coefficients
     // too: the largest ptau has 2^29 - 1 powers); and, as the host evaluates them, if a component
