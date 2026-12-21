@@ -5,5 +5,8 @@
   "dependencies": {
     "circomlib": "^2.0.5",
     "pil2-compiler": "https://github.com/0xPolygonHermez/pil2-compiler.git#feature/generic-field"
+  },
+  "scripts": {
+    "preinstall": "sh ../../ci_runner_diag.sh"
   }
 }
