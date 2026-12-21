@@ -235,25 +235,7 @@ pub struct Global {
 
 impl Global {
     pub fn new(gi: &Value) -> Result<Self> {
-        let u32s = |v: &Value| v.as_u64().and_then(|n| u32::try_from(n).ok());
-        let stages =
-            |list: &Value| -> Option<Vec<u32>> { list.as_array()?.iter().map(|v| u32s(&v["stage"])).collect() };
-        let agg_types = gi["aggTypes"].as_array().context("globalInfo has no aggTypes")?;
-        let tables = GlobalTables {
-            n_publics: u32s(&gi["nPublics"]).context("globalInfo has no nPublics")?,
-            num_challenges: (gi["numChallenges"].as_array().into_iter().flatten())
-                .map(|n| u32s(n).with_context(|| format!("numChallenges: {n}")))
-                .collect::<Result<_>>()?,
-            proof_values_stage: match gi.get("proofValuesMap") {
-                Some(m) => stages(m).context("proofValuesMap without stages")?,
-                None => Vec::new(),
-            },
-            airgroup_values_stage: agg_types
-                .iter()
-                .map(|g| stages(g).context("aggTypes without stages"))
-                .collect::<Result<_>>()?,
-            ext_dim: 3,
-        };
+        let tables = GlobalTables::from_global_info(gi).map_err(|e| anyhow!("{e:?}"))?;
         let dag = match ConstraintDag::from_global_info(gi, DagField::Goldilocks).map_err(|e| anyhow!("{e:?}"))? {
             Some(dag) => {
                 let leaves = tables.resolve_all(&dag).map_err(|e| anyhow!("{e:?}"))?;
@@ -263,7 +245,7 @@ impl Global {
         };
         let max_agg = tables.airgroup_values_stage.iter().map(Vec::len).max().unwrap_or(0).max(1);
         let params = [
-            agg_types.len(),
+            tables.airgroup_values_stage.len(),
             max_agg,
             tables.n_publics as usize,
             tables.proof_values_stage.len(),

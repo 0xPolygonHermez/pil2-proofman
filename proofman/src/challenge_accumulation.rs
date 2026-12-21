@@ -1,14 +1,13 @@
 use proofman_curves::{EcGFp5, EcMasFp5, curve::EllipticCurve};
 use proofman_common::{CurveType, ProofCtx, ProofmanError, ProofmanResult};
-use proofman_fields::{hash_state, new_transcript, ExtensionField, GoldilocksQuinticExtension, PrimeField64};
-
-/// Max transcript width across families
-const W_MAX: usize = 16;
+use proofman_fields::{new_transcript, ExtensionField, Goldilocks, GoldilocksQuinticExtension, PrimeField64};
+use proofman_verifier::global::{global_challenge, lattice_contribution};
+use proofman_verifier::multilinear::MlHashFamily;
 use std::ops::Add;
 use proofman_util::{timer_start_debug, timer_stop_and_log_debug};
 use std::sync::Mutex;
 
-use crate::{ContributionsInfo, InstanceRoots};
+use crate::{to_goldilocks, ContributionsInfo, InstanceRoots};
 use rayon::prelude::*;
 
 /// Debug dump of per-instance root contributions plus the shared publics and proof
@@ -93,37 +92,23 @@ where
     F: PrimeField64,
     GoldilocksQuinticExtension: ExtensionField<F>,
 {
-    let contributions_size = contribution_width(pctx);
-    let mut values_row = vec![F::ZERO; contributions_size];
+    if pctx.global_info.curve == CurveType::None {
+        return lattice_contribution(ml_hash(pctx), contribution_width(pctx), &to_goldilocks(values_to_hash))
+            .expect("the lattice size is a multiple of the transcript's chain width")
+            .iter()
+            .map(|v| F::from_u64(v.as_canonical_u64()))
+            .collect();
+    }
+    // A curve takes the first 10 elements of the chain state.
     let mut hash = new_transcript::<F>(pctx.global_info.hash.as_str());
     hash.put(values_to_hash);
-    // The chain width, not the digest width: see TranscriptDyn::get_chain_state. For a
-    // sponge these are the same; for BLAKE3 the chain is a whole XOF block.
-    let contribution = hash.get_chain_state();
-
-    if pctx.global_info.curve != CurveType::None {
-        for (i, v) in contribution.iter().enumerate().take(10) {
-            values_row[i] = *v;
-        }
-    } else {
-        let w = contribution.len();
-        assert!(
-            w > 0 && w <= W_MAX && contributions_size >= w && contributions_size.is_multiple_of(w),
-            "contributions_size ({contributions_size}) must be a non-zero multiple of the transcript width ({w}, max {W_MAX})"
-        );
-        for (i, v) in contribution.iter().enumerate().take(w) {
-            values_row[i] = *v;
-        }
-        let n_hashes = contributions_size / w - 1;
-        let mut state = [F::ZERO; W_MAX];
-        for j in 0..n_hashes {
-            let base = j * w;
-            state[..w].copy_from_slice(&values_row[base..base + w]);
-            hash_state(pctx.global_info.hash.as_str(), &mut state[..w]);
-            values_row[(j + 1) * w..(j + 2) * w].copy_from_slice(&state[..w]);
-        }
-    }
+    let mut values_row = hash.get_chain_state();
+    values_row.resize(10, F::ZERO);
     values_row
+}
+
+fn ml_hash<F: PrimeField64>(pctx: &ProofCtx<F>) -> MlHashFamily {
+    MlHashFamily::from_id(pctx.global_info.hash.as_str()).expect("a hash family the verifier knows")
 }
 
 pub fn calculate_global_challenge<F>(
@@ -150,28 +135,20 @@ where
         }
     }
 
-    let mut transcript = new_transcript::<F>(pctx.global_info.hash.as_str());
-
-    transcript.put(&pctx.get_publics());
-
-    let proof_values_stage = pctx.get_proof_values_by_stage(1);
-    if !proof_values_stage.is_empty() {
-        transcript.put(&proof_values_stage);
-    }
-
     // One aggregated contribution per airgroup, in airgroup order, as in the circuit.
-    for airgroup_id in 0..n_airgroups {
-        let group: Vec<Vec<F>> = all_partial_contributions_u64
-            .iter()
-            .filter(|c| c.airgroup_id == airgroup_id)
-            .map(|c| c.challenge.iter().map(|&x| F::from_u64(x)).collect())
-            .collect();
-        let value = aggregate_contributions(pctx, &group);
-        transcript.put(&value);
-    }
-
-    let mut global_challenge = [F::ZERO; 3];
-    transcript.get_field(&mut global_challenge);
+    let sums: Vec<Vec<Goldilocks>> = (0..n_airgroups)
+        .map(|airgroup_id| {
+            let group: Vec<Vec<F>> = all_partial_contributions_u64
+                .iter()
+                .filter(|c| c.airgroup_id == airgroup_id)
+                .map(|c| c.challenge.iter().map(|&x| F::from_u64(x)).collect())
+                .collect();
+            to_goldilocks(&aggregate_contributions(pctx, &group))
+        })
+        .collect();
+    let stage1 = to_goldilocks(&pctx.get_proof_values_by_stage(1));
+    let gc = global_challenge(ml_hash(pctx), &to_goldilocks(&pctx.get_publics()), &stage1, &sums);
+    let global_challenge = gc.map(|v| F::from_u64(v.as_canonical_u64()));
 
     Ok(global_challenge)
 }

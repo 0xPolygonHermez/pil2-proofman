@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use pil_info::core::dag::build::build_global_dag;
 use pil_info::core::dag::format::{ConstraintDag, DagNode};
-use pil_info::core::dag::global::{GlobalLeaf, GlobalTables};
+use pil_info::core::dag::global::GlobalTables;
 use pil_info::core::global::{global_from_pilout, GlobalConstraint, GlobalSystem};
 use pil_info::core::ir::Expr;
 use pil_info::core::pilout_core::{AggType, AirGroupValue};
@@ -18,6 +18,8 @@ use pil_info::emit::arena;
 use pil_info::expr::helpers::add_info_expressions;
 use pil_info::pil::codegen::{build_code, pil_code_gen, CodeGenCtx};
 use pil_info::FieldCfg;
+
+use proofman_verifier::global::GlobalConstraints;
 
 use crate::output::test_support::common::Rng;
 use crate::types::{goldilocks_u64, GOLDILOCKS_MODULUS};
@@ -60,35 +62,6 @@ fn inputs(t: &GlobalTables, seed: u64) -> Inputs {
         proof_values: t.proof_values_stage.iter().map(|_| e3(&mut r)).collect(),
         airgroup_values: t.airgroup_values_stage.iter().map(|g| g.iter().map(|_| e3(&mut r)).collect()).collect(),
     }
-}
-
-/// Each root's value, leaves read through `GlobalTables` (the verifiers' semantics).
-fn eval_dag(dag: &ConstraintDag, t: &GlobalTables, inp: &Inputs) -> Result<Vec<E3>> {
-    let leaves = t.resolve_all(dag).map_err(|e| anyhow!("{e:?}"))?;
-    let mut v: Vec<E3> = Vec::with_capacity(dag.nodes.len());
-    for (n, leaf) in dag.nodes.iter().zip(&leaves) {
-        let x = match (n, leaf) {
-            (DagNode::Add { a, b }, _) => v[*a as usize] + v[*b as usize],
-            (DagNode::Sub { a, b }, _) => v[*a as usize] - v[*b as usize],
-            (DagNode::Mul { a, b }, _) => v[*a as usize] * v[*b as usize],
-            (DagNode::Neg { a }, _) => -v[*a as usize],
-            (_, Some(l)) => {
-                let x = match *l {
-                    GlobalLeaf::Number(ref s) => embed(Goldilocks::new(goldilocks_u64(s)?)),
-                    GlobalLeaf::Public(id) => embed(inp.publics[id as usize]),
-                    GlobalLeaf::Challenge(k) => inp.challenges[k as usize],
-                    GlobalLeaf::ProofValue { id, .. } => inp.proof_values[id as usize],
-                    GlobalLeaf::AirgroupValue { airgroup, id, .. } => {
-                        inp.airgroup_values[airgroup as usize][id as usize]
-                    }
-                };
-                base_if(t.dim(l) == 1, x)
-            }
-            (n, None) => bail!("{n:?} did not resolve"),
-        };
-        v.push(x);
-    }
-    Ok(dag.roots.iter().map(|r| v[r.node as usize]).collect())
 }
 
 /// The former code of each global constraint, as globalConstraints.json had it.
@@ -162,7 +135,8 @@ fn assert_same_values(gs: &GlobalSystem, seeds: std::ops::Range<u64>) {
     let t = GlobalTables::from(gs);
     for seed in seeds {
         let inp = inputs(&t, seed);
-        let new = eval_dag(&dag, &t, &inp).unwrap();
+        let gc = GlobalConstraints::new(&dag, &t).unwrap();
+        let new = gc.eval(&inp.publics, &inp.challenges, &inp.proof_values, &inp.airgroup_values).unwrap();
         for (k, code) in old.iter().enumerate() {
             let want = eval_code(code.as_array().unwrap(), &inp).unwrap();
             assert_eq!(new[k], want, "constraint {k}, seed {seed}");

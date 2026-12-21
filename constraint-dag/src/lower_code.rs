@@ -431,23 +431,30 @@ impl LowerCtx {
         if dag.ext_dim as usize != self.t.ext_dim {
             return Err(DagError::NonCanonical { node: 0, why: "the DAG's extDim is not the lowering context's" });
         }
-        let mut nodes = Vec::with_capacity(dag.nodes.len());
-        for (i, n) in dag.nodes.iter().enumerate() {
-            let i = i as u32;
-            nodes.push(match (self.resolve(i, n)?, n) {
-                (Some(op), _) => Resolved::Leaf(leaf(i, op)?),
-                (None, &DagNode::Add { a, b }) => Resolved::Add(a, b),
-                (None, &DagNode::Sub { a, b }) => Resolved::Sub(a, b),
-                (None, &DagNode::Mul { a, b }) => Resolved::Mul(a, b),
-                (None, &DagNode::Neg { a }) => Resolved::Neg(a),
-                (None, _) => return Err(DagError::NonCanonical { node: i, why: "a leaf did not resolve" }),
-            });
-        }
-        Ok(ResolvedDag { nodes, roots, vc: None })
+        let leaves = (dag.nodes.iter().enumerate())
+            .map(|(i, n)| self.resolve(i as u32, n)?.map(|op| leaf(i as u32, op)).transpose())
+            .collect::<Result<_, _>>()?;
+        ResolvedDag::from_leaves(dag, roots, leaves)
     }
 }
 
 impl<L> ResolvedDag<L> {
+    /// `dag`'s nodes, `roots` kept and no fold, with `leaves[i]` the mapped leaf of node `i` (`None` for an operation).
+    pub(crate) fn from_leaves(dag: &ConstraintDag, roots: Vec<u32>, leaves: Vec<Option<L>>) -> Result<Self, DagError> {
+        let mut nodes = Vec::with_capacity(dag.nodes.len());
+        for (i, (n, leaf)) in dag.nodes.iter().zip(leaves).enumerate() {
+            nodes.push(match (leaf, n) {
+                (Some(l), _) => Resolved::Leaf(l),
+                (None, &DagNode::Add { a, b }) => Resolved::Add(a, b),
+                (None, &DagNode::Sub { a, b }) => Resolved::Sub(a, b),
+                (None, &DagNode::Mul { a, b }) => Resolved::Mul(a, b),
+                (None, &DagNode::Neg { a }) => Resolved::Neg(a),
+                (None, _) => return Err(DagError::NonCanonical { node: i as u32, why: "a leaf did not resolve" }),
+            });
+        }
+        Ok(ResolvedDag { nodes, roots, vc: None })
+    }
+
     /// `fold_roots` of the roots' values with `std_vc`, `value` reading each leaf; `None` when a leaf has none
     /// or the DAG was resolved without the fold.
     pub fn eval<T>(&self, mut value: impl FnMut(&L) -> Option<T>) -> Option<T>

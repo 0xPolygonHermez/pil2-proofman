@@ -233,28 +233,6 @@ fn in_parts_of(size: usize, of: &PartsOf, steps: &[Step], kept: &[usize]) -> Res
 
 // ── Global constraints: `GlobalConstraints` ───────────────────────────────────
 
-/// The tables a vadcop_final reads its global values by, from its globalInfo.
-fn global_tables(gi: &serde_json::Value) -> Result<GlobalTables> {
-    let u32s = |v: &serde_json::Value| v.as_u64().and_then(|n| u32::try_from(n).ok());
-    let stages =
-        |list: &serde_json::Value| -> Option<Vec<u32>> { list.as_array()?.iter().map(|v| u32s(&v["stage"])).collect() };
-    Ok(GlobalTables {
-        n_publics: u32s(&gi["nPublics"]).ok_or_else(|| anyhow!("globalInfo has no nPublics"))?,
-        num_challenges: (gi["numChallenges"].as_array().into_iter().flatten())
-            .map(|n| u32s(n).ok_or_else(|| anyhow!("numChallenges: {n}")))
-            .collect::<Result<_>>()?,
-        proof_values_stage: match gi.get("proofValuesMap") {
-            Some(m) => stages(m).ok_or_else(|| anyhow!("proofValuesMap without stages"))?,
-            None => Vec::new(),
-        },
-        airgroup_values_stage: (gi["aggTypes"].as_array().ok_or_else(|| anyhow!("globalInfo has no aggTypes"))?)
-            .iter()
-            .map(|g| stages(g).ok_or_else(|| anyhow!("aggTypes without stages")))
-            .collect::<Result<_>>()?,
-        ext_dim: 3,
-    })
-}
-
 /// A global leaf as a circom expression over `GlobalConstraints`' inputs (a stage-1 value is its limb 0).
 fn global_operand(leaf: &GlobalLeaf, t: &GlobalTables) -> Result<String> {
     Ok(match *leaf {
@@ -287,7 +265,7 @@ const GLOBAL_PARAMS: &str = "nAg, maxAgg, nPub, nPV, nCh";
 /// each root of its `globalConstraintDag` `=== 0` (none without the key). The operation nodes, one signal each,
 /// are computed in `GlobalConstraintsPart{k}` templates.
 pub(crate) fn global_constraints(gi: &serde_json::Value) -> Result<String> {
-    let t = global_tables(gi)?;
+    let t = GlobalTables::from_global_info(gi).map_err(|e| anyhow!("{e:?}"))?;
     let f = pil_info::FieldCfg::goldilocks();
     let dag = ConstraintDag::from_global_info(gi, &f).map_err(|e| anyhow!("globalConstraintDag: {e:?}"))?;
     let n_challenges = t.num_challenges.get(1).copied().unwrap_or(0);

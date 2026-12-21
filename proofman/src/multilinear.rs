@@ -508,18 +508,18 @@ pub fn ml_verify_instance<F: PrimeField64>(
     let words = proof
         .to_flat(&key)
         .map_err(|e| ProofmanError::InvalidProof(format!("{}: malformed multilinear proof: {e}", setup.air_name)))?;
-    ml_verify_proof(pctx, setup, &key, &words)
+    let values = ml_verify_proof(pctx, setup, &key, &words)?;
+    Ok(values.iter().flat_map(|v| v.value).map(|g| F::from_u64(g.as_canonical_u64())).collect())
 }
 
 /// Verify the flat proof `words` of an instance of `setup`'s air under the publics, proof values and global
-/// challenge of `pctx`; returns its airgroup values, expanded. The caller binds its stage-1 root to the global
-/// challenge.
+/// challenge of `pctx`; returns its airgroup values. The caller binds its stage-1 root to the global challenge.
 pub fn ml_verify_proof<F: PrimeField64>(
     pctx: &proofman_common::ProofCtx<F>,
     setup: &Setup<F>,
     key: &MlVerifierKey,
     words: &[u64],
-) -> ProofmanResult<Vec<F>> {
+) -> ProofmanResult<Vec<proofman_multilinear::Ext>> {
     let gc = to_goldilocks(&pctx.get_global_challenge());
     let vk = setup.get_vk();
     let proof = proofman_multilinear::verify_air(
@@ -531,7 +531,7 @@ pub fn ml_verify_proof<F: PrimeField64>(
         &ext_values_by_stage(&pctx.get_proof_values(), &key.proofvalue_stages)?,
     )
     .map_err(|e| ProofmanError::InvalidProof(format!("{}: multilinear proof rejected: {e}", setup.air_name)))?;
-    Ok(proof.airgroup_values.iter().flat_map(|v| v.value).map(|g| F::from_u64(g.as_canonical_u64())).collect())
+    Ok(proof.airgroup_values)
 }
 
 /// Test-only tampering of the first multilinear instance verified, picked by `PROOFMAN_ML_NEGTEST`:

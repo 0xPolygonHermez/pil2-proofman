@@ -16,6 +16,7 @@ extern crate alloc;
 #[macro_use]
 mod log;
 
+pub mod global;
 pub mod multilinear;
 mod univariate;
 
