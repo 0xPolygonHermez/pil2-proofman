@@ -18,32 +18,35 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use proofman_fields::{Field, Goldilocks, PrimeField64};
-use proofman_common::{load_const_pols, PolMap, ProofmanError, ProofmanResult, Setup};
-use proofman_multilinear::{AirIr, MlConstraints, MlPcs, Pcs, PcsCommitment};
+use proofman_common::{load_const_pols, ProofmanError, ProofmanResult, Setup};
+use proofman_multilinear::{AirIr, MlPcs, MlVerifierKey, Pcs, PcsCommitment};
 
-/// Cache of loaded `.mlinfo.bin` artifacts and their verifiers' constraints, keyed by (airgroup_id, air_id).
+/// Cache of loaded `.mlinfo.bin` artifacts and verifying keys (`.mlverifier.json`), keyed by (airgroup_id, air_id).
 #[derive(Default)]
 pub struct AirIrCache {
     cache: Mutex<HashMap<(usize, usize), Arc<AirIr>>>,
-    constraints: Mutex<HashMap<(usize, usize), Arc<MlConstraints>>>,
+    keys: Mutex<HashMap<(usize, usize), Arc<MlVerifierKey>>>,
 }
 
 impl AirIrCache {
-    /// The constraints the verifier evaluates (`.mlverifier.json`, resolved against the starkinfo), loaded once.
-    pub fn constraints<F: PrimeField64>(&self, setup: &Setup<F>) -> ProofmanResult<Arc<MlConstraints>> {
-        let key = (setup.airgroup_id, setup.air_id);
-        if let Some(c) = self.constraints.lock().unwrap().get(&key) {
-            return Ok(c.clone());
+    /// The air's verifying key: its starkinfo and `<AIR>.mlverifier.json`, loaded once.
+    pub fn key<F: PrimeField64>(&self, setup: &Setup<F>) -> ProofmanResult<Arc<MlVerifierKey>> {
+        let id = (setup.airgroup_id, setup.air_id);
+        if let Some(k) = self.keys.lock().unwrap().get(&id) {
+            return Ok(k.clone());
         }
-        let ir = self.get(setup)?;
-        let c = Arc::new(load_ml_constraints(setup, &ir)?);
-        self.constraints.lock().unwrap().insert(key, c.clone());
-        Ok(c)
+        let path = setup.setup_path.with_extension("mlverifier.json");
+        let bad =
+            |e: String| ProofmanError::InvalidParameters(format!("{}: {e} (regenerate the setup)", path.display()));
+        let json = std::fs::read_to_string(&path).map_err(|e| bad(e.to_string()))?;
+        let k = Arc::new(MlVerifierKey::load(&setup.stark_info, &json).map_err(|e| bad(e.to_string()))?);
+        self.keys.lock().unwrap().insert(id, k.clone());
+        Ok(k)
     }
 
     pub fn get<F: PrimeField64>(&self, setup: &Setup<F>) -> ProofmanResult<Arc<AirIr>> {
-        let key = (setup.airgroup_id, setup.air_id);
-        if let Some(ir) = self.cache.lock().unwrap().get(&key) {
+        let id = (setup.airgroup_id, setup.air_id);
+        if let Some(ir) = self.cache.lock().unwrap().get(&id) {
             return Ok(ir.clone());
         }
         let path = setup.setup_path.with_extension("mlinfo.bin");
@@ -56,62 +59,13 @@ impl AirIrCache {
         }
         let bad = |e: String| ProofmanError::InvalidParameters(format!("{}: {e}", path.display()));
         let ir = Arc::new(AirIr::load(&path).map_err(|e| bad(format!("loading: {e}")))?);
-        check_ir_matches_starkinfo(&setup.stark_info, &ir).map_err(|e| bad(format!("{e} (regenerate the setup)")))?;
-        self.cache.lock().unwrap().insert(key, ir.clone());
+        let key = self.key(setup)?;
+        if ir.shape != key.shape {
+            return Err(bad("differs from its starkinfo and mlverifier.json (regenerate the setup)".into()));
+        }
+        self.cache.lock().unwrap().insert(id, ir.clone());
         Ok(ir)
     }
-}
-
-/// What proofman reads by the starkinfo and the ML proof by the IR: value stages and custom commits.
-fn check_ir_matches_starkinfo(si: &proofman_common::StarkInfo, ir: &AirIr) -> Result<(), String> {
-    let stages = |m: Option<&[PolMap]>| m.unwrap_or(&[]).iter().map(|v| v.stage as u8).collect::<Vec<_>>();
-    if stages(si.airvalues_map.as_deref()) != ir.airvalue_stages
-        || stages(si.airgroupvalues_map.as_deref()) != ir.airgroupvalue_stages
-    {
-        return Err("air/airgroup values differ from the starkinfo".into());
-    }
-    let same_commits = si.custom_commits.len() == ir.custom_commits.len()
-        && si.custom_commits.iter().zip(&ir.custom_commits).all(|(s, c)| {
-            s.name == c.name && s.public_values.iter().map(|p| p.idx).eq(c.publics.iter().map(|&i| i as u64))
-        });
-    if !same_commits {
-        return Err("custom commits differ from the starkinfo".into());
-    }
-    Ok(())
-}
-
-/// `<AIR>.mlverifier.json` resolved against the air's starkinfo, its columns in the proof's global column order.
-fn load_ml_constraints<F: PrimeField64>(setup: &Setup<F>, ir: &AirIr) -> ProofmanResult<MlConstraints> {
-    use proofman_multilinear::{global_col, global_const_col, global_custom_col};
-    use constraint_dag::{ColRef, ColType};
-    let path = setup.setup_path.with_extension("mlverifier.json");
-    let bad = |e: String| ProofmanError::InvalidParameters(format!("{}: {e}", path.display()));
-    let json = std::fs::read_to_string(&path).map_err(|e| bad(format!("{e} (regenerate the setup)")))?;
-    let si = &setup.stark_info;
-    let tables = si.dag_lower_tables().map_err(bad)?;
-    let cm = si.cm_pols_map.as_deref().unwrap_or(&[]);
-    let col = |r: &ColRef| -> Option<(usize, u8)> {
-        match r.col {
-            ColType::Witness => {
-                let p = cm.get(r.id as usize)?;
-                let (stage, dim) = (p.stage as usize, p.dim.max(1));
-                // an extension column's slots stay inside its stage's section
-                let fits = |n: &u32| p.stage_pos + dim <= *n as u64;
-                (stage >= 1 && ir.cols_per_stage.get(stage - 1).is_some_and(fits))
-                    .then(|| (global_col(ir, stage as u8, p.stage_pos as u32), dim as u8))
-            }
-            ColType::Fixed => (r.id < ir.n_const_cols).then(|| (global_const_col(ir, r.id), 1)),
-            ColType::Custom => {
-                let c = r.commit_id? as usize;
-                let p = si.custom_commits_map.get(c)?.as_ref()?.get(r.id as usize)?;
-                (c < ir.custom_commits.len() && p.dim <= 1)
-                    .then(|| (global_custom_col(ir, c as u8, p.stage_pos as u32), 1))
-            }
-        }
-    };
-    let cons = MlConstraints::from_json(&json, tables, col).map_err(|e| bad(e.to_string()))?;
-    cons.check_matches(ir).map_err(|e| bad(e.to_string()))?;
-    Ok(cons)
 }
 
 /// Per-AIR custom-commit (e.g. ROM) fixed data: raw columns plus their PCS
@@ -153,9 +107,9 @@ impl<F: PrimeField64> MlSetupCache<F> {
         self.irs.get(setup)
     }
 
-    /// The verifier's constraints of an AIR (`.mlverifier.json`), loaded once per run.
-    pub fn constraints(&self, setup: &Setup<F>) -> ProofmanResult<Arc<MlConstraints>> {
-        self.irs.constraints(setup)
+    /// The verifying key of an AIR, loaded once per run.
+    pub fn key(&self, setup: &Setup<F>) -> ProofmanResult<Arc<MlVerifierKey>> {
+        self.irs.key(setup)
     }
 
     /// Fixed columns of an AIR, read from the `.const` file once per run.
@@ -510,6 +464,7 @@ pub fn ml_prove_instance<F: PrimeField64>(
     let (air_values, airgroup_values) = ml_instance_values(pctx, setup, &ir, instance_id)?;
     let proof = proofman_multilinear::prove_air(
         &ir,
+        &*ml.cache.key(setup)?,
         &[witness],
         &inputs.consts,
         inputs.const_matrix.as_deref(),
@@ -542,15 +497,14 @@ pub fn ml_verify_instance<F: PrimeField64>(
     ml: &MlProver<F>,
     contributed_root: [u64; 4],
 ) -> ProofmanResult<Vec<F>> {
-    let ir = ml.cache.ir(setup)?;
     // The global challenge binds the contributed root, so the proof must open that one.
     if proof.stage_roots.first().map(|r| r.map(|v| v.as_canonical_u64())) != Some(contributed_root) {
         return Err(ProofmanError::InvalidProof(format!(
             "{}: multilinear proof rejected: its stage-1 root is not the contributed one",
-            ir.name
+            setup.air_name
         )));
     }
-    ml_verify_proof(pctx, setup, &ir, &*ml.cache.constraints(setup)?, proof)
+    ml_verify_proof(pctx, setup, &*ml.cache.key(setup)?, proof)
 }
 
 /// Verify `proof` under the publics, proof values and global challenge of `pctx`; returns its
@@ -558,34 +512,33 @@ pub fn ml_verify_instance<F: PrimeField64>(
 pub fn ml_verify_proof<F: PrimeField64>(
     pctx: &proofman_common::ProofCtx<F>,
     setup: &Setup<F>,
-    ir: &AirIr,
-    cons: &MlConstraints,
+    key: &MlVerifierKey,
     proof: &proofman_multilinear::MlProof,
 ) -> ProofmanResult<Vec<F>> {
     let gc = to_goldilocks(&pctx.get_global_challenge());
     let vk = setup.get_vk();
     proofman_multilinear::verify_air(
-        ir,
-        cons,
+        key,
         proof,
         &to_goldilocks(&pctx.get_publics()),
         Some(&std::array::from_fn(|i| Goldilocks::new(vk[i]))),
         proofman_multilinear::MlSeed::Global(proofman_multilinear::Ext::from_array(&[gc[0], gc[1], gc[2]])),
-        Some(&ext_values_by_stage(&pctx.get_proof_values(), &ir.proofvalue_stages)?),
+        Some(&ext_values_by_stage(&pctx.get_proof_values(), &key.proofvalue_stages)?),
     )
-    .map_err(|e| ProofmanError::InvalidProof(format!("{}: multilinear proof rejected: {e}", ir.name)))?;
+    .map_err(|e| ProofmanError::InvalidProof(format!("{}: multilinear proof rejected: {e}", setup.air_name)))?;
     Ok(proof.airgroup_values.iter().flat_map(|v| v.value).map(|g| F::from_u64(g.as_canonical_u64())).collect())
 }
 
-/// The flat proof `words` of an instance of `ir`, under the publics and proof values of `pctx`.
+/// The flat proof `words` of an instance of `setup`'s air, under the publics and proof values of `pctx`.
 pub fn ml_proof_from_flat<F: PrimeField64>(
     pctx: &proofman_common::ProofCtx<F>,
-    ir: &AirIr,
+    setup: &Setup<F>,
+    key: &MlVerifierKey,
     words: &[u64],
 ) -> ProofmanResult<proofman_multilinear::MlProof> {
-    let proof_values = ext_values_by_stage(&pctx.get_proof_values(), &ir.proofvalue_stages)?;
-    proofman_multilinear::MlProof::from_flat(ir, words, &to_goldilocks(&pctx.get_publics()), &proof_values)
-        .map_err(|e| ProofmanError::InvalidProof(format!("{}: malformed multilinear proof: {e}", ir.name)))
+    let proof_values = ext_values_by_stage(&pctx.get_proof_values(), &key.proofvalue_stages)?;
+    proofman_multilinear::MlProof::from_flat(key, words, &to_goldilocks(&pctx.get_publics()), &proof_values)
+        .map_err(|e| ProofmanError::InvalidProof(format!("{}: malformed multilinear proof: {e}", setup.air_name)))
 }
 
 /// Test-only tampering of the first multilinear instance verified, picked by `PROOFMAN_ML_NEGTEST`:

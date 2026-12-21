@@ -496,15 +496,15 @@ pub struct BusInput {
 }
 
 impl BusInput {
-    fn new(bus: &BusIr, claims: InputClaims, mu: Ext) -> Self {
-        let (cap, nu) = bus_layout(bus);
+    fn new(n_terms: usize, claims: InputClaims, mu: Ext) -> Self {
+        let (cap, nu) = bus_layout(n_terms);
         let (u_row, u_term) = claims.point.split_at(claims.point.len() - nu);
         let c = eq_evals(u_term);
-        let pad: Ext = c[bus.terms.len()..cap].iter().copied().sum();
+        let pad: Ext = c[n_terms..cap].iter().copied().sum();
         Self {
             u_row: u_row.to_vec(),
             mu,
-            term_weights: c[..bus.terms.len()].to_vec(),
+            term_weights: c[..n_terms].to_vec(),
             target: claims.p + mu * claims.q - mu * pad,
         }
     }
@@ -523,8 +523,8 @@ impl BusInput {
 /// Row/term layout of the fraction-tree input: `index = row + t·2^n_bits` over
 /// `M = terms.len().next_power_of_two()` terms — term bits in the high
 /// variables, so the padded terms (`0/1`) are a virtual tail the prover never stores.
-pub(crate) fn bus_layout(bus: &BusIr) -> (usize, usize) {
-    let cap = bus.terms.len().next_power_of_two();
+pub(crate) fn bus_layout(n_terms: usize) -> (usize, usize) {
+    let cap = n_terms.next_power_of_two();
     (cap, cap.trailing_zeros() as usize)
 }
 
@@ -709,7 +709,7 @@ impl BusProver {
         let scalars = ScalarSource { publics, challenges, air_values, airgroup_values, proof_values };
         let leaves = BusLeaves::new(ir, bus, witness, consts, customs, &scalars);
         let (p, q) = leaves.materialize()?;
-        let tree = FractionTree::new_padded(p, q, bus_layout(bus).1 + ir.n_bits as usize)?;
+        let tree = FractionTree::new_padded(p, q, bus_layout(bus.terms.len()).1 + ir.n_bits as usize)?;
         let (s_num, s_den) =
             eval_scalar_fraction(ir, bus, publics, challenges, air_values, airgroup_values, proof_values)?;
         let (p_out, q_out) = tree.output();
@@ -720,23 +720,23 @@ impl BusProver {
     /// Run the GKR walk and draw the input-layer batching `μ`; the input claim is
     /// discharged by the fused zerocheck at `u_row`.
     pub fn prove(self, ir: &AirIr, bus: &BusIr, transcript: &mut MlTranscript) -> (BusProof, BusInput) {
-        debug_assert_eq!(self.tree.n_vars(), bus_layout(bus).1 + ir.n_bits as usize);
+        debug_assert_eq!(self.tree.n_vars(), bus_layout(bus.terms.len()).1 + ir.n_bits as usize);
         let (fractional, input_claims) = prove_fractional_sum(self.tree, transcript);
         let mu = transcript.challenge();
-        (BusProof { fractional }, BusInput::new(bus, input_claims, mu))
+        (BusProof { fractional }, BusInput::new(bus.terms.len(), input_claims, mu))
     }
 }
 
 /// Replay the GKR walk, returning the input-layer claim for the fused zerocheck.
 pub fn verify_bus_phase(
-    bus: &BusIr,
+    n_terms: usize,
     proof: &BusProof,
     n_bits: usize,
     transcript: &mut MlTranscript,
 ) -> Result<BusInput, MlError> {
-    let input_claims = verify_fractional_sum(&proof.fractional, bus_layout(bus).1 + n_bits, transcript)?;
+    let input_claims = verify_fractional_sum(&proof.fractional, bus_layout(n_terms).1 + n_bits, transcript)?;
     let mu = transcript.challenge();
-    Ok(BusInput::new(bus, input_claims, mu))
+    Ok(BusInput::new(n_terms, input_claims, mu))
 }
 
 #[cfg(test)]

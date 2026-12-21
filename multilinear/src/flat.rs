@@ -8,11 +8,10 @@ use proofman_fields::{Goldilocks, PrimeField64};
 
 use crate::error::MlError;
 use crate::hypercube::Ext;
-use crate::ir::AirIr;
-use crate::logup_gkr::{bus_layout, gkr_steps};
+use crate::vk::MlVerifierKey;
+use crate::logup_gkr::gkr_steps;
 use crate::pcs::{block_query_counts, fold_schedule, level_sizes, WhirBlock, WhirOracleOpening};
 use crate::prover::MlProof;
-use crate::zerocheck::{claim_pairs, piop_degree};
 
 /// A section of the flat proof: `dims` row-major, the last one the words of an element (3 for an extension
 /// element, 4 for a digest, 1 for a base element or a nonce).
@@ -37,9 +36,9 @@ pub struct MlProofLayout {
 }
 
 impl MlProofLayout {
-    pub fn new(ir: &AirIr) -> Result<Self, MlError> {
+    pub fn new(vk: &MlVerifierKey) -> Result<Self, MlError> {
         let mut w = Walker { mode: Mode::Layout, words: Vec::new(), pos: 0, sections: Vec::new() };
-        walk(ir, &mut empty_proof(ir, &[], &[]), &mut w)?;
+        walk(vk, &mut empty_proof(vk, &[], &[]), &mut w)?;
         Ok(Self { sections: w.sections })
     }
 
@@ -61,18 +60,23 @@ impl MlProofLayout {
 }
 
 impl MlProof {
-    /// The flat proof of `self`, an instance of `ir`; an error when its shape is not `ir`'s.
-    pub fn to_flat(&self, ir: &AirIr) -> Result<Vec<u64>, MlError> {
+    /// The flat proof of `self`, an instance of `vk`; an error when its shape is not `vk`'s.
+    pub fn to_flat(&self, vk: &MlVerifierKey) -> Result<Vec<u64>, MlError> {
         let mut w = Walker { mode: Mode::Encode, words: Vec::new(), pos: 0, sections: Vec::new() };
-        walk(ir, &mut self.clone(), &mut w)?;
+        walk(vk, &mut self.clone(), &mut w)?;
         Ok(w.words)
     }
 
-    /// The proof `words` (`to_flat`) of an instance of `ir`, with the proof's `publics` and `proof_values`.
-    pub fn from_flat(ir: &AirIr, words: &[u64], publics: &[Goldilocks], proof_values: &[Ext]) -> Result<Self, MlError> {
+    /// The proof `words` (`to_flat`) of an instance of `vk`, with the proof's `publics` and `proof_values`.
+    pub fn from_flat(
+        vk: &MlVerifierKey,
+        words: &[u64],
+        publics: &[Goldilocks],
+        proof_values: &[Ext],
+    ) -> Result<Self, MlError> {
         let mut w = Walker { mode: Mode::Decode, words: words.to_vec(), pos: 0, sections: Vec::new() };
-        let mut proof = empty_proof(ir, publics, proof_values);
-        walk(ir, &mut proof, &mut w)?;
+        let mut proof = empty_proof(vk, publics, proof_values);
+        walk(vk, &mut proof, &mut w)?;
         if w.pos != words.len() {
             return Err(MlError::Malformed(format!("flat proof of {} words, the layout {}", words.len(), w.pos)));
         }
@@ -218,13 +222,13 @@ impl Walker {
     }
 }
 
-/// An instance of `ir` with nothing proven yet: what the decoder fills.
-fn empty_proof(ir: &AirIr, publics: &[Goldilocks], proof_values: &[Ext]) -> MlProof {
+/// An instance of `vk` with nothing proven yet: what the decoder fills.
+fn empty_proof(vk: &MlVerifierKey, publics: &[Goldilocks], proof_values: &[Ext]) -> MlProof {
     let (publics, proof_values) = (publics.to_vec(), proof_values.to_vec());
     MlProof {
-        airgroup_id: ir.airgroup_id,
-        air_id: ir.air_id,
-        n_bits: ir.n_bits,
+        airgroup_id: vk.airgroup_id,
+        air_id: vk.air_id,
+        n_bits: vk.n_bits,
         publics,
         proof_values,
         ..Default::default()
@@ -232,11 +236,11 @@ fn empty_proof(ir: &AirIr, publics: &[Goldilocks], proof_values: &[Ext]) -> MlPr
 }
 
 /// The proof's sections in order, in `w`'s mode.
-fn walk(ir: &AirIr, p: &mut MlProof, w: &mut Walker) -> Result<(), MlError> {
-    let n = ir.n_bits as usize;
-    let params = &ir.params;
+fn walk(vk: &MlVerifierKey, p: &mut MlProof, w: &mut Walker) -> Result<(), MlError> {
+    let n = vk.n_bits as usize;
+    let params = &vk.params;
     let l = params.univariate_skip_bits.min(n);
-    let d = piop_degree(ir);
+    let d = vk.degree;
     let (arity, llv) = (params.hash.arity(), params.last_level_verification);
     let sib = (arity as usize - 1) * 4;
     // (path levels, last-level words) of a tree over 2^bits leaves
@@ -246,31 +250,31 @@ fn walk(ir: &AirIr, p: &mut MlProof, w: &mut Walker) -> Result<(), MlError> {
         let levels = sizes.len() - 1 - llv;
         (levels, if llv == 0 { 0 } else { sizes[levels] as usize * 4 })
     };
-    let committed = ir.cols_per_stage.iter().filter(|&&c| c > 0).map(|&c| c as usize);
-    let has_const = ir.n_const_cols > 0;
+    let committed = vk.cols_per_stage.iter().filter(|&&c| c > 0).map(|&c| c as usize);
+    let has_const = vk.n_const_cols > 0;
     // the committed matrices in the opening's order: stages, the fixed one, the custom ones
     let matrices: Vec<usize> = committed
         .clone()
-        .chain(has_const.then_some(ir.n_const_cols as usize))
-        .chain(ir.custom_commits.iter().map(|c| c.n_cols as usize))
+        .chain(has_const.then_some(vk.n_const_cols as usize))
+        .chain(vk.custom_commits.iter().map(|c| c.n_cols as usize))
         .collect();
 
-    w.sec("airgroup_values", vec![ir.airgroupvalue_stages.len(), 3], [&mut p.airgroup_values])?;
-    w.sec("air_values", vec![ir.airvalue_stages.len(), 3], [&mut p.air_values])?;
+    w.sec("airgroup_values", vec![vk.airgroupvalue_stages.len(), 3], [&mut p.airgroup_values])?;
+    w.sec("air_values", vec![vk.airvalue_stages.len(), 3], [&mut p.air_values])?;
     w.sec("stage_roots", vec![committed.count(), 4], [&mut p.stage_roots])?;
     if has_const {
         w.one("const_root", &mut p.const_root)?;
     }
-    w.sec("custom_roots", vec![ir.custom_commits.len(), 4], [&mut p.custom_roots])?;
+    w.sec("custom_roots", vec![vk.custom_commits.len(), 4], [&mut p.custom_roots])?;
 
-    if ir.bus.is_none() && p.bus.is_some() {
+    if vk.bus.is_none() && p.bus.is_some() {
         return Err(MlError::Malformed("a bus phase for an air without a bus".into()));
     }
-    if let Some(bus) = &ir.bus {
+    if let Some(bus) = &vk.bus {
         let fr = &mut w.some(&mut p.bus)?.fractional;
         w.one("gkr_p_out", &mut fr.p_out)?;
         w.one("gkr_q_out", &mut fr.q_out)?;
-        let steps = gkr_steps(bus_layout(bus).1 + n);
+        let steps = gkr_steps(bus.term_bits() + n);
         w.fit(&mut fr.layer_round_polys, steps.len(), Vec::new)?;
         w.fit(&mut fr.layer_claims, steps.len(), Vec::new)?;
         let layers = fr.layer_round_polys.iter_mut().zip(&mut fr.layer_claims);
@@ -286,10 +290,10 @@ fn walk(ir: &AirIr, p: &mut MlProof, w: &mut Walker) -> Result<(), MlError> {
     let (skip_poly, rounds) = p.zerocheck_round_polys.split_at_mut(skip);
     w.sec("zc_skip", vec![skip, d * ((1 << l) - 1) + 1, 3], skip_poly)?;
     w.sec("zc_rounds", vec![n - l, d, 3], rounds)?;
-    w.sec("claims", vec![claim_pairs(ir).len(), 3], [&mut p.claims])?;
+    w.sec("claims", vec![vk.claims.len(), 3], [&mut p.claims])?;
     w.fit(&mut p.reduction_round_polys, n, Vec::new)?;
     w.sec("reduction_rounds", vec![n, 2, 3], &mut p.reduction_round_polys)?;
-    w.sec("column_evals", vec![ir.total_cols(), 3], [&mut p.column_evals])?;
+    w.sec("column_evals", vec![vk.total_cols(), 3], [&mut p.column_evals])?;
     w.one("batching_nonce", &mut p.batching_nonce)?;
     w.one("phi_root", &mut p.phi_root)?;
 
@@ -367,11 +371,11 @@ fn walk(ir: &AirIr, p: &mut MlProof, w: &mut Walker) -> Result<(), MlError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::constraints::MlConstraints;
-    use crate::evaluator::test_air::{fib_ir, fib_trace, lookup_ir, lookup_trace};
+    use crate::evaluator::test_air::{fib_ir, fib_trace, lookup_ir, lookup_trace, test_key};
     use crate::pcs::{MlGrinding, MlParams};
     use crate::prover::{prove_air, MlSeed};
     use crate::verifier::verify_air;
+    use crate::ir::AirIr;
 
     fn params(l: usize, llv: usize) -> MlParams {
         MlParams {
@@ -391,26 +395,26 @@ mod tests {
 
     /// Flat and back is the identity, fills the layout exactly, and the decoded proof verifies.
     fn round_trip(ir: &AirIr, proof: &MlProof, publics: &[Goldilocks], seed: MlSeed) {
-        let flat = proof.to_flat(ir).unwrap();
-        let layout = MlProofLayout::new(ir).unwrap();
+        let vk = test_key(ir);
+        let flat = proof.to_flat(&vk).unwrap();
+        let layout = MlProofLayout::new(&vk).unwrap();
         assert_eq!(flat.len(), layout.words());
-        let back = MlProof::from_flat(ir, &flat, publics, &proof.proof_values).unwrap();
+        let back = MlProof::from_flat(&vk, &flat, publics, &proof.proof_values).unwrap();
         assert_eq!(bytes(&back), bytes(proof));
         let pv = Some(&proof.proof_values[..]);
-        verify_air(ir, &MlConstraints::from_ir(ir), &back, publics, None, seed, pv)
-            .expect("the decoded proof verifies");
+        verify_air(&vk, &back, publics, None, seed, pv).expect("the decoded proof verifies");
 
-        assert!(MlProof::from_flat(ir, &flat[1..], publics, &[]).is_err(), "a short proof");
+        assert!(MlProof::from_flat(&vk, &flat[1..], publics, &[]).is_err(), "a short proof");
         let (at, _) = layout.section("claims").unwrap();
         let mut bad = flat.clone();
         bad[at] = Goldilocks::ORDER_U64;
-        assert!(MlProof::from_flat(ir, &bad, publics, &[]).is_err(), "a non-canonical word");
+        assert!(MlProof::from_flat(&vk, &bad, publics, &[]).is_err(), "a non-canonical word");
         let mut long = flat.clone();
         long.push(0);
-        assert!(MlProof::from_flat(ir, &long, publics, &[]).is_err(), "a long proof");
+        assert!(MlProof::from_flat(&vk, &long, publics, &[]).is_err(), "a long proof");
         let mut short_round = proof.clone();
         short_round.reduction_round_polys[0].pop();
-        assert!(short_round.to_flat(ir).is_err(), "a proof of another shape");
+        assert!(short_round.to_flat(&vk).is_err(), "a proof of another shape");
     }
 
     #[test]
@@ -419,7 +423,9 @@ mod tests {
             let ir = fib_ir(6, params(l, llv));
             let (witness, consts, publics) = fib_trace(6);
             let seed = MlSeed::SelfContained;
-            let proof = prove_air(&ir, &witness, &consts, None, &[], None, &publics, seed, &[], &[], &[]).unwrap();
+            let proof =
+                prove_air(&ir, &test_key(&ir), &witness, &consts, None, &[], None, &publics, seed, &[], &[], &[])
+                    .unwrap();
             round_trip(&ir, &proof, &publics, seed);
         }
     }
@@ -442,8 +448,21 @@ mod tests {
             } else {
                 (vec![], vec![])
             };
-            let proof =
-                prove_air(&ir, &witness, &consts, None, &[], None, &publics, seed, &[], &[Ext::ZERO], &pv).unwrap();
+            let proof = prove_air(
+                &ir,
+                &test_key(&ir),
+                &witness,
+                &consts,
+                None,
+                &[],
+                None,
+                &publics,
+                seed,
+                &[],
+                &[Ext::ZERO],
+                &pv,
+            )
+            .unwrap();
             round_trip(&ir, &proof, &publics, seed);
         }
     }

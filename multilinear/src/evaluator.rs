@@ -342,8 +342,13 @@ pub mod test_air {
     //!   FirstRow: a − pub0 = 0, b − pub1 = 0.
     use super::*;
     use crate::pcs::MlParams;
-    use crate::ir::{Boundary, ConstraintIr, IrBuilder};
+    use crate::ir::{Boundary, ConstraintIr, IrBuilder, MlShape};
     use proofman_fields::Field;
+
+    /// `ir`'s verifying key, from the DAG of `ir` itself (a test AIR has no setup).
+    pub fn test_key(ir: &AirIr) -> crate::MlVerifierKey {
+        crate::MlVerifierKey::new(ir.shape.clone(), crate::MlConstraints::from_ir(ir)).expect("a test AIR's key")
+    }
 
     pub fn fib_ir(n_bits: u32, params: MlParams) -> AirIr {
         let mut b = IrBuilder::default();
@@ -368,18 +373,22 @@ pub mod test_air {
 
         AirIr {
             name: "FibTest".into(),
-            airgroup_id: 0,
-            air_id: 0,
-            circuit_type: 2,
-            n_bits,
-            cols_per_stage: vec![2],
-            n_const_cols: 1,
-            custom_commits: vec![],
-            n_publics: 2,
-            challenge_stages: vec![],
-            airvalue_stages: vec![],
-            airgroupvalue_stages: vec![],
-            proofvalue_stages: vec![],
+            shape: MlShape {
+                airgroup_id: 0,
+                air_id: 0,
+                circuit_type: 2,
+                n_bits,
+                cols_per_stage: vec![2],
+                n_const_cols: 1,
+                custom_commits: vec![],
+                n_publics: 2,
+                challenge_stages: vec![],
+                airvalue_stages: vec![],
+                airgroupvalue_stages: vec![],
+                proofvalue_stages: vec![],
+                opening_offsets: vec![0, 1],
+                params,
+            },
             numbers: b.numbers.clone(),
             n_temps: b.n_temps(),
             instrs: b.instrs,
@@ -390,9 +399,7 @@ pub mod test_air {
                 ConstraintIr { boundary: Boundary::FirstRow, root: c4, degree: 1 },
             ],
             max_constraint_degree: 2,
-            opening_offsets: vec![0, 1],
             bus: None,
-            params,
         }
     }
 
@@ -453,24 +460,27 @@ pub mod test_air {
 
         AirIr {
             name: "LookupTest".into(),
-            airgroup_id: 0,
-            air_id: 1,
-            circuit_type: 3,
-            n_bits,
-            cols_per_stage: vec![3],
-            n_const_cols: 1,
-            custom_commits: vec![],
-            n_publics: if with_scalar_term { 2 } else { 0 },
-            challenge_stages: vec![2],
-            airvalue_stages: vec![],
-            airgroupvalue_stages: vec![2],
-            proofvalue_stages: if with_scalar_term { vec![1] } else { vec![] },
+            shape: MlShape {
+                airgroup_id: 0,
+                air_id: 1,
+                circuit_type: 3,
+                n_bits,
+                cols_per_stage: vec![3],
+                n_const_cols: 1,
+                custom_commits: vec![],
+                n_publics: if with_scalar_term { 2 } else { 0 },
+                challenge_stages: vec![2],
+                airvalue_stages: vec![],
+                airgroupvalue_stages: vec![2],
+                proofvalue_stages: if with_scalar_term { vec![1] } else { vec![] },
+                opening_offsets: vec![0],
+                params,
+            },
             numbers: b.numbers.clone(),
             n_temps: b.n_temps(),
             instrs: b.instrs,
             constraints,
             max_constraint_degree: 1,
-            opening_offsets: vec![0],
             bus: Some(BusIr {
                 terms: vec![
                     BusTerm { num: neg_one, den: den_a, degree: 1 },
@@ -480,7 +490,6 @@ pub mod test_air {
                 result_airgroupvalue: Some(0),
                 max_term_degree: 1,
             }),
-            params,
         }
     }
 

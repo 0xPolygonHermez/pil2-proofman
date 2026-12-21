@@ -1,30 +1,57 @@
 //! The verifier's constraints: the setup's constraint DAG (`<AIR>.mlverifier.json`), checked and resolved once by
-//! the `constraint-dag` crate, then evaluated on the claimed openings. The prover keeps its compiled [`AirIr`].
+//! the `constraint-dag` crate, then evaluated on the claimed openings. The prover keeps its compiled `AirIr`.
 //!
-//! Roots, in order: the air's constraints and im roots (as [`AirIr::constraints`]), then each bus term's numerator
+//! Roots, in order: the air's constraints and im roots (as `AirIr::constraints`), then each bus term's numerator
 //! and denominator, then each scalar bus term's.
 
 use constraint_dag::{ColRef, ConstraintDag, DagBoundary, DagError, DagField, LowerCtx, LowerTables, Operand, ResolvedDag};
 use proofman_fields::Goldilocks;
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 use crate::error::MlError;
 use crate::evaluator::ext_u;
 use crate::hypercube::Ext;
-use crate::ir::{AirIr, Boundary};
+use crate::ir::{Boundary, MlShape};
+use crate::zerocheck::{kernel_index_of_boundary, KernelSpec};
 
-/// How many roots of each kind the DAG has, in root order.
+/// The LogUp-GKR bus as the verifier sees it: how many terms, and where its result goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MlBusKey {
+    pub n_terms: usize,
+    pub n_scalar_terms: usize,
+    /// Global index of the airgroup value carrying the bus result; `None` when it must be zero.
+    pub result_airgroupvalue: Option<u32>,
+}
+
+impl MlBusKey {
+    /// Variables of the fraction tree's term index.
+    pub fn term_bits(&self) -> usize {
+        crate::logup_gkr::bus_layout(self.n_terms).1
+    }
+}
+
+/// How many roots of each kind the DAG has, in root order, and the bus they belong to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MlRootLayout {
     pub n_constraints: usize,
-    pub n_bus_terms: usize,
-    pub n_scalar_terms: usize,
+    pub bus: Option<MlBusKey>,
 }
 
 impl MlRootLayout {
+    pub fn n_bus_terms(&self) -> usize {
+        self.bus.map_or(0, |b| b.n_terms)
+    }
+
+    pub fn n_scalar_terms(&self) -> usize {
+        self.bus.map_or(0, |b| b.n_scalar_terms)
+    }
+
     pub fn n_roots(&self) -> usize {
-        self.n_constraints + 2 * (self.n_bus_terms + self.n_scalar_terms)
+        self.n_constraints + 2 * (self.n_bus_terms() + self.n_scalar_terms())
     }
 
     /// The roots of bus term `t`'s numerator and denominator.
@@ -35,7 +62,7 @@ impl MlRootLayout {
 
     /// The roots of scalar bus term `t`'s numerator and denominator.
     pub fn scalar_term(&self, t: usize) -> (usize, usize) {
-        let r = self.n_constraints + 2 * (self.n_bus_terms + t);
+        let r = self.n_constraints + 2 * (self.n_bus_terms() + t);
         (r, r + 1)
     }
 }
@@ -63,7 +90,7 @@ pub struct MlScalars<'a> {
 }
 
 /// An air's constraint DAG, resolved; only [`MlConstraints::new`] builds one.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MlConstraints {
     dag: ResolvedDag<Leaf>,
     boundaries: Vec<Boundary>,
@@ -129,15 +156,13 @@ impl MlConstraints {
         Ok(Self { dag, boundaries, layout })
     }
 
-    /// The DAG of `json` (`<AIR>.mlverifier.json`: `constraintDag` and `rootLayout`) resolved as [`Self::new`].
-    pub fn from_json(
-        json: &str,
+    /// The DAG of an `<AIR>.mlverifier.json` value (`constraintDag` and `rootLayout`) resolved as [`Self::new`].
+    pub fn from_value(
+        v: &serde_json::Value,
         tables: LowerTables,
         col: impl Fn(&ColRef) -> Option<(usize, u8)>,
     ) -> Result<Self, MlError> {
-        let v: serde_json::Value =
-            serde_json::from_str(json).map_err(|e| MlError::Malformed(format!("mlverifier: {e}")))?;
-        let dag = ConstraintDag::from_verifierinfo(&v, DagField::Goldilocks)
+        let dag = ConstraintDag::from_verifierinfo(v, DagField::Goldilocks)
             .map_err(|e| MlError::Malformed(format!("constraint DAG: {e:?}")))?;
         let layout = serde_json::from_value(v["rootLayout"].clone())
             .map_err(|e| MlError::Malformed(format!("mlverifier rootLayout: {e}")))?;
@@ -153,18 +178,72 @@ impl MlConstraints {
         self.boundaries[t]
     }
 
-    /// The DAG describes `ir`'s system: the same constraints, boundaries and bus terms.
-    pub fn check_matches(&self, ir: &AirIr) -> Result<(), MlError> {
-        let l = &self.layout;
-        let (n_bus, n_scalar) = ir.bus.as_ref().map_or((0, 0), |b| (b.terms.len(), b.scalar_terms.len()));
-        let same = l.n_constraints == ir.constraints.len()
-            && l.n_bus_terms == n_bus
-            && l.n_scalar_terms == n_scalar
-            && self.boundaries.iter().zip(&ir.constraints).all(|(b, c)| *b == c.boundary);
-        if !same {
-            return Err(MlError::Malformed("the constraint DAG does not describe the AIR".into()));
+    /// Whether some constraint holds at that boundary.
+    pub fn has_boundary(&self, b: Boundary) -> bool {
+        self.boundaries.contains(&b)
+    }
+
+    /// Round degree of the fused zerocheck + bus-input sumcheck: every-row constraints and bus terms, at least 1.
+    #[allow(clippy::suspicious_arithmetic_impl)] // degrees add as max and multiply as sum
+    pub fn degree(&self) -> usize {
+        #[derive(Clone, Copy)]
+        struct Deg(usize);
+        impl std::ops::Add for Deg {
+            type Output = Deg;
+            fn add(self, o: Deg) -> Deg {
+                Deg(self.0.max(o.0))
+            }
         }
-        Ok(())
+        impl std::ops::Sub for Deg {
+            type Output = Deg;
+            fn sub(self, o: Deg) -> Deg {
+                self + o
+            }
+        }
+        impl std::ops::Mul for Deg {
+            type Output = Deg;
+            fn mul(self, o: Deg) -> Deg {
+                Deg(self.0 + o.0)
+            }
+        }
+        impl std::ops::Neg for Deg {
+            type Output = Deg;
+            fn neg(self) -> Deg {
+                self
+            }
+        }
+        let l = &self.layout;
+        let every_row = (0..l.n_constraints).filter(|&t| self.boundaries[t] == Boundary::EveryRow);
+        let bus = (0..l.n_bus_terms()).flat_map(|t| <[usize; 2]>::from(l.bus_term(t)));
+        let roots: Vec<usize> = every_row.chain(bus).collect();
+        let degs = self.dag.eval_roots_at(&roots, |l| Some(Deg(matches!(l, Leaf::Col { .. }) as usize)));
+        degs.expect("every leaf has a degree").into_iter().map(|d| d.0).max().unwrap_or(0).max(1)
+    }
+
+    /// The `(column, kernel)` claims a proof sends, kernel-major then by column (the multilinear evMap): every column
+    /// slot each root reads at its offset's kernel, and each boundary constraint's at its corner.
+    pub fn claims(&self, kernels: &[KernelSpec], shape: &MlShape) -> Result<Vec<(usize, usize)>, MlError> {
+        let rotation = |offset: i32| kernels.iter().position(|k| *k == KernelSpec::Rot(offset));
+        let mut set = BTreeSet::new();
+        let mut add = |roots: &[usize], kernel: &dyn Fn(i32) -> Option<usize>| -> Result<(), MlError> {
+            for l in self.dag.cone_leaves(roots).expect("roots in range") {
+                if let Leaf::Col { col, offset, dim } = *l {
+                    let k =
+                        kernel(offset).ok_or_else(|| MlError::Malformed(format!("no kernel opens offset {offset}")))?;
+                    set.extend((col..col + dim as usize).map(|c| (k, c)));
+                }
+            }
+            Ok(())
+        };
+        add(&(0..self.dag.n_roots()).collect::<Vec<_>>(), &rotation)?;
+        for b in [Boundary::FirstRow, Boundary::LastRow] {
+            let roots: Vec<usize> = (0..self.layout.n_constraints).filter(|&t| self.boundaries[t] == b).collect();
+            if !roots.is_empty() {
+                let k = kernel_index_of_boundary(shape, kernels, b);
+                add(&roots, &|_| Some(k))?;
+            }
+        }
+        Ok(set.into_iter().map(|(k, c)| (c, k)).collect())
     }
 
     /// The values of roots `which`, `col(slot, offset)` reading a base slot's claimed opening (an extension column is
@@ -329,8 +408,11 @@ pub mod from_ir {
             };
             let layout = MlRootLayout {
                 n_constraints: ir.constraints.len(),
-                n_bus_terms: terms.len(),
-                n_scalar_terms: scalars.len(),
+                bus: ir.bus.as_ref().map(|x| super::MlBusKey {
+                    n_terms: x.terms.len(),
+                    n_scalar_terms: x.scalar_terms.len(),
+                    result_airgroupvalue: x.result_airgroupvalue,
+                }),
             };
             let dims = b.dims;
             MlConstraints::new(&dag, layout, tables, |r| {

@@ -493,8 +493,8 @@ fn transcript_hashes(geom: &VerifierGeometry, family: HashFamily) -> u64 {
 /// Hashes the multilinear verifier (`verify_air` + WHIR) performs for one air proved inside a
 /// vadcop proof (global seed). Replays `proofman_multilinear`'s verifier: `leaf`/`merkle` are the
 /// committed matrices, `fri` is Φ and the WHIR fold oracles, `grinding` every proof-of-work check.
-pub fn ml_verifier_hashes(ir: &proofman_multilinear::AirIr) -> HashCounts {
-    ml_verifier_hashes_with(ir, &MlOpening::CommittedPhi)
+pub fn ml_verifier_hashes(key: &proofman_multilinear::MlVerifierKey) -> HashCounts {
+    ml_verifier_hashes_with(key, &MlOpening::CommittedPhi)
 }
 
 /// How block 1 of the WHIR opening reads the batched column Φ.
@@ -509,17 +509,17 @@ pub enum MlOpening {
     Stacked { s: u32, params: proofman_multilinear::MlParams },
 }
 
-pub fn ml_verifier_hashes_with(ir: &proofman_multilinear::AirIr, opening: &MlOpening) -> HashCounts {
-    use proofman_multilinear::{claim_pairs, MlHashFamily};
+pub fn ml_verifier_hashes_with(key: &proofman_multilinear::MlVerifierKey, opening: &MlOpening) -> HashCounts {
+    use proofman_multilinear::MlHashFamily;
     let (s, p) = match opening {
         MlOpening::Stacked { s, params } => (*s as u64, params),
-        _ => (0, &ir.params),
+        _ => (0, &key.params),
     };
     let (family, arity) = match p.hash {
         MlHashFamily::Blake3 => (HashFamily::Blake3, 2),
     };
     let llv = p.last_level_verification as u64;
-    let n_piop = ir.n_bits as u64;
+    let n_piop = key.n_bits as u64;
     // WHIR runs over the (stacked) committed height.
     let n = n_piop + s;
     let n0 = n + p.log_blowup as u64;
@@ -537,18 +537,18 @@ pub fn ml_verifier_hashes_with(ir: &proofman_multilinear::AirIr, opening: &MlOpe
 
     // ── PIOP transcript ──
     t.put(ext); // global challenge
-    for _ in ir.challenge_stages.iter().filter(|&&s| s == 2) {
+    for _ in key.challenge_stages.iter().filter(|&&s| s == 2) {
         t.get_field();
     }
     t.put(1); // circuit type
-    t.put(DIGEST_SIZE * ir.custom_commits.len() as u64);
+    t.put(DIGEST_SIZE * key.custom_commits.len() as u64);
     // Later stage roots are not absorbed by the runtime yet; a sound multi-stage verifier would.
-    t.put(DIGEST_SIZE * (ir.n_stages() as u64).saturating_sub(1));
-    t.put(ext * ir.airvalue_stages.iter().filter(|&&s| s > 1).count() as u64);
-    t.put(ext * ir.airgroupvalue_stages.len() as u64);
+    t.put(DIGEST_SIZE * (key.n_stages() as u64).saturating_sub(1));
+    t.put(ext * key.airvalue_stages.iter().filter(|&&s| s > 1).count() as u64);
+    t.put(ext * key.airgroupvalue_stages.len() as u64);
     // The GKR walk runs first; its row point is the zerocheck's r.
-    if let Some(bus) = &ir.bus {
-        let cap = bus.terms.len().next_power_of_two() as u64;
+    if let Some(bus) = &key.bus {
+        let cap = bus.n_terms.next_power_of_two() as u64;
         let k = cap.trailing_zeros() as u64 + n_piop;
         t.put(2 * ext);
         for (j, a) in proofman_multilinear::gkr_steps(k as usize) {
@@ -571,7 +571,7 @@ pub fn ml_verifier_hashes_with(ir: &proofman_multilinear::AirIr, opening: &MlOpe
             t.get_field(); // r, alpha
         }
     }
-    let d = proofman_multilinear::piop_degree(ir) as u64;
+    let d = key.degree as u64;
     let l = p.univariate_skip_bits as u64;
     if l > 0 {
         t.put(ext * (d * ((1 << l) - 1) + 1));
@@ -581,13 +581,13 @@ pub fn ml_verifier_hashes_with(ir: &proofman_multilinear::AirIr, opening: &MlOpe
         t.put(ext * d);
         t.get_field();
     }
-    t.put(ext * claim_pairs(ir).len() as u64);
+    t.put(ext * key.claims.len() as u64);
     t.get_field(); // gamma
     for _ in 0..n {
         t.put(2 * ext);
         t.get_field();
     }
-    t.put(ext * ir.total_cols() as u64); // column values at u
+    t.put(ext * key.total_cols() as u64); // column values at u
     grind(&mut t, &mut counts.grinding, p.grinding.batching);
     t.get_field(); // delta
     let committed_phi = matches!(opening, MlOpening::CommittedPhi);
@@ -596,11 +596,11 @@ pub fn ml_verifier_hashes_with(ir: &proofman_multilinear::AirIr, opening: &MlOpe
     }
 
     // ── WHIR ──
-    let mut widths: Vec<u64> = ir.cols_per_stage.iter().filter(|&&c| c > 0).map(|&c| c as u64).collect();
-    if ir.n_const_cols > 0 {
-        widths.push(ir.n_const_cols as u64);
+    let mut widths: Vec<u64> = key.cols_per_stage.iter().filter(|&&c| c > 0).map(|&c| c as u64).collect();
+    if key.n_const_cols > 0 {
+        widths.push(key.n_const_cols as u64);
     }
-    widths.extend(ir.custom_commits.iter().map(|c| c.n_cols as u64));
+    widths.extend(key.custom_commits.iter().map(|c| c.n_cols as u64));
     if s > 0 {
         widths = widths.iter().map(|&w| w.div_ceil(1 << s)).collect();
     }
@@ -676,11 +676,10 @@ pub fn ml_verifier_hashes_with(ir: &proofman_multilinear::AirIr, opening: &MlOpe
     counts
 }
 
-/// Claims a multilinear proof sends ([`claim_pairs`](proofman_multilinear::claim_pairs)) against
-/// the dense `total_cols × kernels` matrix.
-pub fn ml_claim_counts(ir: &proofman_multilinear::AirIr) -> (u64, u64) {
-    let dense = ir.total_cols() as u64 * proofman_multilinear::build_kernels(ir).len() as u64;
-    (dense, proofman_multilinear::claim_pairs(ir).len() as u64)
+/// Claims a multilinear proof sends against the dense `total_cols × kernels` matrix.
+pub fn ml_claim_counts(key: &proofman_multilinear::MlVerifierKey) -> (u64, u64) {
+    let dense = key.total_cols() as u64 * key.kernels().len() as u64;
+    (dense, key.claims.len() as u64)
 }
 
 /// Blocks the recursive1 verifying this air needs, against what the pinned recursion holds: one

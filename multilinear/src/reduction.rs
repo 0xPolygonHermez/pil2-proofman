@@ -23,7 +23,7 @@ pub(crate) struct SparseReduction<'a> {
 }
 
 impl<'a> SparseReduction<'a> {
-    /// `pairs` in [`claim_pairs`](crate::zerocheck::claim_pairs) (kernel-major) order, `coeffs[k]`
+    /// `pairs` in the verifying key's claim (kernel-major) order, `coeffs[k]`
     /// weighting pair `k`.
     pub(crate) fn new(
         cols: &'a [&'a [Goldilocks]],

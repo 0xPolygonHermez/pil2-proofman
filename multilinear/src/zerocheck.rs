@@ -9,12 +9,12 @@
 //!
 //! where `α` and `r` are random challenges.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use crate::eq::{d_subgroup, eq_evals, lagrange_d};
-use crate::evaluator::{cone_instrs, LeafSource, LeafVal, Program, Val};
+use crate::evaluator::{LeafSource, LeafVal, Program, Val};
 use crate::hypercube::{fold_mle, Ext};
-use crate::ir::{AirIr, Boundary, Op, Operand, SrcKind};
+use crate::ir::{AirIr, Boundary, MlShape, Operand, SrcKind};
 use crate::sumcheck::{lagrange_eval, SumcheckOracle};
 use proofman_fields::{Field, Goldilocks, PrimeField64};
 
@@ -51,7 +51,7 @@ pub fn referenced_leaves(ir: &AirIr) -> HashSet<(SrcKind, u32, i32)> {
 
 /// Global column order used everywhere (commitments, claims matrix, batching):
 /// stage-1 witness columns, stage-2 witness columns, …, then const columns.
-pub fn global_col(ir: &AirIr, stage: u8, col: u32) -> usize {
+pub fn global_col(ir: &MlShape, stage: u8, col: u32) -> usize {
     let mut base = 0usize;
     for s in 0..(stage as usize - 1) {
         base += ir.cols_per_stage[s] as usize;
@@ -59,11 +59,11 @@ pub fn global_col(ir: &AirIr, stage: u8, col: u32) -> usize {
     base + col as usize
 }
 
-pub fn global_const_col(ir: &AirIr, col: u32) -> usize {
+pub fn global_const_col(ir: &MlShape, col: u32) -> usize {
     ir.total_witness_cols() + col as usize
 }
 
-pub fn global_custom_col(ir: &AirIr, commit: u8, col: u32) -> usize {
+pub fn global_custom_col(ir: &MlShape, commit: u8, col: u32) -> usize {
     let mut base = ir.total_witness_cols() + ir.n_const_cols as usize;
     for c in 0..commit as usize {
         base += ir.custom_commits[c].n_cols as usize;
@@ -82,64 +82,19 @@ pub enum KernelSpec {
     Point(u64),
 }
 
-pub fn build_kernels(ir: &AirIr) -> Vec<KernelSpec> {
-    let n_rows = 1u64 << ir.n_bits;
-    let mut kernels: Vec<KernelSpec> = ir.opening_offsets.iter().map(|&s| KernelSpec::Rot(s)).collect();
-    if ir.constraints.iter().any(|c| c.boundary == Boundary::FirstRow) {
+/// One rotation kernel per opening offset, then the corners the boundary constraints use.
+pub fn kernels(shape: &MlShape, first_row: bool, last_row: bool) -> Vec<KernelSpec> {
+    let mut kernels: Vec<KernelSpec> = shape.opening_offsets.iter().map(|&s| KernelSpec::Rot(s)).collect();
+    if first_row {
         kernels.push(KernelSpec::Point(0));
     }
-    if ir.constraints.iter().any(|c| c.boundary == Boundary::LastRow) {
-        kernels.push(KernelSpec::Point(n_rows - 1));
+    if last_row {
+        kernels.push(KernelSpec::Point((1u64 << shape.n_bits) - 1));
     }
     kernels
 }
 
-/// Global column of a column operand; `None` for every other operand kind.
-fn leaf_col(ir: &AirIr, kind: SrcKind, idx: u32) -> Option<usize> {
-    match kind {
-        SrcKind::Witness { stage } => Some(global_col(ir, stage, idx)),
-        SrcKind::Const => Some(global_const_col(ir, idx)),
-        SrcKind::Custom { commit } => Some(global_custom_col(ir, commit, idx)),
-        _ => None,
-    }
-}
-
-/// Column slots of every column leaf in `root`'s dependency cone.
-fn cone_cols(ir: &AirIr, root: &Operand, out: &mut BTreeSet<usize>) {
-    let mut add = |op: &Operand| {
-        if let Some(c) = leaf_col(ir, op.kind, op.idx) {
-            out.extend(c..c + op.dim as usize);
-        }
-    };
-    add(root);
-    for i in cone_instrs(ir, [root]) {
-        let instr = &ir.instrs[i];
-        add(&instr.a);
-        if instr.op != Op::Neg {
-            add(&instr.b);
-        }
-    }
-}
-
-/// The `(column, kernel)` claims a proof sends, kernel-major then by column: every leaf the
-/// zerocheck and bus read at its offset, and each boundary constraint's cone at its corner.
-pub fn claim_pairs(ir: &AirIr) -> Vec<(usize, usize)> {
-    let kernels = build_kernels(ir);
-    let mut set = BTreeSet::new();
-    for (kind, idx, off) in referenced_leaves(ir) {
-        let col = leaf_col(ir, kind, idx).expect("referenced leaves are columns");
-        set.insert((kernel_index_of_offset(ir, off), col));
-    }
-    for c in ir.constraints.iter().filter(|c| c.boundary != Boundary::EveryRow) {
-        let k = kernel_index_of_boundary(ir, &kernels, c.boundary);
-        let mut cols = BTreeSet::new();
-        cone_cols(ir, &c.root, &mut cols);
-        set.extend(cols.into_iter().map(|col| (k, col)));
-    }
-    set.into_iter().map(|(k, col)| (col, k)).collect()
-}
-
-/// Position of each `(column, kernel)` claim in [`claim_pairs`] order.
+/// Position of each `(column, kernel)` claim in the key's claim order.
 pub struct ClaimIndex {
     n_kernels: usize,
     slot: Vec<u32>,
@@ -154,7 +109,7 @@ impl ClaimIndex {
         Self { n_kernels, slot }
     }
 
-    /// The claim's position, `None` for a pair [`claim_pairs`] does not list.
+    /// The claim's position, `None` for an unclaimed pair.
     pub fn find(&self, col: usize, kernel: usize) -> Option<usize> {
         if kernel >= self.n_kernels {
             return None;
@@ -163,19 +118,8 @@ impl ClaimIndex {
     }
 }
 
-/// Round degree of the fused zerocheck + bus-input sumcheck.
-pub fn piop_degree(ir: &AirIr) -> usize {
-    let d = ir.max_constraint_degree as usize;
-    ir.bus.as_ref().map_or(d, |b| d.max((b.max_term_degree as usize).max(1)))
-}
-
-/// Index of the kernel discharging offset-`s` claims.
-pub fn kernel_index_of_offset(ir: &AirIr, offset: i32) -> usize {
-    ir.offset_index(offset).expect("offset not in opening_offsets")
-}
-
 /// Index of the corner kernel for a boundary.
-pub fn kernel_index_of_boundary(ir: &AirIr, kernels: &[KernelSpec], boundary: Boundary) -> usize {
+pub fn kernel_index_of_boundary(ir: &MlShape, kernels: &[KernelSpec], boundary: Boundary) -> usize {
     let n_rows = 1u64 << ir.n_bits;
     let row = match boundary {
         Boundary::FirstRow => 0,
@@ -187,11 +131,11 @@ pub fn kernel_index_of_boundary(ir: &AirIr, kernels: &[KernelSpec], boundary: Bo
 
 /// Batching weights: `alphas[t] = α^k` for the k-th `EveryRow` constraint,
 /// zero for boundary constraints (they are checked at corners instead).
-pub fn constraint_weights(ir: &AirIr, alpha: Ext) -> Vec<Ext> {
-    let mut w = Vec::with_capacity(ir.constraints.len());
+pub fn constraint_weights(boundaries: impl IntoIterator<Item = Boundary>, alpha: Ext) -> Vec<Ext> {
+    let mut w = Vec::new();
     let mut cur = Ext::ONE;
-    for c in &ir.constraints {
-        if c.boundary == Boundary::EveryRow {
+    for b in boundaries {
+        if b == Boundary::EveryRow {
             w.push(cur);
             cur *= alpha;
         } else {
@@ -290,7 +234,7 @@ impl<'a> ZerocheckOracle<'a> {
     pub fn constraint_roots(ir: &AirIr, alpha: Ext) -> Vec<(Operand, Ext)> {
         ir.constraints
             .iter()
-            .zip(constraint_weights(ir, alpha))
+            .zip(constraint_weights(ir.constraints.iter().map(|c| c.boundary), alpha))
             .filter(|(_, w)| !w.is_zero())
             .map(|(c, w)| (c.root, w))
             .collect()

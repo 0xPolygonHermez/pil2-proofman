@@ -9,12 +9,13 @@ use crate::pcs::{MlPcs, Pcs};
 use crate::eq::{eq_evals, skip_kernel_table};
 use crate::error::MlError;
 use crate::hypercube::{dot_base_ext, dot_base_ext_rotated, Ext};
-use crate::ir::AirIr;
+use crate::ir::{AirIr, MlShape};
 use crate::logup_gkr::{BusProof, BusProver};
 use crate::reduction::{SparseReduction, REDUCTION_STREAM_ROUNDS};
 use crate::sumcheck::SumcheckOracle;
 use crate::transcript::MlTranscript;
-use crate::zerocheck::{build_kernels, claim_pairs, piop_degree, KernelSpec, ZerocheckOracle};
+use crate::vk::MlVerifierKey;
+use crate::zerocheck::{KernelSpec, ZerocheckOracle};
 
 /// A multilinear STARK proof for one AIR instance.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -35,7 +36,7 @@ pub struct MlProof {
     pub zerocheck_round_polys: Vec<Vec<Ext>>,
     /// The LogUp-GKR bus phase (present iff the AIR was compiled with a bus).
     pub bus: Option<BusProof>,
-    /// Claimed weighted-sum openings, one per [`claim_pairs`] entry.
+    /// Claimed weighted-sum openings, one per verifying-key claim.
     pub claims: Vec<Ext>,
     /// Opening-reduction round polynomials.
     pub reduction_round_polys: Vec<Vec<Ext>>,
@@ -85,6 +86,7 @@ impl MlProof {
 #[allow(clippy::too_many_arguments)]
 pub fn prove_air(
     ir: &AirIr,
+    vk: &MlVerifierKey,
     witness: &[Vec<Vec<Goldilocks>>],
     consts: &[Vec<Goldilocks>],
     const_matrix: Option<&PcsCommitment>,
@@ -96,6 +98,9 @@ pub fn prove_air(
     airgroup_values: &[Ext],
     proof_values: &[Ext],
 ) -> Result<MlProof, MlError> {
+    if ir.shape != vk.shape {
+        return Err(MlError::Malformed(format!("{}: the prover's IR is not the verifying key's AIR", ir.name)));
+    }
     // The challenges come from the transcript, so no stage can follow them.
     if ir.n_stages() != 1 || witness.len() != 1 {
         return Err(MlError::Unsupported(format!("{} witness stages; only stage 1 is proven", ir.n_stages())));
@@ -297,7 +302,7 @@ pub fn prove_air(
         proof_values,
         &r,
         ZerocheckOracle::constraint_roots(ir, alpha),
-        piop_degree(ir),
+        vk.degree,
         l,
     );
     if let (Some(bus), Some(b)) = (&ir.bus, &bus_input) {
@@ -334,13 +339,13 @@ pub fn prove_air(
 
     // Every rotation kernel is the base skip kernel shifted, K_s[b] = K_0[(b − s) mod 2^m], so only
     // K_0 is built; corner kernels are unit vectors.
-    let kernels = build_kernels(ir);
+    let kernels = vk.kernels();
     let k0 = skip_kernel_table(l, skip_gamma, &lambda_x);
     let all_cols: Vec<&[Goldilocks]> = columns.concat();
 
     // Only the (column, kernel) pairs the constraints and the bus read are claimed.
-    let pairs = claim_pairs(ir);
-    let claims: Vec<Ext> = crate::par::map_slice(&pairs, |&(col, k)| match kernels[k] {
+    let pairs = &vk.claims;
+    let claims: Vec<Ext> = crate::par::map_slice(pairs, |&(col, k)| match kernels[k] {
         KernelSpec::Point(row) => Ext::from_base(all_cols[col][row as usize]),
         KernelSpec::Rot(s) => dot_base_ext_rotated(all_cols[col], &k0, s as i64),
     });
@@ -348,7 +353,7 @@ pub fn prove_air(
 
     // One sumcheck reduces every claim to the columns' values at a shared point `u`.
     let gamma = transcript.challenge();
-    let reduction = SparseReduction::new(&all_cols, &k0, &kernels, &pairs, &powers(gamma, pairs.len()));
+    let reduction = SparseReduction::new(&all_cols, &k0, &kernels, pairs, &powers(gamma, pairs.len()));
     let (reduction_round_polys, u) = reduction.prove(&mut transcript, REDUCTION_STREAM_ROUNDS);
     let eq_u = eq_evals(&u);
     let column_evals: Vec<Ext> = crate::par::map_slice(&all_cols, |col| dot_base_ext(col, &eq_u));
@@ -398,7 +403,7 @@ pub fn prove_air(
 /// and those challenges in `challenge_stages` order (zero for the other stages).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn start_transcript(
-    ir: &AirIr,
+    ir: &MlShape,
     seed: MlSeed,
     const_root: Option<&[Goldilocks; 4]>,
     custom_roots: &[[Goldilocks; 4]],
@@ -437,7 +442,7 @@ pub(crate) fn start_transcript(
 }
 
 /// The values no seed binds: air values past stage 1 and every airgroup value (the bus result).
-pub(crate) fn absorb_late_values(t: &mut MlTranscript, ir: &AirIr, air_values: &[Ext], airgroup_values: &[Ext]) {
+pub(crate) fn absorb_late_values(t: &mut MlTranscript, ir: &MlShape, air_values: &[Ext], airgroup_values: &[Ext]) {
     absorb_by_stage(t, &ir.airvalue_stages, air_values, |st| st > 1);
     absorb_by_stage(t, &ir.airgroupvalue_stages, airgroup_values, |_| true);
 }
@@ -451,14 +456,14 @@ fn absorb_by_stage(t: &mut MlTranscript, stages: &[u8], values: &[Ext], keep: im
 }
 
 /// The stage-2 challenges an instance derives from `global_challenge` (proofman's `set_global_challenge`).
-pub fn stage2_challenges(ir: &AirIr, global_challenge: Ext) -> Vec<Ext> {
+pub fn stage2_challenges(ir: &MlShape, global_challenge: Ext) -> Vec<Ext> {
     start_transcript(ir, MlSeed::Global(global_challenge), None, &[], None, &[], &[], &[]).1
 }
 
 /// Indices of the challenges the multilinear protocol actually derives:
 /// those of stages `2..=n_stages`. Later stages (quotient/evals/FRI batching)
 /// belong to the univariate protocol and stay zero.
-pub(crate) fn challenge_ids_for_stage(ir: &AirIr, stage: u8) -> impl Iterator<Item = usize> + '_ {
+pub(crate) fn challenge_ids_for_stage(ir: &MlShape, stage: u8) -> impl Iterator<Item = usize> + '_ {
     ir.challenge_stages.iter().enumerate().filter(move |&(_, &st)| st == stage).map(|(i, _)| i)
 }
 

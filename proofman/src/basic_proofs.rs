@@ -192,9 +192,10 @@ where
                 (ok, words.iter().take(n).map(|&v| F::from_u64(v)).collect())
             }
             BasicProof::Multilinear(words) => {
-                let ir = ir_cache.get(setup)?;
-                let verified = crate::ml_proof_from_flat(pctx, &ir, words)
-                    .and_then(|proof| crate::ml_verify_proof(pctx, setup, &ir, &*ir_cache.constraints(setup)?, &proof));
+                let verified = ir_cache.key(setup).and_then(|k| {
+                    crate::ml_proof_from_flat(pctx, setup, &k, words)
+                        .and_then(|p| crate::ml_verify_proof(pctx, setup, &k, &p))
+                });
                 match verified {
                     Ok(values) => (true, values),
                     Err(e) => {

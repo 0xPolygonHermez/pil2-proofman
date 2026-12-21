@@ -8,7 +8,7 @@
 
 use std::time::Instant;
 
-use proofman_multilinear::test_air::{fib_ir, fib_trace};
+use proofman_multilinear::test_air::{fib_ir, fib_trace, test_key};
 use proofman_multilinear::{prove_air, MlParams, MlSeed};
 
 fn main() {
@@ -26,9 +26,21 @@ fn main() {
         let mut best = f64::INFINITY;
         for _ in 0..reps {
             let t = Instant::now();
-            let proof =
-                prove_air(&ir, &witness, &consts, None, &[], None, &publics, MlSeed::SelfContained, &[], &[], &[])
-                    .expect("prove_air");
+            let proof = prove_air(
+                &ir,
+                &test_key(&ir),
+                &witness,
+                &consts,
+                None,
+                &[],
+                None,
+                &publics,
+                MlSeed::SelfContained,
+                &[],
+                &[],
+                &[],
+            )
+            .expect("prove_air");
             std::hint::black_box(&proof);
             best = best.min(t.elapsed().as_secs_f64() * 1e3);
         }

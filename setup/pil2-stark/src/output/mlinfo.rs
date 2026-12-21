@@ -19,8 +19,8 @@ use pil_info::core::ir::{
 use pil_info::core::layout::Layout;
 use proofman_fields::{Goldilocks, PrimeField64};
 use proofman_multilinear::{
-    claim_pairs, AirIr, Boundary, BusIr, BusTerm, ConstraintIr, Instr, MlCustomCommit, MlHashFamily, MlParams,
-    MlRootLayout, Op, Operand, SrcKind,
+    AirIr, MlBusKey, MlShape, MlVerifierKey, Boundary, BusIr, BusTerm, ConstraintIr, Instr, MlCustomCommit,
+    MlHashFamily, MlParams, MlRootLayout, Op, Operand, SrcKind,
 };
 
 use crate::proving_key::pipeline::PipelineCtx;
@@ -230,9 +230,9 @@ fn lower_bus(c: &mut Compiler) -> Result<Option<BusIr>> {
 /// `<AIR>.mlverifier.json`: the constraint DAG the verifiers evaluate (constraints and im roots, then each bus
 /// term's numerator and denominator, then each scalar term's) and its root layout.
 pub fn ml_verifier_json(cs: &ConstraintSystem, im: &ImChoice) -> Result<serde_json::Value> {
-    let (terms, scalars) = match bus_hints(cs)? {
-        Some((_, t, s)) => (t, s),
-        None => (vec![], vec![]),
+    let (marker, terms, scalars) = match bus_hints(cs)? {
+        Some((m, t, s)) => (Some(m), t, s),
+        None => (None, vec![], vec![]),
     };
     let mut extra = Vec::with_capacity(2 * (terms.len() + scalars.len()));
     for (kind, list) in [("bus", &terms), ("scalar", &scalars)] {
@@ -242,11 +242,15 @@ pub fn ml_verifier_json(cs: &ConstraintSystem, im: &ImChoice) -> Result<serde_js
         }
     }
     let dag = build_dag_with(cs, im, &extra).map_err(|e| anyhow!("constraint DAG: {e:?}"))?;
-    let layout = MlRootLayout {
-        n_constraints: cs.constraints.len() + im.exprs.len(),
-        n_bus_terms: terms.len(),
-        n_scalar_terms: scalars.len(),
+    let bus = match marker {
+        Some(m) => Some(MlBusKey {
+            n_terms: terms.len(),
+            n_scalar_terms: scalars.len(),
+            result_airgroupvalue: bus_result(cs, hint_expr(&m.fields, &m.name, "result")?)?,
+        }),
+        None => None,
     };
+    let layout = MlRootLayout { n_constraints: cs.constraints.len() + im.exprs.len(), bus };
     Ok(serde_json::json!({ "constraintDag": dag, "rootLayout": layout }))
 }
 
@@ -343,8 +347,7 @@ pub fn build_air_ir(
 
     let bus = lower_bus(&mut c)?;
 
-    Ok(AirIr {
-        name: cs.name.clone(),
+    let shape = MlShape {
         airgroup_id: ids.0 as u32,
         air_id: ids.1 as u32,
         // the same circuitType the setup gives a univariate basic air
@@ -359,28 +362,50 @@ pub fn build_air_ir(
         airvalue_stages: stages(&cs.air_values),
         airgroupvalue_stages: stages(&cs.airgroup_values),
         proofvalue_stages: stages(&cs.proof_values),
+        opening_offsets: c.offsets.into_iter().collect(),
+        params,
+    };
+    Ok(AirIr {
+        name: cs.name.clone(),
+        shape,
         numbers: c.numbers,
         n_temps: c.instrs.len() as u32,
         instrs: c.instrs,
         constraints,
         max_constraint_degree: max_degree,
-        opening_offsets: c.offsets.into_iter().collect(),
         bus,
-        params,
     })
 }
 
-/// Pipeline step after the multilinear tail: `<AIR>.mlinfo.bin` and `<AIR>.mlconst.bin`.
+/// The verifiers' `<AIR>.mlverifier.json` (without `params`) and the key it and the starkinfo `si` give, under
+/// default parameters.
+pub fn ml_verifier(
+    cs: &ConstraintSystem,
+    im: &ImChoice,
+    si: &serde_json::Value,
+) -> Result<(serde_json::Value, MlVerifierKey)> {
+    let json = ml_verifier_json(cs, im)?;
+    let si = proofman_common::StarkInfo::try_from_value(si)?;
+    let key = MlVerifierKey::resolve(&si, &json, MlParams::default())?;
+    Ok((json, key))
+}
+
+/// Pipeline step after the multilinear tail: `<AIR>.mlinfo.bin`, `<AIR>.mlverifier.json` and `<AIR>.mlconst.bin`.
 pub fn write_ml_artifacts(ctx: &mut PipelineCtx, hash: MlHashFamily) -> Result<()> {
     let (Some(sys), Some(ss)) = (&ctx.system, &ctx.stark_struct) else {
         bail!("{}: the mlinfo step runs after the multilinear tail", ctx.label);
     };
+    let label = &ctx.label;
     let mut ir = build_air_ir(&sys.cs, &sys.im, &sys.layout, ctx.air, MlParams::default())
-        .map_err(|e| anyhow!("{}: the multilinear prover cannot take it: {e}", ctx.label))?;
-    ir.params = ml_params(ss, &ir, hash)?;
+        .map_err(|e| anyhow!("{label}: the multilinear prover cannot take it: {e}"))?;
+    let (mut verifier, mut key) =
+        ml_verifier(&sys.cs, &sys.im, &ctx.pil_info()?.0).map_err(|e| anyhow!("{label}: {e}"))?;
+    key.params = ml_params(ss, &key, ml_skip_bits(&ir), hash)?;
+    ir.params = key.params.clone();
+    ensure!(ir.shape == key.shape, "{label}: the prover's IR and the starkinfo describe different AIRs");
+    verifier["params"] = serde_json::to_value(&key.params)?;
     let info_path = ctx.file("mlinfo.bin");
     ir.save(&info_path).map_err(|e| anyhow!("writing {}: {e}", info_path.display()))?;
-    let verifier = ml_verifier_json(&sys.cs, &sys.im).map_err(|e| anyhow!("{}: {e}", ctx.label))?;
     fs::write(ctx.file("mlverifier.json"), serde_json::to_string(&verifier)?)?;
     let (root, status) = write_mlconst(&ir, &ctx.file("const"), &ctx.file("mlconst.bin"))?;
     tracing::info!("{}: {status}", ctx.label);
@@ -403,8 +428,11 @@ pub const ML_SKIP_LIFT_BUDGET: u64 = 1 << 27;
 
 /// The AIR's skip bits: [`ML_SKIP_BITS`], raised (up to [`ML_MAX_SKIP_BITS`]) until the lift fits the budget.
 pub fn ml_skip_bits(ir: &AirIr) -> usize {
-    let n = ir.n_bits as usize;
-    let leaves = proofman_multilinear::referenced_leaves(ir).len() as u64;
+    ml_skip_bits_for(proofman_multilinear::referenced_leaves(ir).len() as u64, ir.n_bits as usize)
+}
+
+/// [`ml_skip_bits`] of an AIR whose zerocheck reads `leaves` column leaves over `n` variables.
+pub fn ml_skip_bits_for(leaves: u64, n: usize) -> usize {
     let mut l = ML_SKIP_BITS.min(n);
     while l < ML_MAX_SKIP_BITS.min(n) && leaves << (n - l) > ML_SKIP_LIFT_BUDGET {
         l += 1;
@@ -429,38 +457,45 @@ pub fn ml_fold_schedule(n_bits: usize, k1: usize) -> Vec<usize> {
 /// the eq(r,·) zero test, its rounds, fused with the LogUp-GKR input layer), the GKR walk, and
 /// the opening reduction (γ batching + its rounds). Schwartz–Zippel over the cubic
 /// extension; the column batching δ is the WHIR solver's.
-pub fn ml_piop_security_bits(ir: &AirIr, skip_bits: usize) -> f64 {
+pub fn ml_piop_security_bits(key: &MlVerifierKey, skip_bits: usize) -> f64 {
     let field = security::goldilocks_safe_extension_field_size();
-    let n = ir.n_bits as f64;
-    let d = proofman_multilinear::piop_degree(ir) as f64;
-    let l = skip_bits.min(ir.n_bits as usize);
-    let every_row = ir.constraints.iter().filter(|c| c.boundary == Boundary::EveryRow).count() as f64;
+    let n = key.n_bits as f64;
+    let d = key.degree as f64;
+    let l = skip_bits.min(key.n_bits as usize);
+    let cons = &key.constraints;
+    let every_row = (0..cons.layout().n_constraints).filter(|&t| cons.boundary(t) == Boundary::EveryRow).count() as f64;
     let mut err = every_row + n;
     err += if l > 0 { d * ((1u64 << l) - 1) as f64 + (n - l as f64) * (d + 1.0) } else { n * (d + 1.0) };
-    if let Some(bus) = &ir.bus {
-        let terms = (bus.terms.len().max(1)).next_power_of_two().trailing_zeros() as f64;
+    if let Some(bus) = &key.bus {
+        let terms = (bus.n_terms.max(1)).next_power_of_two().trailing_zeros() as f64;
         // Step (j, a): λ, j rounds of degree 2^a + 1 (eq included), a μ's; then the input layer's term weights and β.
         let steps = proofman_multilinear::gkr_steps((n + terms) as usize);
         err += steps.iter().map(|&(j, a)| 1.0 + (j * ((1 << a) + 1) + a) as f64).sum::<f64>();
-        err += bus.terms.len() as f64 + 1.0;
+        err += bus.n_terms as f64 + 1.0;
     }
-    let claims = claim_pairs(ir).len() as f64;
+    let claims = key.claims.len() as f64;
     err += claims + 2.0 * n;
     -(err / field).log2()
 }
 
 /// The AIR's multilinear parameters, with the `k₁` (1..=`ML_FOLD_BITS`) whose proof the
 /// recursive verifier hashes least; ties go to the larger `k₁`.
-pub(crate) fn ml_params(stark_struct: &StarkStruct, ir: &AirIr, hash: MlHashFamily) -> Result<MlParams> {
+pub(crate) fn ml_params(
+    stark_struct: &StarkStruct,
+    key: &MlVerifierKey,
+    skip_bits: usize,
+    hash: MlHashFamily,
+) -> Result<MlParams> {
     let mut best: Option<(u64, MlParams)> = None;
     let mut last_err = None;
-    for k1 in (1..=ML_FOLD_BITS.min(ir.n_bits as usize).max(1)).rev() {
-        match ml_params_with(stark_struct, ir, hash, k1) {
+    let mut probe = key.clone();
+    for k1 in (1..=ML_FOLD_BITS.min(key.n_bits as usize).max(1)).rev() {
+        match ml_params_with(stark_struct, key, skip_bits, hash, k1) {
             Ok(params) => {
-                let probe = AirIr { params, ..ir.clone() };
+                probe.params = params;
                 let hashes = crate::verifier_hashes::ml_verifier_hashes(&probe).total();
                 if best.as_ref().is_none_or(|(h, _)| hashes < *h) {
-                    best = Some((hashes, probe.params));
+                    best = Some((hashes, probe.params.clone()));
                 }
             }
             Err(e) => last_err = Some(e),
@@ -474,14 +509,20 @@ pub(crate) fn ml_params(stark_struct: &StarkStruct, ir: &AirIr, hash: MlHashFami
 }
 
 /// [`ml_params`] for a fixed first fold `k1`.
-fn ml_params_with(stark_struct: &StarkStruct, ir: &AirIr, hash: MlHashFamily, k1: usize) -> Result<MlParams> {
+fn ml_params_with(
+    stark_struct: &StarkStruct,
+    key: &MlVerifierKey,
+    skip_bits: usize,
+    hash: MlHashFamily,
+    k1: usize,
+) -> Result<MlParams> {
     const TARGET_SECURITY_BITS: usize = 128;
     const N_OOD_SAMPLES: usize = 1;
-    let n_bits = ir.n_bits as usize;
-    let total_cols = ir.total_cols();
+    let n_bits = key.n_bits as usize;
+    let total_cols = key.total_cols();
     // The AIR's configured blowup, as its univariate setup would use it.
     let log_blowup = stark_struct.n_bits_ext - stark_struct.n_bits;
-    ensure!(log_blowup >= 1, "{}: the multilinear PCS needs a blowup of at least 2", ir.name);
+    ensure!(log_blowup >= 1, "the multilinear PCS needs a blowup of at least 2");
 
     let fold_bits = ml_fold_schedule(n_bits, k1);
     let log_final_poly_len = n_bits - fold_bits.iter().sum::<usize>();
@@ -534,14 +575,14 @@ fn ml_params_with(stark_struct: &StarkStruct, ir: &AirIr, hash: MlHashFamily, k1
             queries: solved.grinding_bits_queries.clone(),
         },
         last_level_verification: stark_struct.last_level_verification,
-        univariate_skip_bits: ml_skip_bits(ir),
+        univariate_skip_bits: skip_bits,
         target_security_bits: TARGET_SECURITY_BITS,
         n_ood_samples: N_OOD_SAMPLES,
         hash,
     };
-    let piop_bits = ml_piop_security_bits(ir, params.univariate_skip_bits);
+    let piop_bits = ml_piop_security_bits(key, params.univariate_skip_bits);
     ensure!(piop_bits >= TARGET_SECURITY_BITS as f64, "multilinear PIOP soundness {piop_bits:.1} < 128 bits");
-    tracing::debug!("{}: WHIR {pcs_bits} bits, PIOP {piop_bits:.1} bits, {:?}", ir.name, params);
+    tracing::debug!("WHIR {pcs_bits} bits, PIOP {piop_bits:.1} bits, {:?}", params);
     Ok(params)
 }
 
@@ -627,7 +668,11 @@ mod tests {
             .unwrap_or_else(|| panic!("{air_name} in pilout"));
         let ss = generate_stark_struct(&StarkSettings::default(), n_bits, HashFamily::Blake3);
         let setup = if multilinear { multilinear_setup } else { stark_setup };
-        let r = setup(&pilout, ag, ai, &ss, &Default::default(), &KeyIdentity::default()).unwrap();
+        let key = KeyIdentity {
+            circuit_type: Some(proofman_common::circuit_type_of(ag as u64, ai as u64 + 1)),
+            ..Default::default()
+        };
+        let r = setup(&pilout, ag, ai, &ss, &Default::default(), &key).unwrap();
         if multilinear {
             assert!(r.starkinfo.multilinear && r.starkinfo.q_deg == 0, "a multilinear descriptor has no quotient");
         }
@@ -638,6 +683,15 @@ mod tests {
     fn compile_air(pil: &str, air_name: &str, multilinear: bool) -> AirIr {
         let (r, ag, ai) = setup_air(pil, air_name, multilinear);
         build_air_ir(&r.cs, &r.im, &r.layout, (ag, ai), MlParams::default()).expect("build AirIr")
+    }
+
+    /// The multilinear [`setup_air`] of `air_name`: its `AirIr` and its verifying key (default parameters).
+    fn ir_and_key(pil: &str, air_name: &str) -> (AirIr, MlVerifierKey) {
+        let (r, ag, ai) = setup_air(pil, air_name, true);
+        let ir = build_air_ir(&r.cs, &r.im, &r.layout, (ag, ai), MlParams::default()).expect("build AirIr");
+        let si = serde_json::from_str(&crate::output::json::to_json_string(&r.starkinfo).unwrap()).unwrap();
+        let (_, key) = ml_verifier(&r.cs, &r.im, &si).expect("the verifying key");
+        (ir, key)
     }
 
     /// Nothing binds a stage-2 proof value before the challenges, so the setup refuses one.
@@ -655,8 +709,7 @@ mod tests {
     #[test]
     fn verifier_dag_agrees_with_the_ir() {
         use proofman_multilinear::{
-            eval_operand_cone, global_col, global_const_col, global_custom_col, Ext, LeafSource, MlConstraints,
-            MlScalars, Val,
+            eval_operand_cone, global_col, global_const_col, global_custom_col, Ext, LeafSource, MlScalars, Val,
         };
         let rnd = |a: u64, b: i64| {
             let x = (a.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (b as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9)) >> 2;
@@ -695,24 +748,9 @@ mod tests {
         for (pil, air) in
             [("simple_gkr.pil", "SimpleLeft"), ("simple_gkr.pil", "SimpleRight"), ("simple.pil", "SimpleLeft")]
         {
-            let (r, ag, ai) = setup_air(pil, air, true);
-            let ir = build_air_ir(&r.cs, &r.im, &r.layout, (ag, ai), MlParams::default()).unwrap();
-            let json = ml_verifier_json(&r.cs, &r.im).unwrap();
-            let si_json = crate::output::json::to_json_string(&r.starkinfo).unwrap();
-            let si = proofman_common::StarkInfo::try_from_value(&serde_json::from_str(&si_json).unwrap()).unwrap();
-            let cm = si.cm_pols_map.clone().unwrap_or_default();
-            let cons = MlConstraints::from_json(&json.to_string(), si.dag_lower_tables().unwrap(), |c| match c.col {
-                ColType::Witness => {
-                    cm.get(c.id as usize).map(|p| (global_col(&ir, p.stage as u8, p.stage_pos as u32), p.dim as u8))
-                }
-                ColType::Fixed => Some((global_const_col(&ir, c.id), 1)),
-                ColType::Custom => {
-                    let p = si.custom_commits_map.get(c.commit_id? as usize)?.as_ref()?.get(c.id as usize)?;
-                    Some((global_custom_col(&ir, c.commit_id? as u8, p.stage_pos as u32), 1))
-                }
-            })
-            .unwrap();
-            cons.check_matches(&ir).unwrap();
+            let (ir, key) = ir_and_key(pil, air);
+            assert_eq!(ir.shape, key.shape, "{pil} {air}: the IR's shape is the starkinfo's");
+            let cons = &key.constraints;
 
             let f = |a: u64, b: i64| rnd(a, b);
             let src = Src { ir: &ir, f: &f };
@@ -773,7 +811,11 @@ mod tests {
             assert_eq!(plain.cols_per_stage.len(), 2, "{pil}: the plain side commits gsum at stage 2");
             assert!(plain.bus.is_none(), "{pil}");
             assert_eq!(gkr.challenge_stages, plain.challenge_stages, "{pil}");
-            assert_eq!((gkr.airgroupvalue_stages, plain.airgroupvalue_stages), (vec![2], vec![2]), "{pil}");
+            assert_eq!(
+                (&gkr.airgroupvalue_stages[..], &plain.airgroupvalue_stages[..]),
+                (&[2u8][..], &[2u8][..]),
+                "{pil}"
+            );
         }
     }
 
@@ -798,12 +840,13 @@ mod tests {
     #[test]
     fn ml_params_query_schedule_follows_the_fold_schedule() {
         let settings = StarkSettings { initial_blowup_factor: Some(2), ..Default::default() };
-        let ir = compile_air("simple.pil", "SimpleLeft", true);
+        let (ir, key) = ir_and_key("simple.pil", "SimpleLeft");
         let (hash, family) = (MlHashFamily::Blake3, HashFamily::Blake3);
         for n_bits in [3u32, 8, 21, 22] {
             let ss = generate_stark_struct(&settings, n_bits as usize, family);
-            let ir = AirIr { n_bits, ..ir.clone() };
-            let p = ml_params(&ss, &ir, hash).unwrap();
+            let (mut ir, mut key) = (ir.clone(), key.clone());
+            (ir.n_bits, key.n_bits) = (n_bits, n_bits);
+            let p = ml_params(&ss, &key, ml_skip_bits(&ir), hash).unwrap();
             assert_eq!(p.log_blowup, ss.n_bits_ext - ss.n_bits, "the AIR's configured blowup");
             assert_eq!(p.whir_query_schedule.len(), p.whir_fold_schedule.len());
             assert_eq!(p.whir_fold_schedule.iter().sum::<usize>() + p.log_final_poly_len, n_bits as usize);
@@ -811,7 +854,7 @@ mod tests {
             assert!(p.whir_query_schedule.windows(2).all(|w| w[0] >= w[1]), "{:?}", p.whir_query_schedule);
             assert_eq!(p.grinding.queries.len(), p.whir_fold_schedule.len());
             assert_eq!(p.univariate_skip_bits, ml_skip_bits(&ir));
-            assert!(ml_piop_security_bits(&ir, p.univariate_skip_bits) > 150.0);
+            assert!(ml_piop_security_bits(&key, p.univariate_skip_bits) > 150.0);
         }
         assert_eq!(ml_fold_schedule(22, 4), vec![4, 4, 4, 4]);
         assert_eq!(ml_fold_schedule(21, 4), vec![4, 4, 4, 3]);
@@ -822,15 +865,20 @@ mod tests {
     #[test]
     fn ml_params_picks_the_cheapest_first_fold() {
         let settings = StarkSettings { initial_blowup_factor: Some(2), ..Default::default() };
-        let ir = compile_air("simple.pil", "SimpleLeft", true);
+        let (ir, key) = ir_and_key("simple.pil", "SimpleLeft");
         for n_bits in [8u32, 21] {
             let ss = generate_stark_struct(&settings, n_bits as usize, HashFamily::Blake3);
-            let ir = AirIr { n_bits, ..ir.clone() };
-            let cost =
-                |p: MlParams| crate::verifier_hashes::ml_verifier_hashes(&AirIr { params: p, ..ir.clone() }).total();
-            let picked = ml_params(&ss, &ir, MlHashFamily::Blake3).unwrap();
+            let (mut ir, mut key) = (ir.clone(), key.clone());
+            (ir.n_bits, key.n_bits) = (n_bits, n_bits);
+            let skip = ml_skip_bits(&ir);
+            let cost = |p: MlParams| {
+                let mut probe = key.clone();
+                probe.params = p;
+                crate::verifier_hashes::ml_verifier_hashes(&probe).total()
+            };
+            let picked = ml_params(&ss, &key, skip, MlHashFamily::Blake3).unwrap();
             let best = (1..=ML_FOLD_BITS)
-                .map(|k1| cost(ml_params_with(&ss, &ir, MlHashFamily::Blake3, k1).unwrap()))
+                .map(|k1| cost(ml_params_with(&ss, &key, skip, MlHashFamily::Blake3, k1).unwrap()))
                 .min()
                 .unwrap();
             assert_eq!(cost(picked), best);

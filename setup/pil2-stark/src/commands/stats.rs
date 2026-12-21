@@ -158,12 +158,12 @@ pub fn run_stats(opts: &StatsOptions) -> Result<()> {
                 push_im_pols_stats(&mut stats_lines, base_field, extended_field);
             }
             if opts.multilinear || gkr {
-                let (counts, ir) = ml_counts(&pilout, (ag_idx, air_idx), &stark_struct, opts.hash)?;
+                let (counts, key, leaves) = ml_counts(&pilout, (ag_idx, air_idx), &stark_struct, opts.hash)?;
                 summary_lines.push(format!(
                     "{airgroup_name} | {air_name} | ML{} | mlVerifierHashes: {} | skip bits: {}",
                     if gkr { " (GKR)" } else { "" },
                     counts.total(),
-                    ir.params.univariate_skip_bits,
+                    key.params.univariate_skip_bits,
                 ));
                 stats_lines.push(format!(
                     "Airgroup: {airgroup_name} Air: {air_name} (multilinear{})",
@@ -171,9 +171,9 @@ pub fn run_stats(opts: &StatsOptions) -> Result<()> {
                 ));
                 stats_lines.push(format!(
                     "    ML total: {:>9} | leaf: {:>8} merkle: {:>8} whir: {:>8} transcript: {:>5} grinding: {} (stage widths {:?})",
-                    counts.total(), counts.leaf, counts.merkle, counts.fri, counts.transcript, counts.grinding, ir.cols_per_stage,
+                    counts.total(), counts.leaf, counts.merkle, counts.fri, counts.transcript, counts.grinding, key.cols_per_stage,
                 ));
-                let (fiber, phi, stacked) = ml_opening_counts(&ir, &stark_struct)?;
+                let (fiber, phi, stacked) = ml_opening_counts(&key, leaves, &stark_struct)?;
                 stats_lines.push(format!(
                     "    openings: fiber {} | committed Φ {} | stacked {}",
                     fiber.total(),
@@ -186,11 +186,11 @@ pub fn run_stats(opts: &StatsOptions) -> Result<()> {
                     phi.total(),
                     stacked.map(|(s, c)| format!("{} s={s}", c.total())).unwrap_or_else(|| "-".into()),
                 ));
-                let (dense, sent) = crate::verifier_hashes::ml_claim_counts(&ir);
+                let (dense, sent) = crate::verifier_hashes::ml_claim_counts(&key);
                 stats_lines.push(format!(
                     "    claims: {sent} sent ({} offsets; dense would be {dense}), {} column values",
-                    ir.opening_offsets.len(),
-                    ir.total_cols()
+                    key.opening_offsets.len(),
+                    key.total_cols()
                 ));
             }
         }
@@ -208,29 +208,35 @@ pub fn run_stats(opts: &StatsOptions) -> Result<()> {
     Ok(())
 }
 
-/// The multilinear verifier's hashes for one air, from its multilinear setup (stage 2 included if it has one).
+/// The multilinear verifier's hashes for one air, from its multilinear setup (stage 2 included if it has one), its
+/// key and its zerocheck's column leaves.
 fn ml_counts(
     pilout: &pb::PilOut,
     air: (usize, usize),
     stark_struct: &crate::types::stark_struct::StarkStruct,
     hash: proofman_common::hash_family::HashFamily,
-) -> Result<(crate::verifier_hashes::HashCounts, proofman_multilinear::AirIr)> {
+) -> Result<(crate::verifier_hashes::HashCounts, proofman_multilinear::MlVerifierKey, u64)> {
+    use crate::output::mlinfo::{build_air_ir, ml_params, ml_skip_bits, ml_verifier};
     let prepare = PrepareOptions { im_pols_stages: false, inplace_stage_commit: true };
-    let r =
-        crate::pil::stark_setup::multilinear_setup(pilout, air.0, air.1, stark_struct, &prepare, &Default::default())?;
-    let mut ir = crate::output::mlinfo::build_air_ir(&r.cs, &r.im, &r.layout, air, Default::default())?;
-    ir.params = crate::output::mlinfo::ml_params(
-        stark_struct,
-        &ir,
-        proofman_multilinear::MlHashFamily::from_id(hash.as_str())?,
-    )?;
-    Ok((crate::verifier_hashes::ml_verifier_hashes(&ir), ir))
+    let key = crate::pil::stark_setup::KeyIdentity {
+        circuit_type: Some(proofman_common::circuit_type_of(air.0 as u64, air.1 as u64 + 1)),
+        ..Default::default()
+    };
+    let r = crate::pil::stark_setup::multilinear_setup(pilout, air.0, air.1, stark_struct, &prepare, &key)?;
+    let ir = build_air_ir(&r.cs, &r.im, &r.layout, air, Default::default())?;
+    let si = serde_json::from_str(&crate::output::json::to_json_string(&r.starkinfo)?)?;
+    let (_, mut key) = ml_verifier(&r.cs, &r.im, &si)?;
+    let hash = proofman_multilinear::MlHashFamily::from_id(hash.as_str())?;
+    key.params = ml_params(stark_struct, &key, ml_skip_bits(&ir), hash)?;
+    let leaves = proofman_multilinear::referenced_leaves(&ir).len() as u64;
+    Ok((crate::verifier_hashes::ml_verifier_hashes(&key), key, leaves))
 }
 
 /// The verifier's hashes under each block-1 layout; stacked takes the best stacking depth.
 #[allow(clippy::type_complexity)]
 fn ml_opening_counts(
-    ir: &proofman_multilinear::AirIr,
+    key: &proofman_multilinear::MlVerifierKey,
+    leaves: u64,
     stark_struct: &crate::types::stark_struct::StarkStruct,
 ) -> Result<(
     crate::verifier_hashes::HashCounts,
@@ -238,21 +244,21 @@ fn ml_opening_counts(
     Option<(u32, crate::verifier_hashes::HashCounts)>,
 )> {
     use crate::verifier_hashes::{ml_verifier_hashes_with, MlOpening};
-    let fiber = ml_verifier_hashes_with(ir, &MlOpening::Fiber);
-    let phi = ml_verifier_hashes_with(ir, &MlOpening::CommittedPhi);
-    let widths: Vec<u32> = ir
+    let fiber = ml_verifier_hashes_with(key, &MlOpening::Fiber);
+    let phi = ml_verifier_hashes_with(key, &MlOpening::CommittedPhi);
+    let widths: Vec<u32> = key
         .cols_per_stage
         .iter()
         .copied()
-        .chain([ir.n_const_cols])
-        .chain(ir.custom_commits.iter().map(|c| c.n_cols))
+        .chain([key.n_const_cols])
+        .chain(key.custom_commits.iter().map(|c| c.n_cols))
         .filter(|&c| c > 0)
         .collect();
     let max_s = widths.iter().map(|&w| w.next_power_of_two().trailing_zeros()).max().unwrap_or(0);
     let mut best: Option<(u32, crate::verifier_hashes::HashCounts)> = None;
     for s in 1..=max_s {
         let cut = |c: u32| c.div_ceil(1 << s);
-        let mut st = ir.clone();
+        let mut st = key.clone();
         st.n_bits += s;
         st.cols_per_stage = st.cols_per_stage.iter().map(|&c| cut(c)).collect();
         st.n_const_cols = cut(st.n_const_cols);
@@ -262,8 +268,9 @@ fn ml_opening_counts(
         let mut ss = stark_struct.clone();
         ss.n_bits += s as usize;
         ss.n_bits_ext += s as usize;
-        let Ok(params) = crate::output::mlinfo::ml_params(&ss, &st, ir.params.hash) else { continue };
-        let c = ml_verifier_hashes_with(ir, &MlOpening::Stacked { s, params });
+        let skip = crate::output::mlinfo::ml_skip_bits_for(leaves, st.n_bits as usize);
+        let Ok(params) = crate::output::mlinfo::ml_params(&ss, &st, skip, key.params.hash) else { continue };
+        let c = ml_verifier_hashes_with(key, &MlOpening::Stacked { s, params });
         if best.as_ref().is_none_or(|(_, b)| c.total() < b.total()) {
             best = Some((s, c));
         }

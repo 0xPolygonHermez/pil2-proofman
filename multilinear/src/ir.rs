@@ -93,7 +93,7 @@ pub struct ConstraintIr {
     pub degree: u32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MlCustomCommit {
     pub name: String,
     /// Stage-0 base columns of this commit.
@@ -133,10 +133,9 @@ pub struct BusIr {
     pub max_term_degree: u32,
 }
 
-/// Everything the multilinear prover/verifier needs to know about one AIR.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AirIr {
-    pub name: String,
+/// What the prover and the verifier both know of an AIR: its identity, shape, values and PCS parameters.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MlShape {
     pub airgroup_id: u32,
     pub air_id: u32,
     /// The air's `circuitType`, absorbed after the stage-2 challenges (`SPEC.md` §5).
@@ -160,21 +159,13 @@ pub struct AirIr {
     pub airgroupvalue_stages: Vec<u8>,
     /// Stage of each proof value, in global order.
     pub proofvalue_stages: Vec<u8>,
-    /// Pool of literal constants.
-    pub numbers: Vec<u64>,
-    pub instrs: Vec<Instr>,
-    pub n_temps: u32,
-    pub constraints: Vec<ConstraintIr>,
-    pub max_constraint_degree: u32,
     /// Distinct row offsets referenced by any constraint or bus term (always
     /// contains 0).
     pub opening_offsets: Vec<i32>,
-    /// The LogUp sum bus, when this AIR was compiled in GKR mode.
-    pub bus: Option<BusIr>,
     pub params: MlParams,
 }
 
-impl AirIr {
+impl MlShape {
     pub fn n_stages(&self) -> usize {
         self.cols_per_stage.len()
     }
@@ -194,11 +185,41 @@ impl AirIr {
     pub fn offset_index(&self, offset: i32) -> Option<usize> {
         self.opening_offsets.iter().position(|&s| s == offset)
     }
+}
 
+/// The prover's view of one AIR: its [`MlShape`] plus the compiled constraints and bus.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AirIr {
+    pub name: String,
+    pub shape: MlShape,
+    /// Pool of literal constants.
+    pub numbers: Vec<u64>,
+    pub instrs: Vec<Instr>,
+    pub n_temps: u32,
+    pub constraints: Vec<ConstraintIr>,
+    pub max_constraint_degree: u32,
+    /// The LogUp sum bus, when this AIR was compiled in GKR mode.
+    pub bus: Option<BusIr>,
+}
+
+impl std::ops::Deref for AirIr {
+    type Target = MlShape;
+    fn deref(&self) -> &MlShape {
+        &self.shape
+    }
+}
+
+impl std::ops::DerefMut for AirIr {
+    fn deref_mut(&mut self) -> &mut MlShape {
+        &mut self.shape
+    }
+}
+
+impl AirIr {
     /// Format tag prefixed to `.mlinfo.bin`. Bump whenever `AirIr`'s bincode
     /// layout changes so stale proving-key artifacts fail with a clear
     /// message instead of a decode error.
-    pub const MLINFO_MAGIC: &'static [u8; 8] = b"MLINFO05";
+    pub const MLINFO_MAGIC: &'static [u8; 8] = b"MLINFO07";
 
     pub fn save(&self, path: &std::path::Path) -> Result<(), MlError> {
         let mut bytes = Self::MLINFO_MAGIC.to_vec();

@@ -5495,11 +5495,11 @@ where
             let missing = || ProofmanError::ProofmanError(format!("no proof for instance {instance_id}"));
             let setup = self.sctx.get_setup(airgroup_id, air_id)?;
             let proof = if setup.stark_info.multilinear {
-                let ir = self.ml.cache.ir(setup)?;
+                let key = self.ml.cache.key(setup)?;
                 let proofs = self.ml.proofs.lock().unwrap();
-                let flat = proofs.get(&instance_id).ok_or_else(missing)?.to_flat(&ir);
+                let flat = proofs.get(&instance_id).ok_or_else(missing)?.to_flat(&key);
                 crate::BasicProof::Multilinear(
-                    flat.map_err(|e| ProofmanError::ProofmanError(format!("{}: {e}", ir.name)))?,
+                    flat.map_err(|e| ProofmanError::ProofmanError(format!("{}: {e}", setup.air_name)))?,
                 )
             } else {
                 let proof = self.proofs[instance_id].read().unwrap().as_ref().map(|p| p.proof.clone());

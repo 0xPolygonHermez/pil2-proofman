@@ -116,7 +116,7 @@ fn reduce_last_level(hash: MlHashFamily, last_level: &[Goldilocks]) -> [Goldiloc
 
 /// Proof-of-work bits per WHIR phase, as the setup's solver prescribes them.
 /// Missing entries are 0 (no grinding).
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MlGrinding {
     /// Before the column-batching challenge `δ`.
     pub batching: u32,
@@ -140,7 +140,7 @@ impl MlGrinding {
     }
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MlParams {
     /// Log2 of the RS blowup factor (rate = 2^-log_blowup).
     pub log_blowup: usize,

@@ -474,23 +474,7 @@ impl<L> ResolvedDag<L> {
     where
         T: Copy + Add<Output = T> + Sub<Output = T> + Mul<Output = T> + Neg<Output = T>,
     {
-        let mut need = vec![false; self.nodes.len()];
-        for &r in which {
-            need[*self.roots.get(r)? as usize] = true;
-        }
-        // children precede their parents, so one backward pass marks every cone
-        for i in (0..self.nodes.len()).rev() {
-            if need[i] {
-                match self.nodes[i] {
-                    Resolved::Add(a, b) | Resolved::Sub(a, b) | Resolved::Mul(a, b) => {
-                        need[a as usize] = true;
-                        need[b as usize] = true;
-                    }
-                    Resolved::Neg(a) => need[a as usize] = true,
-                    Resolved::Leaf(_) => {}
-                }
-            }
-        }
+        let need = self.cone(which)?;
         let mut v: Vec<Option<T>> = Vec::with_capacity(self.nodes.len());
         for (i, n) in self.nodes.iter().enumerate() {
             if !need[i] {
@@ -508,6 +492,38 @@ impl<L> ResolvedDag<L> {
             v.push(Some(x));
         }
         which.iter().map(|&r| v[self.roots[r] as usize]).collect()
+    }
+
+    /// The leaves in the cones of roots `which`, each once; `None` when an index is out of range.
+    pub fn cone_leaves(&self, which: &[usize]) -> Option<Vec<&L>> {
+        let need = self.cone(which)?;
+        let leaves = self.nodes.iter().zip(need).filter_map(|(n, k)| match n {
+            Resolved::Leaf(l) if k => Some(l),
+            _ => None,
+        });
+        Some(leaves.collect())
+    }
+
+    /// Which nodes are in the cones of roots `which`.
+    fn cone(&self, which: &[usize]) -> Option<Vec<bool>> {
+        let mut need = vec![false; self.nodes.len()];
+        for &r in which {
+            need[*self.roots.get(r)? as usize] = true;
+        }
+        // children precede their parents, so one backward pass marks every cone
+        for i in (0..self.nodes.len()).rev() {
+            if need[i] {
+                match self.nodes[i] {
+                    Resolved::Add(a, b) | Resolved::Sub(a, b) | Resolved::Mul(a, b) => {
+                        need[a as usize] = true;
+                        need[b as usize] = true;
+                    }
+                    Resolved::Neg(a) => need[a as usize] = true,
+                    Resolved::Leaf(_) => {}
+                }
+            }
+        }
+        Some(need)
     }
 
     /// The number of roots.
