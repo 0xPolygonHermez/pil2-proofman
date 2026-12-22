@@ -310,7 +310,7 @@ fn run_one_air(
                 );
                 if let Some(sp) = run.stark_structs_path {
                     let _lock = run.persist_mutex.lock().unwrap();
-                    match persist_has_compressor(sp, &item.air_name) {
+                    match persist_has_compressor(sp, airgroup_name, &item.air_name) {
                         Err(we) => tracing::warn!("Could not update starkstructs.json: {}", we),
                         Ok(()) => {
                             tracing::info!("Updated starkstructs.json: hasCompressor=true for air '{}'", item.air_name)
@@ -375,17 +375,29 @@ pub(crate) fn parse_verkey_json(path: &Path) -> Result<[String; 4]> {
     parse_root_strings(&json)
 }
 
-/// Update (or insert) `"hasCompressor": true` for `air_name` in a starkstructs JSON file.
+/// Update (or insert) `"hasCompressor": true` for the air in a starkstructs JSON file: in its nested
+/// entry when the file lists the air under its airgroup, else in the flat entry of its name.
 ///
 /// The file is rewritten atomically (write to temp then rename).
-pub(crate) fn persist_has_compressor(path: &str, air_name: &str) -> anyhow::Result<()> {
+pub(crate) fn persist_has_compressor(path: &str, airgroup_name: &str, air_name: &str) -> anyhow::Result<()> {
     use std::io::Write;
 
     let content = fs::read_to_string(path).with_context(|| format!("Cannot read starkstructs file: {}", path))?;
     let mut map: serde_json::Map<String, serde_json::Value> =
         serde_json::from_str(&content).with_context(|| format!("Cannot parse starkstructs JSON: {}", path))?;
 
-    let entry = map.entry(air_name.to_string()).or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    let nested = map.get_mut(airgroup_name).and_then(|g| g.get_mut(air_name)).filter(|a| a.is_object());
+    let entry = match nested {
+        Some(air) => air,
+        None => {
+            // The name may be taken by an airgroup entry: a setting beside its airs would turn
+            // it into a flat entry that the next setup refuses.
+            if map.get(air_name).and_then(|e| e.as_object()).is_some_and(|o| o.values().any(|v| v.is_object())) {
+                anyhow::bail!("'{}' is an airgroup entry that does not list the air '{}'", air_name, air_name);
+            }
+            map.entry(air_name.to_string()).or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()))
+        }
+    };
     if let serde_json::Value::Object(ref mut obj) = entry {
         obj.insert("hasCompressor".to_string(), serde_json::Value::Bool(true));
     }
@@ -493,6 +505,33 @@ mod tests {
         let msg = format!("{:#}", result.unwrap_err());
         assert!(msg.contains("starkinfo/verifierinfo not found"), "unexpected error: {}", msg);
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// The flag goes where the next setup reads it, and the file stays readable.
+    #[test]
+    fn persist_has_compressor_writes_the_entry_the_setup_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let persisted = |json: &str, airgroup: &str, air: &str| {
+            let file = dir.path().join("starkstructs.json");
+            std::fs::write(&file, json).unwrap();
+            persist_has_compressor(file.to_str().unwrap(), airgroup, air)?;
+            Ok::<_, anyhow::Error>(StarkStructsConfig::from_json_str(&std::fs::read_to_string(&file).unwrap())?)
+        };
+        // An air listed under its airgroup, also when both have the same name: its settings stay.
+        for (airgroup, air) in [("G", "A"), ("A", "A")] {
+            let json = format!(r#"{{ "{airgroup}": {{ "{air}": {{ "initialBlowupFactor": 2 }}, "B": {{}} }} }}"#);
+            let cfg = persisted(&json, airgroup, air).unwrap();
+            assert!(cfg.has_compressor(airgroup, air));
+            assert!(!cfg.has_compressor(airgroup, "B"));
+            assert_eq!(cfg.resolve(airgroup, air).initial_blowup_factor, Some(2));
+        }
+        // A flat entry, or none.
+        let cfg = persisted(r#"{ "A": { "initialBlowupFactor": 2 } }"#, "G", "A").unwrap();
+        assert!(cfg.has_compressor("G", "A"));
+        assert_eq!(cfg.resolve("G", "A").initial_blowup_factor, Some(2));
+        assert!(persisted(r#"{ "G": { "B": {} } }"#, "G", "A").unwrap().has_compressor("G", "A"));
+        // The name is an airgroup entry without this air: no flat entry can take the flag.
+        assert!(persisted(r#"{ "A": { "B": {} } }"#, "G", "A").is_err());
     }
 
     #[test]
