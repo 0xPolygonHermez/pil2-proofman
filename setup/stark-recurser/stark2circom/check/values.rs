@@ -50,7 +50,7 @@ pub struct Signal {
 }
 
 impl Signal {
-    fn random(name: &'static str, dims: Vec<usize>, rng: &mut Rng) -> Result<Self> {
+    pub(crate) fn random(name: &'static str, dims: Vec<usize>, rng: &mut Rng) -> Result<Self> {
         let values = (0..dims.iter().product()).map(|_| rng.element()).collect::<Result<_>>()?;
         Ok(Signal { name, dims, values })
     }

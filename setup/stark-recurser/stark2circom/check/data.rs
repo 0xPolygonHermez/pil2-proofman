@@ -22,15 +22,15 @@ pub struct KeyUse<'a> {
     pub roots: Option<(usize, usize)>,
 }
 
-fn int(x: impl TryInto<i128>) -> Val {
+pub(crate) fn int(x: impl TryInto<i128>) -> Val {
     Val::Int(x.try_into().unwrap_or(i128::MAX))
 }
 
-fn ints<T: Copy + TryInto<i128>>(v: &[T]) -> Val {
+pub(crate) fn ints<T: Copy + TryInto<i128>>(v: &[T]) -> Val {
     Val::ints(&v.iter().map(|&x| x.try_into().unwrap_or(i128::MAX)).collect::<Vec<_>>())
 }
 
-fn stages(m: &Option<Vec<PolMap>>) -> Vec<u64> {
+pub(crate) fn stages(m: &Option<Vec<PolMap>>) -> Vec<u64> {
     m.iter().flatten().map(|p| p.stage).collect()
 }
 

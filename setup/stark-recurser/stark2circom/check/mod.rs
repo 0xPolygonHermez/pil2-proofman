@@ -17,9 +17,12 @@
 //!
 //! Trusted: circom, the static library, the wasm and C++ witness generators, `constraint-dag`, the native
 //! verifier's `ProofLayout` and STIR parser, `proofman_common::deep::fri_ev_groups`.
+//!
+//! A multilinear key is checked by [`ml`] instead.
 
 pub mod data;
 pub mod deep;
+mod ml;
 pub mod proof;
 pub mod syntax;
 pub mod values;
@@ -102,15 +105,25 @@ pub struct Circuit<'a> {
 pub fn check_circuit(circom: &Circom, work_dir: &Path, circuit: &Circuit) -> Result<Vec<(String, Duration)>> {
     let mut times = Vec::new();
     let key_fns = syntax::data_functions(circuit.main, "key_")?;
+    let is_ml = |key: &Key| key.stark_info["multilinear"].as_bool() == Some(true);
+    let n_ml = circuit.keys.iter().filter(|k| is_ml(k)).count();
     let suffixes = match circuit.field {
-        Field::Goldilocks if !circuit.keys.is_empty() => syntax::roots_dispatch(circuit.main, circuit.keys.len())?,
+        Field::Goldilocks if n_ml == 0 && !circuit.keys.is_empty() => {
+            syntax::roots_dispatch(circuit.main, circuit.keys.len())?
+        }
+        // multilinear keys dispatch their roots through Ml<Pass>RootsAt, not ConstraintRootsAt
+        _ if n_ml > 0 && n_ml < circuit.keys.len() => bail!("a main verifying both multilinear and univariate keys"),
         _ => vec![String::new(); circuit.keys.len()],
     };
     for (k, (key, suffix)) in circuit.keys.iter().zip(&suffixes).enumerate() {
         let t = Instant::now();
         let name = key.verifier_file.file_name().map_or("?".into(), |n| n.to_string_lossy().into_owned());
-        check_key(circom, &work_dir.join(format!("key{k}")), circuit, k, suffix, &key_fns)
-            .with_context(|| format!("key {k} ({name})"))?;
+        let dir = work_dir.join(format!("key{k}"));
+        match is_ml(key) {
+            true => ml::check_ml_key(circom, &dir, circuit.main, key, k, &key_fns),
+            false => check_key(circom, &dir, circuit, k, suffix, &key_fns),
+        }
+        .with_context(|| format!("key {k} ({name})"))?;
         times.push((name, t.elapsed()));
     }
     let fns = syntax::data_functions(circuit.main, "vadcop_")?;
