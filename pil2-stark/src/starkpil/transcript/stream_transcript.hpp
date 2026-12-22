@@ -38,9 +38,11 @@ struct StreamTranscript
         valid = 0;
     }
 
-    // Words need not be canonical: H reduces them.
+    // Words need not be canonical: H reduces them. Absorbing nothing leaves the stream, and so
+    // the position in its XOF, as they were.
     ST_HD void absorb(const uint64_t *in, uint64_t n)
     {
+        if (n == 0) return;
         h.absorb(in, (uint32_t)n);
         valid = 0;
         offset = 0;

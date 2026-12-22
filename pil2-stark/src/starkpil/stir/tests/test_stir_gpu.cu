@@ -520,3 +520,27 @@ void checkPermutations()
 }
 } // namespace
 TEST_F(StirGpuTest, permutations_match_cpu) { checkPermutations(); }
+
+// An empty put absorbs nothing: the next challenge goes on in the XOF, it does not repeat.
+TEST_F(StirGpuTest, empty_put_keeps_the_challenge_position)
+{
+    TranscriptGL cpu;
+    cpu.put((Goldilocks::Element *)SEED, 4);
+    uint64_t want[6];
+    cpu.getField(want);
+    cpu.put((Goldilocks::Element *)SEED, 0);
+    cpu.getField(want + 3);
+    EXPECT_NE(want[0], want[3]);
+
+    TranscriptGL_GPU gpu(0);
+    DevBuf seed(4), out(6);
+    seed.up(std::vector<FE>(SEED, SEED + 4));
+    gpu.put((Goldilocks::Element *)seed.p, 4, 0);
+    gpu.getField((uint64_t *)out.p, 0);
+    gpu.put((Goldilocks::Element *)seed.p, 0, 0);
+    gpu.getField((uint64_t *)out.p + 3, 0);
+    CHECKCUDAERR(cudaDeviceSynchronize());
+    uint64_t got[6];
+    CHECKCUDAERR(cudaMemcpy(got, out.p, sizeof(got), cudaMemcpyDeviceToHost));
+    for (int c = 0; c < 6; c++) EXPECT_EQ(got[c] % GOLDILOCKS_PRIME, want[c] % GOLDILOCKS_PRIME) << "word " << c;
+}
