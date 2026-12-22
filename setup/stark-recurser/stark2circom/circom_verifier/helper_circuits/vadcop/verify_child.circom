@@ -25,7 +25,7 @@ template VerifyChild(k, airgroupId, rootCAt, nullable) {
     signal input rootCAgg[4];
     signal output {binary} isNull[nullable];
 
-    component verifier = StarkVerifierGL(k);
+    component verifier = KeyVerifier(k);
     verifier.proof <== proof;
     for (var i = 0; i < key_nProofValues(k); i++) { verifier.proofvalues[i] <== proofValues[i]; }
     verifier.publics <== VadcopPublics(airgroupId, nAgg, W, nPub, nPV, key_nPublics(k), rootCAt)(vadcopValues, publics, proofValues, globalChallenge, rootCAgg);

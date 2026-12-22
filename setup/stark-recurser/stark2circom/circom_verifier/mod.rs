@@ -63,7 +63,8 @@ impl Default for Pil2CircomOptions {
     }
 }
 
-/// Generate the Goldilocks stark verifier circom (`verificationHashType` GL).
+/// Generate the Goldilocks stark verifier circom (`verificationHashType` GL); a multilinear key's `verifier_info` is
+/// its `mlverifier.json`.
 ///
 /// Pass `const_root = None` when `opts.verkey_input` is `true`.
 pub fn gen_stark_verifier(
@@ -72,6 +73,9 @@ pub fn gen_stark_verifier(
     verifier_info: &Value,
     opts: &Pil2CircomOptions,
 ) -> Result<KeyVerifier> {
+    if stark_info["multilinear"].as_bool() == Some(true) {
+        return lib_ml::gen_stark_verifier_ml(const_root, stark_info, verifier_info, opts);
+    }
     let hash_type = stark_info["starkStruct"]["verificationHashType"].as_str();
     match hash_type.context("starkStruct.verificationHashType missing")? {
         "GL" => gen_stark_verifier_gl(const_root, stark_info, verifier_info, opts),

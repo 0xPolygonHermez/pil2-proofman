@@ -30,7 +30,7 @@ template Recursive1(withRootCAgg) {
     signal input rootCAgg[4 * withRootCAgg];
     signal input proof[key_proofSize(0)];
 
-    component verifier = StarkVerifierGL(0);
+    component verifier = KeyVerifier(0);
     verifier.proof <== proof;
     for (var i = 0; i < key_nPublics(0); i++) { verifier.publics[i] <== publics[i]; }
     for (var i = 0; i < key_nProofValues(0); i++) { verifier.proofvalues[i] <== proofValues[i]; }
@@ -116,7 +116,7 @@ template Recursive1Batched(n, compressed) {
             fold.isNullIn[s] <== child[s].isNull[0];
         } else {
             slotNull[s] * (slotNull[s] - 1) === 0;
-            verifier[s] = parallel StarkVerifierGL(0);
+            verifier[s] = parallel KeyVerifier(0);
             verifier[s].proof <== slots[s];
             for (var i = 0; i < key_nPublics(0); i++) { verifier[s].publics[i] <== publics[i]; }
             for (var i = 0; i < key_nProofValues(0); i++) { verifier[s].proofvalues[i] <== proofValues[i]; }

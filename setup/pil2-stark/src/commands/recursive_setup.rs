@@ -214,7 +214,9 @@ fn air_items(
             .join(&air_name)
             .join("air");
         let si_path = files_dir.join(format!("{}.starkinfo.json", air_name));
-        let vi_path = files_dir.join(format!("{}.verifierinfo.json", air_name));
+        // a multilinear air's constraint DAG is its mlverifier.json
+        let ml = files_dir.join(format!("{air_name}.mlverifier.json"));
+        let vi_path = if ml.exists() { ml } else { files_dir.join(format!("{air_name}.verifierinfo.json")) };
         let vk_path = files_dir.join(format!("{}.verkey.json", air_name));
         if !si_path.exists() || !vi_path.exists() {
             anyhow::bail!(

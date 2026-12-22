@@ -8,3 +8,15 @@ include "tree/treeselector4.circom";
 include "hash/blake3/merklehash.circom";
 include "transcript_blake3.circom";
 include "ml/ml_verifier.circom";
+
+// Key k's verifier under the name the mains call, as the univariate family names its own.
+template KeyVerifier(k) {
+    signal input proof[key_proofSize(k)];
+    signal input publics[key_nPublics(k)];
+    signal input proofvalues[key_nProofValues(k)][3];
+    signal input globalChallenge[3];
+    signal input rootCIn[4 * key_verkeyInput(k)];
+    signal input enable[key_enableInput(k)];
+    signal output rootC[4];
+    rootC <== StarkVerifierML(k)(proof, publics, proofvalues, globalChallenge, rootCIn, enable);
+}

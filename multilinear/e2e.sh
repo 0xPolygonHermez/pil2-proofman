@@ -101,11 +101,12 @@ setup_hashes() { # <pil> <hash>
         && cargo_build
 }
 
-setup_fib() { # <pil> <hash>
-    local EX=examples/fibonacci-square
+setup_fib() { # <pil> <hash> [setup flags]
+    local EX=examples/fibonacci-square pil=$1 hash=$2
+    shift 2
     rm -rf $EX/build
-    $T/proofman-setup compile-pil --pil $EX/pil/$1 -I $STD -o $EX/pil/build.pilout -u $EX/build/fixed --fixed-to-file \
-        && $T/proofman-setup setup -a $EX/pil/build.pilout -b $EX/build -u $EX/build/fixed --hash "$2" \
+    $T/proofman-setup compile-pil --pil $EX/pil/$pil -I $STD -o $EX/pil/build.pilout -u $EX/build/fixed --fixed-to-file \
+        && $T/proofman-setup setup -a $EX/pil/build.pilout -b $EX/build -u $EX/build/fixed --hash "$hash" "$@" \
         && $T/proofman-cli pil-helpers --pilout $EX/pil/build.pilout --path $EX/src -o \
         && cargo_build \
         && $T/proofman-cli gen-custom-commits-fixed --witness-lib $T/libfibonacci_square.so \
@@ -184,11 +185,12 @@ for spec in "fib_ml:build_gkr.pil:blake3:FibonacciSquare=True Module=True" \
     run "$c.vc" fib_vc
 done
 
+# --- mixed aggregation: multilinear and univariate recursive1s up to a verified vadcop_final ---
+run "fib_mixed.agg.setup" setup_fib build_mixed.pil blake3 -r
+run "fib_mixed.agg.prove" fib_prove agg -a
+
 # --- negatives, on the mixed proof ---
-run "fib_mixed.neg.setup" setup_fib build_mixed.pil blake3
-GUARD="multilinear \(LogUp-GKR bus\)"
-expect_fail fib_mixed.neg.aggregation "$GUARD" fib_prove neg_agg -a
-expect_fail fib_mixed.neg.gpu "$GUARD" fib_prove neg_gpu --gpu
+expect_fail fib_mixed.neg.gpu "multilinear \(LogUp-GKR bus\)" fib_prove neg_gpu --gpu
 
 negtest() { # <mode> <cmd...>
     local mode=$1
@@ -205,6 +207,7 @@ for mode in root proof airgroup drop; do
     esac
     expect_fail "fib_mixed.neg.$mode" "$pattern" negtest $mode fib_prove neg_$mode
 done
+expect_fail fib_mixed.neg.recursive "Failed assert in template.*main.verifier" negtest recursive fib_prove neg_recursive -a
 # Leave a normal build behind.
 build
 

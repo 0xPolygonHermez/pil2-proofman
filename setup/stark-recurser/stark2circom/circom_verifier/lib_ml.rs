@@ -19,7 +19,6 @@ use super::ml_constraints::ml_constraint_templates;
 use super::{KeyVerifier, Pil2CircomOptions};
 
 /// Generate the multilinear verifier constraints and data of a starkinfo and its `mlverifier.json`.
-#[cfg_attr(not(test), allow(dead_code))] // the setup calls it from Task 11 (recursion)
 pub(crate) fn gen_stark_verifier_ml(
     const_root: Option<&[String; 4]>,
     si: &Value,

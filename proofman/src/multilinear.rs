@@ -312,13 +312,12 @@ pub fn ext_values_by_stage<F: PrimeField64>(
     Ok(words.iter().map(|w| proofman_multilinear::Ext::from_array(&[coord(w, 0), coord(w, 1), coord(w, 2)])).collect())
 }
 
-/// The multilinear side of `prove` (CPU): the per-AIR setup cache, a rayon pool of its own (the
-/// global one runs witness tasks that block on trace buffers) and the proofs, by instance id.
+/// The multilinear side of `prove` (CPU): the per-AIR setup cache and a rayon pool of its own (the
+/// global one runs witness tasks that block on trace buffers).
 #[derive(Default)]
 pub struct MlProver<F> {
     pub cache: MlSetupCache<F>,
     pool: std::sync::OnceLock<rayon::ThreadPool>,
-    pub proofs: Mutex<HashMap<usize, proofman_multilinear::MlProof>>,
 }
 
 impl<F> MlProver<F> {
@@ -449,7 +448,7 @@ fn ml_air_inputs<F: PrimeField64>(
     })
 }
 
-/// Prove one instance under the global challenge and keep the proof. Its stage-1 root must be the
+/// Prove one instance under the global challenge; returns its flat proof. Its stage-1 root must be the
 /// one it contributed: the witness is computed again for the proof.
 pub fn ml_prove_instance<F: PrimeField64>(
     pctx: &proofman_common::ProofCtx<F>,
@@ -457,7 +456,7 @@ pub fn ml_prove_instance<F: PrimeField64>(
     instance_id: usize,
     ml: &MlProver<F>,
     contributed_root: [u64; 4],
-) -> ProofmanResult<()> {
+) -> ProofmanResult<Vec<u64>> {
     let ir = ml.cache.ir(setup)?;
     let inputs = ml_air_inputs(pctx, setup, &ir, &ml.cache)?;
     let witness = ml_witness(pctx, &ir, instance_id)?;
@@ -484,46 +483,23 @@ pub fn ml_prove_instance<F: PrimeField64>(
             ir.name
         )));
     }
-    ml.proofs.lock().unwrap().insert(instance_id, proof);
-    Ok(())
+    proof.to_flat(&*ml.cache.key(setup)?).map_err(|e| ProofmanError::InvalidProof(format!("{}: {e}", ir.name)))
 }
 
-/// Verify one instance's proof under the global challenge; returns its airgroup values, three
+/// Verify one instance's flat proof under the global challenge; returns its airgroup values, three
 /// slots each, as a univariate proof lays them out.
 pub fn ml_verify_instance<F: PrimeField64>(
     pctx: &proofman_common::ProofCtx<F>,
     setup: &Setup<F>,
-    proof: &proofman_multilinear::MlProof,
+    words: &[u64],
     ml: &MlProver<F>,
     contributed_root: [u64; 4],
 ) -> ProofmanResult<Vec<F>> {
-    // The global challenge binds the contributed root, so the proof must open that one.
-    if proof.stage_roots.first().map(|r| r.map(|v| v.as_canonical_u64())) != Some(contributed_root) {
-        return Err(ProofmanError::InvalidProof(format!(
-            "{}: multilinear proof rejected: its stage-1 root is not the contributed one",
-            setup.air_name
-        )));
-    }
     let key = ml.cache.key(setup)?;
-    let words = proof
-        .to_flat(&key)
-        .map_err(|e| ProofmanError::InvalidProof(format!("{}: malformed multilinear proof: {e}", setup.air_name)))?;
-    let values = ml_verify_proof(pctx, setup, &key, &words)?;
-    Ok(values.iter().flat_map(|v| v.value).map(|g| F::from_u64(g.as_canonical_u64())).collect())
-}
-
-/// Verify the flat proof `words` of an instance of `setup`'s air under the publics, proof values and global
-/// challenge of `pctx`; returns its airgroup values. The caller binds its stage-1 root to the global challenge.
-pub fn ml_verify_proof<F: PrimeField64>(
-    pctx: &proofman_common::ProofCtx<F>,
-    setup: &Setup<F>,
-    key: &MlVerifierKey,
-    words: &[u64],
-) -> ProofmanResult<Vec<proofman_multilinear::Ext>> {
     let gc = to_goldilocks(&pctx.get_global_challenge());
     let vk = setup.get_vk();
     let proof = proofman_multilinear::verify_air(
-        key,
+        &key,
         words,
         &to_goldilocks(&pctx.get_publics()),
         &std::array::from_fn(|i| Goldilocks::new(vk[i])),
@@ -531,12 +507,19 @@ pub fn ml_verify_proof<F: PrimeField64>(
         &ext_values_by_stage(&pctx.get_proof_values(), &key.proofvalue_stages)?,
     )
     .map_err(|e| ProofmanError::InvalidProof(format!("{}: multilinear proof rejected: {e}", setup.air_name)))?;
-    Ok(proof.airgroup_values)
+    // The global challenge binds the contributed root, so the proof must open that one.
+    if proof.stage_roots.first().map(|r| r.map(|v| v.as_canonical_u64())) != Some(contributed_root) {
+        return Err(ProofmanError::InvalidProof(format!(
+            "{}: multilinear proof rejected: its stage-1 root is not the contributed one",
+            setup.air_name
+        )));
+    }
+    Ok(proof.airgroup_values.iter().flat_map(|v| v.value).map(|g| F::from_u64(g.as_canonical_u64())).collect())
 }
 
 /// Test-only tampering of the first multilinear instance verified, picked by `PROOFMAN_ML_NEGTEST`:
 /// `root` (contributed root), `proof` (an opening), `airgroup` (a value in the proof), `drop` (its
-/// airgroup values, after verification, as if the instance were missing).
+/// airgroup values, after verification, as if the instance were missing), `recursive` (an opening, as proven).
 #[cfg(feature = "ml-negtest")]
 pub mod negtest {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -550,13 +533,59 @@ pub mod negtest {
         })
     }
 
-    pub fn tamper_input(proof: &mut proofman_multilinear::MlProof, root: &mut [u64; 4]) {
+    pub fn tamper_input<F: proofman_fields::PrimeField64>(
+        pctx: &proofman_common::ProofCtx<F>,
+        setup: &proofman_common::Setup<F>,
+        ml: &super::MlProver<F>,
+        words: &mut Vec<u64>,
+        root: &mut [u64; 4],
+    ) -> proofman_common::ProofmanResult<()> {
         match fire(&["root", "proof", "airgroup"]).as_deref() {
             Some("root") => root[0] ^= 1,
-            Some("proof") => proof.claims[0] += proofman_multilinear::Ext::ONE,
-            Some("airgroup") => proof.airgroup_values[0] += proofman_multilinear::Ext::ONE,
+            Some("proof") => edit(pctx, setup, ml, words, |p| p.claims[0] += proofman_multilinear::Ext::ONE)?,
+            Some("airgroup") => {
+                edit(pctx, setup, ml, words, |p| p.airgroup_values[0] += proofman_multilinear::Ext::ONE)?
+            }
             _ => {}
         }
+        Ok(())
+    }
+
+    /// `recursive`: an opening of the proof recursive1 verifies.
+    pub fn tamper_recursive<F: proofman_fields::PrimeField64>(
+        pctx: &proofman_common::ProofCtx<F>,
+        setup: &proofman_common::Setup<F>,
+        ml: &super::MlProver<F>,
+        words: &mut Vec<u64>,
+    ) -> proofman_common::ProofmanResult<()> {
+        if fire(&["recursive"]).is_some() {
+            edit(pctx, setup, ml, words, |p| p.claims[0] += proofman_multilinear::Ext::ONE)?;
+        }
+        Ok(())
+    }
+
+    /// `words` decoded, changed by `f` and encoded again.
+    fn edit<F: proofman_fields::PrimeField64>(
+        pctx: &proofman_common::ProofCtx<F>,
+        setup: &proofman_common::Setup<F>,
+        ml: &super::MlProver<F>,
+        words: &mut Vec<u64>,
+        f: impl FnOnce(&mut proofman_multilinear::MlProof),
+    ) -> proofman_common::ProofmanResult<()> {
+        let err = |e| proofman_common::ProofmanError::ProofmanError(format!("ml-negtest: {e}"));
+        let key = ml.cache.key(setup)?;
+        let vk = setup.get_vk();
+        let mut proof = proofman_multilinear::MlProof::from_flat(
+            &key,
+            words,
+            &std::array::from_fn(|i| proofman_fields::Goldilocks::new(vk[i])),
+            &super::to_goldilocks(&pctx.get_publics()),
+            &super::ext_values_by_stage(&pctx.get_proof_values(), &key.proofvalue_stages)?,
+        )
+        .map_err(err)?;
+        f(&mut proof);
+        *words = proof.to_flat(&key).map_err(err)?;
+        Ok(())
     }
 
     pub fn tamper_output<F: proofman_fields::PrimeField64>(airgroup_values: &mut [F]) {

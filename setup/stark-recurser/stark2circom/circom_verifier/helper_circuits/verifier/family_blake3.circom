@@ -9,3 +9,17 @@ include "tree/treeselector4.circom";
 include "hash/blake3/merklehash.circom";
 include "transcript_blake3.circom";
 include "stark_verifier.circom";
+
+// Key k's verifier under the name the mains call, as the multilinear family names its own.
+template KeyVerifier(k) {
+    var inCh = 0;
+    if (key_circuitType(k) > 0) { inCh = 1; }
+    signal input proof[key_proofSize(k)];
+    signal input publics[key_nPublics(k)];
+    signal input proofvalues[key_nProofValues(k)][3];
+    signal input globalChallenge[3 * inCh];
+    signal input rootCIn[4 * key_verkeyInput(k)];
+    signal input enable[key_enableInput(k)];
+    signal output rootC[4];
+    rootC <== StarkVerifierGL(k)(proof, publics, proofvalues, globalChallenge, rootCIn, enable);
+}

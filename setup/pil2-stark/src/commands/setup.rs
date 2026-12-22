@@ -222,12 +222,6 @@ pub fn run_setup(opts: &SetupOptions) -> Result<()> {
                 // without recursion the basic proofs are the final ones: each air gets a native verifier
                 let cfg = kinds::BasicCfg { user_fixed: fixed_dir.is_some(), native_verifier: !opts.recursive };
                 let multilinear = has_gkr_bus(&pilout, item.ag_idx, item.air_idx);
-                if multilinear && opts.recursive {
-                    anyhow::bail!(
-                        "air '{}' has a LogUp-GKR bus: the multilinear prover has no recursion",
-                        item.air_name
-                    );
-                }
                 let steps = if multilinear {
                     let h = ml_hash;
                     let mut s = kinds::steps_for_multilinear_basic(&cfg);
@@ -260,7 +254,7 @@ pub fn run_setup(opts: &SetupOptions) -> Result<()> {
         stats_entries.push(result?);
     }
 
-    // multilinear airs have no recursion: their basic proofs are the final ones
+    // without recursion the basic proofs are the final ones
     if !opts.recursive
         && crate::output::global_verifier::write_global_verifier(&PathBuf::from(&opts.build_dir).join("provingKey"))?
     {

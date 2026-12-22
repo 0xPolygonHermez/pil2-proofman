@@ -983,7 +983,6 @@ impl<F: PrimeField64> ProofMan<F> {
         for proof_lock in self.proofs.iter() {
             *proof_lock.write().unwrap_or_else(|e| e.into_inner()) = None;
         }
-        self.ml.proofs.lock().unwrap_or_else(|e| e.into_inner()).clear();
         for proof_lock in self.compressor_proofs.iter() {
             *proof_lock.write().unwrap_or_else(|e| e.into_inner()) = None;
         }
@@ -5494,16 +5493,12 @@ where
             let (airgroup_id, air_id) = self.pctx.dctx_get_instance_info(instance_id)?;
             let missing = || ProofmanError::ProofmanError(format!("no proof for instance {instance_id}"));
             let setup = self.sctx.get_setup(airgroup_id, air_id)?;
+            let words =
+                self.proofs[instance_id].read().unwrap().as_ref().map(|p| p.proof.clone()).ok_or_else(missing)?;
             let proof = if setup.stark_info.multilinear {
-                let key = self.ml.cache.key(setup)?;
-                let proofs = self.ml.proofs.lock().unwrap();
-                let flat = proofs.get(&instance_id).ok_or_else(missing)?.to_flat(&key);
-                crate::BasicProof::Multilinear(
-                    flat.map_err(|e| ProofmanError::ProofmanError(format!("{}: {e}", setup.air_name)))?,
-                )
+                crate::BasicProof::Multilinear(words)
             } else {
-                let proof = self.proofs[instance_id].read().unwrap().as_ref().map(|p| p.proof.clone());
-                crate::BasicProof::Univariate(proof.ok_or_else(missing)?)
+                crate::BasicProof::Univariate(words)
             };
             instances.push(crate::BasicInstanceProof { airgroup_id, air_id, proof });
         }
@@ -5528,21 +5523,22 @@ where
         for instance_id in my_instances.iter() {
             let (airgroup_id, air_id) = self.pctx.dctx_get_instance_info(*instance_id)?;
             let setup = self.sctx.get_setup(airgroup_id, air_id)?;
+            let proof = std::mem::take(&mut *self.proofs[*instance_id].write().unwrap());
             if setup.stark_info.multilinear {
                 #[allow(unused_mut)]
-                let mut proof = self.ml.proofs.lock().unwrap().remove(instance_id).ok_or_else(|| {
-                    ProofmanError::ProofmanError(format!("no multilinear proof for instance {instance_id}"))
-                })?;
+                let mut words = proof
+                    .ok_or_else(|| ProofmanError::ProofmanError(format!("no proof for instance {instance_id}")))?
+                    .proof;
                 // SAFETY: written at contribution, read-only from then on.
                 #[allow(unused_mut)]
                 let mut root = unsafe { *(self.roots_contributions.ptr(*instance_id) as *const [F; 4]) }
                     .map(|v| v.as_canonical_u64());
                 #[cfg(feature = "ml-negtest")]
-                crate::negtest::tamper_input(&mut proof, &mut root);
+                crate::negtest::tamper_input(&self.pctx, setup, &self.ml, &mut words, &mut root)?;
                 #[cfg(feature = "hash-count")]
                 proofman_fields::reset_hash_counts();
                 #[allow(unused_mut)]
-                let mut airgroup_values = match crate::ml_verify_instance(&self.pctx, setup, &proof, &self.ml, root) {
+                let mut airgroup_values = match crate::ml_verify_instance(&self.pctx, setup, &words, &self.ml, root) {
                     Ok(v) => v,
                     Err(e) => {
                         tracing::error!("instance {instance_id} [{airgroup_id}:{air_id}]: {e}");
@@ -5560,10 +5556,6 @@ where
                 airgroup_values_air_instances[self.pctx.dctx_get_instance_local_idx(*instance_id)?] = airgroup_values;
                 continue;
             }
-            let proof = {
-                let mut lock = self.proofs[*instance_id].write().unwrap();
-                std::mem::take(&mut *lock)
-            };
             let valid_proof = verify_basic_proof(&self.pctx, *instance_id, &proof.as_ref().unwrap().proof)?;
             if !valid_proof {
                 valid_proofs = false;
@@ -6431,7 +6423,12 @@ where
             Self::ml_prepare_witness(pctx, sctx, instance_id, aux_trace.as_ptr() as *mut u8, &mut const_pols, false)?;
             // SAFETY: the contributions are in, so this instance's root has landed.
             let root = unsafe { *(contribution_root as *const [F; 4]) }.map(|v| v.as_canonical_u64());
-            ml.pool().install(|| crate::ml_prove_instance(pctx, setup, instance_id, ml, root))?;
+            #[allow(unused_mut)]
+            let mut words = ml.pool().install(|| crate::ml_prove_instance(pctx, setup, instance_id, ml, root))?;
+            #[cfg(feature = "ml-negtest")]
+            crate::negtest::tamper_recursive(pctx, setup, ml, &mut words)?;
+            *proofs[instance_id].write().unwrap() =
+                Some(Proof::new(ProofType::Basic, airgroup_id, air_id, Some(instance_id), words));
             launch_callback_c(instance_id as u64, "basic");
             timer_stop_and_log_debug!(GEN_PROOF, "GEN_PROOF_{} [{}:{}]", instance_id, airgroup_id, air_id);
             return Ok(0);
@@ -6544,16 +6541,15 @@ where
             options.self_contained,
         )?);
 
-        // Multilinear airs are proven on the CPU and not aggregated yet: say so before the recursion setups load.
-        if options.gpu || options.aggregation {
+        // Multilinear airs are proven on the CPU: say so before the GPU setups load.
+        if options.gpu {
             if let Some((ag, air)) = sctx
                 .get_setups_list()
                 .into_iter()
                 .find(|&(ag, air)| sctx.get_setup(ag, air).is_ok_and(|s| s.stark_info.multilinear))
             {
                 return Err(ProofmanError::InvalidSetup(format!(
-                    "air {air} of airgroup {ag} is multilinear (LogUp-GKR bus): it is proven on the CPU and \
-                     without aggregation for now (drop --gpu and -a)"
+                    "air {air} of airgroup {ag} is multilinear (LogUp-GKR bus): it is proven on the CPU (drop --gpu)"
                 )));
             }
         }
