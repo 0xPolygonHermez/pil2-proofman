@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Recursion Cell & Memory Model</title>
+<title>Recursion Cell &amp; Memory Model</title>
+<meta name="claude:search" content="An interactive heatmap of recursive-verifier configurations by trace size and blowup, coloured by prover memory, cells, hash count or queries. Pick a hash family (Blake3, Blake2, SHA-256, Keccak-f) and a low-degree test, then adjust lanes, grinding and last-level verification. A cell-budget and GPU-memory decision map for STARK recursion, with a measured section comparing a multilinear (GKR, zerocheck, WHIR) verifier against FRI and STIR on rows, hashes, proof size and prove time.">
 <meta name="description" content="Decision map for recursive-verifier linear-hash cells, fit checks, and GPU memory across N and blowup.">
 <style>
   :root {
@@ -88,7 +89,7 @@
   }
   .cell:hover { transform: scale(1.06); z-index: 2; outline: 1px solid var(--ink); }
   .cell.sel { outline: 2px solid var(--ink); z-index: 3; }
-  /* over the 32 GB ceiling: grayed out, struck through */
+  /* over the 64 GB ceiling: grayed out, struck through */
   .cell.over {
     background: repeating-linear-gradient(45deg, #1c242e, #1c242e 5px, #222c38 5px, #222c38 10px) !important;
     color: var(--faint); font-weight: 500;
@@ -168,6 +169,20 @@
   .detail table.bd tr.mul td:last-child { color: var(--teal); font-weight: 650; }
   .detail table.bd tr.dim td { color: var(--faint); font-style: italic; padding: 3px 0; }
 
+  .ml { margin-top: 26px; }
+  .ml p { color: var(--muted); font-size: 13.5px; max-width: 90ch; margin: 0 0 12px; }
+  .ml p strong { color: var(--ink); }
+  .ml .tw { overflow-x: auto; margin: 6px 0 20px; }
+  .ml table { border-collapse: collapse; font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; min-width: 520px; }
+  .ml caption { text-align: left; color: var(--teal); font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase; padding: 0 0 6px; }
+  .ml th { color: var(--faint); font-weight: 500; text-align: right; padding: 4px 12px; border-bottom: 1px solid var(--line); }
+  .ml th:first-child, .ml td:first-child { text-align: left; padding-left: 0; }
+  .ml td { text-align: right; padding: 4px 12px; color: var(--muted); border-bottom: 1px solid #1f2a37; }
+  .ml td.win { color: var(--teal); font-weight: 650; }
+  .ml td.over { color: var(--warn); }
+  .ml .bar { display: inline-block; height: 8px; border-radius: 2px; background: var(--teal-dim); vertical-align: middle; margin-right: 6px; }
+  .ml .bar.h { background: var(--teal); }
+  .ml .bar.b { background: #2b6f8f; }
   footer { margin-top: 30px; color: var(--faint); font-size: 11px; font-family: var(--mono); border-top: 1px solid var(--line); padding-top: 16px; }
   footer b { color: var(--muted); font-weight: 600; }
 </style>
@@ -178,8 +193,9 @@
   <header>
     <p class="eyebrow">Recursion setup · linear-hash model</p>
     <h1>Cell &amp; GPU-memory decision map</h1>
-    <p class="sub">Each cell is a recursive-verifier configuration at 2<sup>N</sup> rows, blowup&nbsp;2<sup>b</sup>, Merkle arity from the hash (blake3 and SHA-256 binary, blake2b quaternary). The folding schedule is not a single factor: <strong>STIR folds by 4 for every family</strong>, while <strong>FRI is solved, not folded</strong>, for the binary-tree families &mdash; <code>optimal_fri_steps</code> gives blake3 2<sup>21</sup>&nbsp;&rarr;&nbsp;17&nbsp;&rarr;&nbsp;13&nbsp;&rarr;&nbsp;10&nbsp;&rarr;&nbsp;7, folds of 4/4/3/3, because path cost is linear in the bits and leaf cost exponential in the fold. Both tests stop at the family's <code>fri_terminal_degree</code> (blake3&nbsp;7), which FRI reads as the last committed <em>domain</em> and STIR as the degree bound <em>d<sub>M</sub></em> itself. Hash counts mirror <code>verifier_hashes.rs</code> rule for rule &mdash; leaf hashes, Merkle paths to <code>lastLevelVerification</code>, per-tree root reductions, the real <code>generate_stark_struct</code> schedule. Transcript and grinding are left out. Paths dominate, 60&ndash;75% of the total. Color is prover GPU memory; a teal ring marks <strong>feasible</strong>: the verifier self-fits, a ZisK&nbsp;Main proof fits the cell budget, and memory stays under 32&nbsp;GB.</p>
+    <p class="sub">Each cell is a recursive-verifier configuration at 2<sup>N</sup> rows, blowup&nbsp;2<sup>b</sup>, Merkle arity from the hash (blake3 and SHA-256 binary, blake2b quaternary). The folding schedule is not a single factor: <strong>STIR folds by 4 for every family</strong>, while <strong>FRI is solved, not folded</strong>, for the binary-tree families &mdash; <code>optimal_fri_steps</code> gives blake3 2<sup>21</sup>&nbsp;&rarr;&nbsp;17&nbsp;&rarr;&nbsp;13&nbsp;&rarr;&nbsp;10&nbsp;&rarr;&nbsp;7, folds of 4/4/3/3, because path cost is linear in the bits and leaf cost exponential in the fold. Both tests stop at the family's <code>fri_terminal_degree</code> (blake3&nbsp;7), which FRI reads as the last committed <em>domain</em> and STIR as the degree bound <em>d<sub>M</sub></em> itself. Hash counts mirror <code>verifier_hashes.rs</code> rule for rule &mdash; leaf hashes, Merkle paths to <code>lastLevelVerification</code>, per-tree root reductions, the real <code>generate_stark_struct</code> schedule. Transcript and grinding are left out. Paths dominate, 60&ndash;75% of the total. Color is prover GPU memory; a teal ring marks <strong>feasible</strong>: the verifier self-fits, a ZisK&nbsp;Main proof fits the cell budget, and memory stays under 64&nbsp;GB.</p>
     <p class="sub" style="margin-top:10px">Blake3's stage widths are <strong>measured on the <code>test-recursive</code> recursion air</strong>, not extrapolated from the <code>examples/hashes</code> precompile. <code>stage1&nbsp;=&nbsp;54k&nbsp;+&nbsp;20</code>, <strong>affine</strong> in <em>k</em> rather than proportional: a lane costs 54 columns (51 for the permutation, 3 for its boundary since the 2026-10-09 packing, down from 8), the 18-wide plonk band and 2 multiplicity columns are shared. <code>fixed&nbsp;=&nbsp;44</code>. Widths also move <strong>along the blowup axis</strong> &mdash; 2<sup>b</sup> lets the quotient span 2<sup>b</sup> chunks, so <code>maxDeg&nbsp;=&nbsp;min(2<sup>b</sup>+1,&nbsp;8)</code> and a higher degree lets <code>std_sum</code> pack more bus terms behind each <code>im</code>. Blowup&nbsp;2 is measured at <strong>k&nbsp;=&nbsp;2/3/4/5/6</strong> (stage1 128/182/236/290/344, stage2 60/81/102/123/144), blowup&nbsp;1 at <strong>k&nbsp;=&nbsp;3/4</strong> (stage2 183/229); blowup&nbsp;3 is the model's own <code>im</code> arithmetic. At blowup&nbsp;1 stage2 also pays <code>pil-info</code>'s <strong>degree-reduction intermediates</strong>, since the air's own constraints reach degree 5: <code>4k&nbsp;+&nbsp;12</code> columns (24/28), down from <code>13k&nbsp;+&nbsp;21</code> before <code>NODE_START</code> and the two-level <code>treeselector4</code> (2026-11-25). Self-fit is a <strong>fixed point</strong> &mdash; each lane widens the trace the verifier must hash itself &mdash; and <strong>LANES trades rows for columns while the next layer pays for the columns</strong>, so packing lanes shortens this air and makes the one verifying it dearer. Blake3 is 56 clocks, SHA-256 72, Blake2b 96 &mdash; and <strong>only blake3's lane geometry is a recursion air</strong>. SHA-256's is the <code>examples/hashes</code> <strong>precompile</strong>, anchored to its one measured point (115&nbsp;committed columns &times; 72&nbsp;clocks = <strong>8,280</strong> cells at LANES&nbsp;1, blowup&nbsp;1). Its lane does not amortize with <em>k</em> &mdash; <code>sha2.pil</code> has no LANES parameter to share columns across &mdash; but it <em>does</em> move along the blowup axis, and <strong>the wrong way</strong>: 8,280&nbsp;&rarr;&nbsp;8,496&nbsp;&rarr;&nbsp;9,144 at blowup 1/2/3. Degree headroom lets <code>std_sum</code> cluster more bus terms behind each <code>im</code>, but the <code>im</code> constraint then becomes the air's highest-degree one, so <code>stageQ</code> grows unconditionally. Blake3 wins that trade with 48 columns of stage2 to give back; sha2 has 6, so it pays the stageQ growth for almost nothing. Blake2b's is extrapolated. Read SHA-256's cells as a <strong>floor</strong>, not a like-for-like &mdash; blake3's own precompile is 4,382 against the 4,760 its recursion air costs at the same k=4/blowup&nbsp;2, a 9% gap, and 115 counts stageQ where blake3's 85 does not.</p>
+    <p class="sub" style="margin-top:10px"><strong>Keccak-f R=8</strong> is a Keccak <strong>recursion air</strong>, measured on a prototype rather than borrowed from a precompile. Its tree hash is a sponge with a <strong>21-element rate</strong> (SHAKE128's 1344 bits, 256-bit capacity) over an <strong>arity-4</strong> tree, so a node (16 elements) is one permutation and a leaf costs <code>ceil(w/21)</code>; verifying ZisK Main takes <strong>53&ndash;54% fewer hashes</strong> than blake3 (FRI 16,148 vs 34,461; STIR 13,257 vs 28,518), but each permutation is ~7.7&times; a blake3 compression in cells. Each state-group is 8 rows and row <em>k</em> holds bits 8<em>k</em>..8<em>k</em>+8 of all 25 lanes. That makes θ and χ row-local, so only ρ crosses rows, through fixed masks, and no accumulators are needed. The air also carries the chi and xor5 tables, a 12-wide plonk band, and I/O (16 rate lanes in, 4 digest lanes out, as measured; the 21-lane rate adds 5 input lanes that are not re-measured). Committed widths at 2<sup>21</sup>, one instance: <strong>495 / 351 / 330</strong> at blowup 2<sup>1</sup>/2<sup>2</sup>/2<sup>3</sup>, with 66 fixed. At 2<sup>21</sup>, blowup&nbsp;2<sup>2</sup>, STIR and lastLevelVerification&nbsp;4 it <strong>self-verifies at 80%</strong> with the 21-element rate (87% at rate 16) in <strong>28.4&nbsp;GB</strong>, and FRI now fits too, at 95% (101% at rate 16). The lightest feasible cell is <strong>24.0&nbsp;GB</strong> (2<sup>20</sup>, blowup&nbsp;2<sup>2</sup>, k&nbsp;=&nbsp;2, STIR), under a 32&nbsp;GB card. The Keccak core alone runs end to end in <code>examples/hashes</code>: 220&nbsp;ms of GPU proof for 19,418 permutations on an RTX&nbsp;5090.</p>
   </header>
 
   <div class="controls">
@@ -194,6 +210,7 @@
         <option value="blake3" selected>Blake3 · 64B block</option>
         <option value="blake2">Blake2 · 128B block</option>
         <option value="sha256">SHA-256 · 64B block</option>
+        <option value="keccakf8">Keccak-f R=8 · recursion air · rate 21, arity 4</option>
       </select>
     </div>
     <div class="ctrl" style="flex:0 0 auto; min-width:150px;">
@@ -201,6 +218,7 @@
       <select id="ldt">
         <option value="fri" selected>FRI</option>
         <option value="stir">STIR</option>
+        <option value="ml">ML (GKR + zerocheck + WHIR)</option>
       </select>
       <span class="budget-note" id="ldtnote">&nbsp;</span>
     </div>
@@ -234,9 +252,9 @@
           <div class="ramp"></div>
           <div class="ramp-lbl"><span id="rampLo">low</span><span id="rampHi">high</span></div>
         </div>
-        <div class="key"><span class="swatch"></span> feasible: self-fit &amp; Main fits &amp; &lt;32&nbsp;GB</div>
+        <div class="key"><span class="swatch"></span> feasible: self-fit &amp; Main fits &amp; &lt;64&nbsp;GB</div>
         <div class="key"><span class="kmark">K</span> Keccakf fits with no compressor (hashes and band)</div>
-        <div class="key"><span class="dot" style="background:#222c38;box-shadow:0 0 0 1px var(--line)"></span> over 32&nbsp;GB (shows GB)</div>
+        <div class="key"><span class="dot" style="background:#222c38;box-shadow:0 0 0 1px var(--line)"></span> over 64&nbsp;GB (shows GB)</div>
       </div>
     </div>
 
@@ -308,6 +326,54 @@
     </div>
   </div>
 
+  <section class="card ml" id="multilinear">
+    <h2>Multilinear (GKR + zerocheck + WHIR) &mdash; measured, not modelled</h2>
+    <p><strong>A multilinear proof costs the recursion 31&ndash;41% fewer rows to verify than FRI, and 25&ndash;36% fewer than STIR</strong>, and it is the only one of the three that keeps Sha2 and Blake2b at 2<sup>18</sup>. The heatmap's <strong>ML</strong> option models it: a port of <code>ml_verifier_hashes</code> plus the circuit's own transcript engine, which reproduces the Blake3 key below at 11,808 compressions against 11,804 measured (2,951 blocks &times; 4 lanes), and Sha2 at 13,599 against 13,596. The tables here are measured end to end on <code>test-recursive</code>. The setup is the Blake3 recursion air, k&nbsp;=&nbsp;4, blowup&nbsp;2<sup>2</sup>, llv&nbsp;4, verifying one proof of each <code>examples/hashes</code> air (2026-12-21, branch <code>feat/ml-gkr-first</code>). Blake3 is the air at 2<sup>19</sup>/blowup&nbsp;2. Sha2 and Blake2b are the airs at 2<sup>16</sup>/blowup&nbsp;1. ML keys use WHIR fold [4,4,4,1] and queries [106,43,27,20] for Blake3, [211,70,36] for Sha2, with 24 grinding bits on every round.</p>
+    <div class="tw"><table>
+      <caption>verifier rows used (capacity 262,144 at 2<sup>18</sup>)</caption>
+      <tr><th>air verified</th><th>ML</th><th>FRI</th><th>STIR</th><th>ML vs FRI</th></tr>
+      <tr><td>Sha2</td><td class="win">190,513 · 2<sup>18</sup></td><td class="over">298,313 · 2<sup>19</sup></td><td class="over">273,393 · 2<sup>19</sup></td><td>&minus;36%</td></tr>
+      <tr><td>Blake2b</td><td class="win">191,913 · 2<sup>18</sup></td><td class="over">326,145 · 2<sup>19</sup></td><td class="over">301,281 · 2<sup>19</sup></td><td>&minus;41%</td></tr>
+      <tr><td>Blake3</td><td class="win">165,481 · 2<sup>18</sup></td><td>241,473 · 2<sup>18</sup></td><td>219,913 · 2<sup>18</sup></td><td>&minus;31%</td></tr>
+    </table></div>
+    <p>The STIR keys are synthesized from the solver: queries [106,52,33] with fold [4,4,4] for Blake3, and [211,65,38] with fold [4,4,1] for Sha2 and Blake2b. All three verifiers are <strong>hash-bound</strong>: a recursion air has rows&nbsp;=&nbsp;max(hash blocks, band blocks)&nbsp;&times;&nbsp;56. In ML the arithmetic band needs only 49% of the blocks the hashes need, so it has slack. Arithmetic ablations moved no row count, and only removing Merkle openings did.</p>
+    <div class="tw"><table>
+      <caption>56-row blocks: hashes vs PLONK band</caption>
+      <tr><th>verifier</th><th>hash blocks</th><th>band blocks</th><th>band / hash</th></tr>
+      <tr><td>Blake3 &middot; ML</td><td class="win">2,951</td><td>1,433</td><td>49%</td></tr>
+      <tr><td>Blake3 &middot; FRI</td><td>4,311</td><td>1,773</td><td>41%</td></tr>
+      <tr><td>Blake3 &middot; STIR</td><td>3,924</td><td>2,126</td><td>54%</td></tr>
+      <tr><td>Sha2 &middot; ML</td><td class="win">3,399</td><td>1,530</td><td>45%</td></tr>
+      <tr><td>Sha2 &middot; FRI</td><td>5,323</td><td>2,789</td><td>52%</td></tr>
+    </table></div>
+    <p><strong>Where ML's hashes go (Blake3):</strong></p>
+    <ul>
+      <li><strong>Block-0 row openings: 1,670 blocks.</strong> That is 3,604 Merkle nodes plus 3,074 leaf-chunk compressions, over two trees (FRI opens four trees).</li>
+      <li><strong>WHIR fold queries: 882 blocks.</strong></li>
+      <li><strong>Transcript: 374 blocks</strong> (1,497 compressions, against about 270 for FRI). The GKR and sumcheck rounds are absorbed, so this is the one part where ML pays more.</li>
+    </ul>
+    <p>The band splits as WHIR 1,272 blocks, transcript 72, opening reduction 34, GKR 28 and final check 27. In-circuit GKR for Blake3's 106 bus terms is therefore about 2% of a band that is not binding. ML uses 7.3k CMul against FRI's 23k, because there is no DEEP quotient per opening point.</p>
+    <div class="tw"><table>
+      <caption>the recursive proof itself (test-recursive, RTX 5090 / 24 threads)</caption>
+      <tr><th></th><th>Blake3 ML</th><th>Blake3 FRI</th><th>Sha2 ML</th><th>Sha2 FRI</th></tr>
+      <tr><td>inner proof words</td><td class="win">61,604</td><td>93,067</td><td class="win">69,812</td><td>110,602</td></tr>
+      <tr><td>witness, 1 thread</td><td class="win">48&ndash;56 ms</td><td>63&ndash;72 ms</td><td class="win">50&ndash;58 ms</td><td>108&ndash;123 ms</td></tr>
+      <tr><td>witness, 24 threads</td><td class="win">27.8 ms</td><td>29.7 ms</td><td class="win">27.7 ms</td><td>49.5 ms</td></tr>
+      <tr><td>GPU prove</td><td>106 ms</td><td>106 ms</td><td class="win">105 ms</td><td>204 ms</td></tr>
+      <tr><td>CPU prove</td><td>3.3 s</td><td>3.2 s</td><td class="win">3.2 s</td><td>6.4 s</td></tr>
+      <tr><td>setup (witness .so compile)</td><td>26 s</td><td>22 s</td><td></td><td></td></tr>
+    </table></div>
+    <p>The 24-thread witness is measured after the WHIR queries were batched into eight <code>parallel</code> components, as the univariate verifier batches its own queries. Before that, the Blake3 ML solve took 16&nbsp;ms against 8.8&nbsp;ms after. The setup time is measured after the transcript schedule was sized exactly. Before that, the ML witness .cpp was 6.5&nbsp;MB, half of it zero-initialising one oversized <code>var</code> array, and setup took 45&nbsp;s. When both sides fit 2<sup>18</sup>, prove time is equal, because it depends on the rows the recursion air has, not on what they verify.</p>
+    <div class="tw"><table>
+      <caption>prover side: committed columns of the basic air (excluding fixed)</caption>
+      <tr><th>air</th><th>ML (stage 1 only)</th><th>univariate (s1 + s2 + Q)</th><th>saved</th></tr>
+      <tr><td>Blake3 &middot; 2<sup>19</sup>, 106 bus terms</td><td class="win">214</td><td>214 + 81 + 12 = 307</td><td>&minus;30%</td></tr>
+      <tr><td>Blake2b &middot; 2<sup>16</sup>, 56 bus terms</td><td class="win">100</td><td>100 + 87 + 6 = 193</td><td>&minus;48%</td></tr>
+      <tr><td>Sha2 &middot; 2<sup>16</sup>, 2 bus terms</td><td class="win">103</td><td>103 + 6 + 6 = 115</td><td>&minus;10%</td></tr>
+    </table></div>
+    <p>Under ML the bus is proved by GKR, so it commits no stage-2 columns. The zerocheck replaces the quotient, so it commits no stageQ either. The constraint degree is no longer tied to the blowup, so a degree-5 air pays no degree-reduction intermediates at blowup&nbsp;2<sup>1</sup>. That penalty is the 28 <code>degIm</code> columns modelled above. The more lookup-heavy an air is, the more it gains. Applied to this page's own recursion air (k&nbsp;=&nbsp;4), it would drop stage2&nbsp;+&nbsp;stageQ, 114 columns at blowup&nbsp;2<sup>2</sup> and 235 at 2<sup>1</sup>, leaving 236 committed. That is a projection, because the recursion air is still proved univariate; the heatmap's ML option runs exactly that projection.</p>
+  </section>
+
   <footer>
     Hash rules follow <b>pil2-stark verifier_hashes.rs</b> &mdash; pinned against an instrumented native verifier for FRI, a structural mirror of <code>STIR::verify</code> for STIR; memory follows <b>pil::info::get_prover_memory</b>.
     <br>&middot; digest 4 field elements &middot; extension degree 3 &middot; target 128-bit (JBR) &middot; Merkle arity per hash family &middot; grinding on the slider, starting at <code>hash_family::recursive_grinding_bits</code> (24 blake3, blake2b extrapolated to 24).
@@ -319,6 +385,7 @@
     <br>&middot; <strong>Grinding is uniform across STIR rounds</strong>, which is what <code>generate_stir_schedule</code> emits (<code>vec![grinding_bits; M]</code>). The per-round <code>grindingBitsQueries</code> override exists and is the one untaken lever &mdash; round 0 alone is worth &minus;7.7% at 24&nbsp;&rarr;&nbsp;32, since <em>t<sub>0</sub></em> is what multiplies the four trace trees &mdash; but it is prover proof-of-work, not a free saving, and the slider here models the uniform default.
     <br>&middot; blake3 = 56 clocks &times; the lane width; stage1 54k+20, fixed 44, stage2/stageQ follow maxDeg &mdash; <strong>measured at k = 2/3/4/5/6, blowup 2, on the <code>test-recursive</code> air</strong> (44/236/102/12 at k=4), and at k = 3/4, blowup 1 (44/236/229/6 at k=4, of which 28 are degree-reduction intermediates), the rest extrapolated. blake2b = 96 clocks, stage1 98k+2, fixed 6, 12 rounds; <code>blake2b.pil</code> has no LANES parameter, so its per-lane split is extrapolated from the same bus decomposition (52 lane-local lookups + 2 shared).
     <br>&middot; ZisK airs, from <code>proofman-setup stats</code> on <code>zisk.pilout</code> (2026-10-09), proved with the selected test like ZisK's own <code>default</code> starkStruct: <strong>Main</strong> nBits 22, blowup 1, fixed 2 / stage1 152 / stage2 87 / stageQ 6, 194 evals; <strong>Keccakf</strong> nBits 21, blowup 1, fixed 3 / stage1 467 / stage2 142 / stageQ 6, 3,628 evals over 140 opening points. A basic air's FRI stops at the domain 5&nbsp;+&nbsp;blowup (<code>generate_stark_struct</code>'s own <code>final_degree</code> 5), not the family terminal. The model reproduces stats' blake3 totals exactly, transcript and grinding excluded: Main 36,201 FRI / 29,551 STIR, Keccakf 44,641 / 38,940.
+    <br>&middot; <strong>ML</strong> (low-degree test &ldquo;ML&rdquo;) proves the recursion air multilinearly: only stage 1 and the fixed columns are committed, the bus goes through LogUp-GKR (28k&nbsp;+&nbsp;21 terms) and the quotient through the zerocheck at the air's own degree 5. Hashes follow <code>ml_verifier_hashes</code> rule for rule &mdash; row openings of each committed matrix at <em>t<sub>0</sub></em>, the committed &Phi; and each WHIR fold oracle at its own <em>t<sub>i</sub></em>, root reductions &mdash; with the fold schedule and <em>k<sub>1</sub></em> chosen as <code>mlinfo.rs</code> does and the queries from JBR at the solver's alpha&nbsp;0. Unlike FRI/STIR here, the <strong>transcript and grinding are included</strong>, simulated as the circuit's <code>TranscriptEngine</code> streams them (13% of the Blake3 total). Claims, which are also the zerocheck's leaves, are the 1,090 (column, offset) pairs the k&nbsp;=&nbsp;4 recursion air reads, scaled with its columns; Main/Keccakf bus terms are estimated from their stage2. <strong>Memory</strong> is the GPU prover's, to compare with <code>get_prover_memory</code>. The ML GPU prover is not built, but its kernels are, and the model is sized from them. Trace, fixed and both trees stay resident. On top sits the largest phase: stage&nbsp;1's LDE (hashed into its tree, then dropped; no codeword is kept), the GKR fraction tree at 60&nbsp;B per bus term and row (reproduces Main's 11.07&nbsp;GB measured with <code>ml_gkr_walk.cu</code>), the zerocheck at 36&nbsp;B per leaf and row after the 2<sup>4</sup> skip, or &Phi; with the WHIR oracles. The CPU prover has the same phases, measured on the Blake3 hashes air. The recursion air peaks at GKR at every blowup: its 133 bus terms cost more than its LDE even at 2<sup>2</sup>. The PLONK band is not modelled, so <strong>K</strong> under ML checks cells only.
     <br>&middot; <strong>K</strong> marks a cell whose recursive1 could verify Keccakf <strong>without its compressor</strong>: its hashes fit the cells AND its arithmetic fits the PLONK band. The band is an <strong>estimate</strong> fitted to the blake3 fibonacci setups, rows&nbsp;=&nbsp;A&middot;hashes&nbsp;+&nbsp;B&middot;(evals&nbsp;&times;&nbsp;t<sub>0</sub>) (FRI 2.45 / 0.735, STIR 3.63 / 0.808), against 84% of 2<sup>N</sup> rows. Keccakf's 3,628 evals put its DEEP sum at ~560k rows on its own, so the band, not the hashes, is what keeps its compressor.
   </footer>
 </div>
@@ -445,6 +512,21 @@ const HASHES = {
   sha256: { label: 'SHA-256', block: 8, chunkElems: 0, padBytes: 9, arity: 2, clocks: 72, fixed: 5,
             grinding: 24, fold: 4, terminal: 7, stage1: 103, stage1Base: 0, bus: 3, busBase: 0,
             laneIncludesStageQ: true, precompile: true },
+  // Tree hash: a sponge over the 25-word state with a 21-element rate (1344 of 1600 bits, 256-bit
+  // capacity, SHAKE128's): a leaf costs ceil(w / 21) permutations and an arity-4 node (4 digests x 4
+  // = 16 elements) exactly one, so FRI folds by 3 like blake2b. Fixed-length inputs, no padding block.
+  // Keccak-f as a RECURSION air, bit-position split (scratchpad prototype keccakf_rec.pil, 2026-11-03):
+  // R = 8 rows per state-group, row k holding bits 8k..8k+8 of all 25 lanes, so theta and chi are
+  // row-local and only rho crosses rows (fixed "row < m" masks); no accumulators; chi/xor5 tables in
+  // the air; 12-wide plonk band; I/O = 16 rate lanes in, 4 digest lanes out (measured; rate 21 would add 5 input lanes, not re-measured), accumulated byte by byte
+  // in the c columns and copied into the band. 216 rows per slot of 2 permutations. Widths MEASURED
+  // at k = 1 for each blowup (`measured`); extra instances add the Keccak core only (240 stage1 and
+  // the core's own stage2, `stage2PerLane`), which is extrapolated. Unlike the precompile entries this
+  // one excludes stageQ from the lane, as blake3's recursion air does.
+  keccakf8: { label: 'Keccak-f R=8', block: 21, chunkElems: 0, arity: 4, clocks: 216, opsPerSlot: 2, fixed: 66,
+              grinding: 24, recursionLlv: 4, fold: 3, terminal: 5,
+              measured: { 1: { s1: 255, s2: 234, sQ: 6 }, 2: { s1: 255, s2: 84, sQ: 12 }, 3: { s1: 255, s2: 54, sQ: 21 } },
+              stage1PerLane: 240, stage2PerLane: { 1: 141, 2: 72, 3: 51 } },
 };
 
 // A blowup of 2^b lets the quotient be split into 2^b chunks, so the
@@ -469,11 +551,21 @@ function maxDegFor(blowup) { return Math.min(2 ** blowup + 1, MAXDEG_CAP); }
 // and stage2 229 (201 bus + 28 degIm), stageQ 6 at maxDeg 3.
 function geometry(h, k, blowup) {
   const maxDeg = maxDegFor(blowup);
+  if (isMl()) return mlGeometry(h, k);
+  if (h.measured) {
+    // Pinned to a measured air at k = 1; each extra instance adds only its core columns.
+    const m = h.measured[blowup];
+    const stage1 = m.s1 + h.stage1PerLane * (k - 1);
+    const stage2 = m.s2 + h.stage2PerLane[blowup] * (k - 1);
+    const laneCols = Math.ceil((stage1 + stage2) / k);
+    return { maxDeg, busOps: 0, im: 0, stage1, stage2, stageQ: m.sQ, laneCols,
+             cellsPerPerm: h.clocks * laneCols / (h.opsPerSlot || 1) };
+  }
   const busOps = h.bus * k + h.busBase;
   const im = Math.max(0, Math.ceil((busOps - (maxDeg - 2)) / (maxDeg - 1)));
   const stage1 = h.stage1 * k + h.stage1Base;
   const degIm = maxDeg < 5 ? (h.degIm || 0) * k + (h.degImBase || 0) : 0;
-  const stage2 = FE * (im + 1) + degIm;
+  const stage2 = FE * (im + 1) + degIm + k * ((h.stage2ExtraByDeg || {})[maxDeg] || 0);
   const stageQ = FE * (maxDeg - 1);
   // Cells the verifier can spend live in the committed lanes, so the lane width
   // is the committed width divided by the lanes that share it.
@@ -481,8 +573,9 @@ function geometry(h, k, blowup) {
   // families; the recursion-air path leaves stageQ out. A definition difference, documented above.
   const laneWidth = stage1 + stage2 + (h.laneIncludesStageQ ? stageQ : 0);
   const laneCols = k > 0 ? Math.ceil(laneWidth / k) : laneWidth;
+  // A slot may prove several permutations at once (Keccak-f: 2 per 135 rows).
   return { maxDeg, busOps, im, stage1, stage2, stageQ, laneCols,
-           cellsPerPerm: h.clocks * laneCols };
+           cellsPerPerm: h.clocks * laneCols / (h.opsPerSlot || 1) };
 }
 
 function ceilDiv(a, b) { return Math.ceil(a / b); }
@@ -490,10 +583,10 @@ function ceilDiv(a, b) { return Math.ceil(a / b); }
 // How many hash permutations an air of 2^n rows with k lanes can hold. Mirrors
 // blake3.pil: NUM_OPS = 2^n / CLOCKS, minus one when the division leaves a
 // remainder (the trailing partial cycle is unusable), times LANES.
-function hashCapacity(n, clocks, k) {
+function hashCapacity(n, clocks, k, opsPerSlot = 1) {
   const rows = 2 ** n;
   const ops = Math.floor(rows / clocks) - ((rows % clocks) ? 1 : 0);
-  return Math.max(0, ops) * k;
+  return Math.max(0, ops) * k * opsPerSlot;
 }
 
 // --- Merkle authentication paths (mirrors verifier_hashes merkle_path_permutations) ---
@@ -505,8 +598,9 @@ const DIGEST_ELEMS = 4;
 // One blake3 permutation occupies CLOCKS = NUM_G_PER_ROUND * NUM_ROUNDS = 8 * 7
 // = 56 rows of one lane, whatever the lane's width -- so rowsPerPerm is 56 and
 // the cells a permutation costs is 56 x the lane width at the chosen blowup.
+// Not rounded: a Keccak-f slot is 135 rows for 2 permutations, so 67.5 (integral for the others).
 function rowsPerPerm(cellsPerPerm, instanceCols) {
-  return Math.max(1, Math.ceil(cellsPerPerm / instanceCols));
+  return Math.max(1, cellsPerPerm / instanceCols);
 }
 function merklePathDepth(heightBits, arity) { return Math.ceil(heightBits / Math.log2(arity)); }
 // ONE compression per node for every family here, including SHA-256 -- which only holds because
@@ -878,7 +972,207 @@ function proverMemoryElems(p, ldt) {
   return mem;
 }
 
+// ─── Multilinear: zerocheck + LogUp-GKR, opened by WHIR ─────────────────────
+// Port of setup/pil2-stark/src/verifier_hashes.rs::ml_verifier_hashes (CommittedPhi) and of
+// mlinfo.rs's schedule choices, with the transcript costed as the circuit's TranscriptEngine runs
+// it (one growing BLAKE3 stream: a squeeze after new input re-finalizes, merging the chunk stack).
+// Checked against the measured test-recursive key (Blake3 hashes air, 2^19, blowup 2^2): 6,678 row
+// compressions, 3,527 WHIR fold, 1,496 transcript -- the circuit's own counts.
+const ML_FOLD = 4, ML_FINAL_VARS = 6, ML_GAP = 1 / 300;
+// Referenced (column, offset) pairs per committed column: the recursion air at k=4 reads 1,090 of
+// its 279 stage-1 + fixed columns (evMap, test-recursive). They are both the claims and the zerocheck leaves.
+const ML_LEAVES_PER_COL = 1090 / 279;
+function isMl() { return getLdt() === 'ml'; }
+
+// mlinfo.rs::ml_fold_schedule: k1 packs Φ's fibres, then 4 per block until at most 6 vars remain.
+function mlFoldSchedule(n, k1) {
+  const ks = [Math.min(k1, n)];
+  let rem = n - ks[0];
+  while (rem > ML_FINAL_VARS) { const k = Math.min(ML_FOLD, rem - ML_FINAL_VARS); ks.push(k); rem -= k; }
+  return ks;
+}
+// WHIR's query count per block, JBR at the solver's alpha 0: the domain halves per block while the
+// degree drops by 2^k, so block i's rate is blowup + sum_{j<i}(k_j - 1). Reproduces [106,43,27,20].
+function mlQueries(blowup, ks) {
+  const out = [];
+  let rate = blowup;
+  for (const k of ks) {
+    const pp = 1 - Math.sqrt(2 ** -rate) - ML_GAP;
+    out.push(Math.max(1, Math.ceil((TARGET - getGrinding()) / -Math.log2(1 - pp))));
+    rate += k - 1;
+  }
+  return out;
+}
+function gkrSteps(nv) {
+  const s = []; let j = nv % 2;
+  if (j === 1) s.push([0, 1]);
+  while (j < nv) { s.push([j, 2]); j += 2; }
+  return s;
+}
+// The circuit's TranscriptEngine: absorb ops of w words, squeeze ops of w words. Blake3 streams one
+// 8-word block per compression and merges every 16-block chunk into a stack; a squeeze after new input
+// finalizes (1 + the stack's parents + 1 closing block when the stream is past one chunk).
+function transcriptCompressions(ops, h) {
+  const B = h.block, chunked = !!h.chunkElems;
+  let buf = 0, cb = 0, done = 0, stack = 0, valid = false, off = 0, c = 0;
+  for (const [squeeze, w] of ops) {
+    for (let i = 0; i < w; i++) {
+      if (!squeeze) {
+        if (buf === B) {
+          c++; buf = 0; cb++;
+          if (chunked && cb === 16) {
+            let tot = done + 1;
+            while (tot % 2 === 0) { stack--; c++; tot /= 2; }
+            stack++; done++; cb = 0;
+          }
+        }
+        buf++; valid = false; off = 0;
+      } else {
+        if (!valid || off === B) { c += stack === 0 ? 1 : stack + 1; valid = true; off = 0; }
+        off++;
+      }
+    }
+  }
+  return c;
+}
+// MlVerifierTranscript's schedule (and ml_verifier_hashes' order): seed, GKR walk, zerocheck, claims,
+// the opening reduction, column values, Φ, then WHIR's rounds, roots, OOD and query draws.
+function mlTranscriptOps(a, ks, nTail) {
+  const n = a.n, d = a.degree, l = Math.min(4, n), CW = 3, o = [[0, 3], [0, 1], [0, 3]];
+  const termBits = Math.ceil(Math.log2(Math.max(1, a.busTerms)));
+  if (a.busTerms > 0) {
+    o.push([0, 6]);
+    for (const [j, ar] of gkrSteps(termBits + n)) {
+      o.push([1, CW]);
+      for (let r = 0; r < j; r++) o.push([0, 3 << ar], [1, CW]);
+      o.push([0, 6 << ar], [1, CW * ar]);
+    }
+    o.push([1, CW], [1, 2 * CW]);
+  } else o.push([1, CW * (n + 1)]);
+  o.push([0, 3 * (d * (2 ** l - 1) + 1)], [1, CW]);
+  for (let r = l; r < n; r++) o.push([0, 3 * d], [1, CW]);
+  o.push([0, 3 * a.nClaims], [1, CW]);
+  for (let r = 0; r < n; r++) o.push([0, 6], [1, CW]);
+  o.push([0, 3 * a.nCols], [1, CW], [0, 4]);
+  let folded = 0;
+  ks.forEach((k, b) => {
+    for (let r = 0; r < k; r++) o.push([0, 6], [1, CW]);
+    folded += k;
+    if (b + 1 < ks.length) o.push([0, 4], [1, CW * (n - folded)], [0, 3]);
+    else o.push([0, 3 << nTail]);
+    o.push([1, CW], [0, 1], [1, CW]);
+  });
+  for (let r = 0; r < nTail; r++) o.push([0, 6], [1, CW]);
+  return o;
+}
+// One proof's verifier hashes for schedule ks: rows/Φ/folds as oracles, plus transcript and grinding.
+function mlHashesFor(a, h, llv, ks) {
+  const n = a.n, n0 = n + a.blowup, ext = FE, t = mlQueries(a.blowup, ks);
+  const widths = a.widths.filter(w => w > 0);
+  const p = { block: h.block, chunkElems: h.chunkElems, padBytes: h.padBytes || 0 };
+  const path = bits => merklePathPerms(bits, h.arity, h.block, llv);
+  const tree = bits => rootReductionPerms(h.arity, bits, llv);
+  const oracles = [];
+  widths.forEach((w, m) => oracles.push({ name: m === 0 ? 'stage 1 rows' : (m === 1 ? 'fixed rows' : `matrix ${m}`),
+    treeBits: n0, payload: `${w} cols`, leaf: leafHashes(p, w), path: path(n0), queries: t[0], roots: tree(n0) }));
+  let dom = n0;
+  ks.forEach((k, b) => {
+    const fiber = dom - k;
+    oracles.push({ name: b === 0 ? 'WHIR Φ fibres' : `WHIR f_${b}`, treeBits: fiber, payload: `${ext << k} elems`,
+      leaf: leafHashes(p, ext << k), path: path(fiber), queries: t[b], roots: tree(fiber) });
+    dom = n0 - (b + 1);
+  });
+  const nTail = n - ks.reduce((s, k) => s + k, 0);
+  let transcript = transcriptCompressions(mlTranscriptOps(a, ks, nTail), h);
+  let grinding = 0;
+  ks.forEach((k, b) => {
+    const qBits = b === 0 ? n0 : n0 - b - k;
+    transcript += 1 + Math.ceil(Math.ceil(t[b] * qBits / 63) / h.block);
+    if (getGrinding() > 0) grinding++;
+  });
+  const linear = oracles.reduce((s, o) => s + o.leaf * o.queries, 0);
+  const merkle = oracles.reduce((s, o) => s + o.path * o.queries + o.roots, 0);
+  return { ks, t, oracles, transcript, grinding, linear, merkle, total: linear + merkle + transcript + grinding };
+}
+// mlinfo.rs::ml_params: the k1 in 4..1 whose proof the recursive verifier hashes least (ties: larger k1).
+function mlVerifierHashes(a, h, llv) {
+  let best = null;
+  for (let k1 = Math.min(ML_FOLD, a.n); k1 >= 1; k1--) {
+    const r = mlHashesFor(a, h, llv, mlFoldSchedule(a.n, k1));
+    if (!best || r.total < best.total) best = r;
+  }
+  return best;
+}
+// Widths under ML: the bus is GKR's and the quotient the zerocheck's, so only stage 1 is committed, and
+// the degree no longer follows the blowup (no degree-reduction intermediates either).
+function mlGeometry(h, k) {
+  const stage1 = h.measured ? h.measured[1].s1 + h.stage1PerLane * (k - 1) : h.stage1 * k + h.stage1Base;
+  const laneCols = Math.ceil(stage1 / k);
+  const busOps = h.bus ? h.bus * k + h.busBase : (h.mlBusTerms || 0) * k;
+  return { maxDeg: h.mlDegree || 5, busOps, im: 0, stage1, stage2: 0, stageQ: 0, laneCols,
+           cellsPerPerm: h.clocks * laneCols / (h.opsPerSlot || 1) };
+}
+// GPU prover memory under ML, as the GPU prover would hold it (none exists yet; the kernels do):
+// resident trace and fixed at 2^n plus both matrices' trees, and on top the largest phase:
+//   commit  stage 1's whole LDE, hashed into its tree and dropped (no codeword is kept; the
+//           opening re-encodes only the queried rows, as the CPU prover already does)
+//   GKR     60 B per bus term and row: input p + q 32, step layers 16, round scratch 12. Reproduces
+//           Main 11.07 GB and Binary 2.26 GB measured with ml_gkr_walk.cu (2026-12-14)
+//   ZC      36 B per referenced (column, offset) and row after the 2^l skip: lift + scratch (zcharness)
+//   open    Φ's table and codeword, its tree, each fold oracle and its tree
+// The CPU prover follows the same phases at 48 B (GKR) and 24 B (ZC): measured on hashes/Blake3 2^19,
+// 2026-12-22, 2.868 GB GKR and 3.59 GB codeword.
+const ML_GKR_WORDS = 60 / 8, ML_ZC_WORDS = 36 / 8;
+function mlMemoryElems(p, a, r) {
+  const rows = 2 ** p.n, n0 = p.n + p.blowup, ext = 2 ** n0;
+  const widths = [p.stage1, p.fixed].filter(w => w > 0);
+  const resident = rows * (p.stage1 + p.fixed) + widths.length * numNodesMt(ext, p.arity);
+  const phases = {
+    commit: ext * p.stage1,
+    GKR: ML_GKR_WORDS * a.busTerms * rows,
+    zerocheck: ML_ZC_WORDS * a.nClaims * 2 ** (p.n - Math.min(4, p.n)),
+    opening: FE * (rows + ext),
+  };
+  let dom = n0;
+  r.ks.forEach((k, b) => {
+    if (b > 0) phases.opening += 2 ** dom * FE;
+    phases.opening += numNodesMt(2 ** (dom - k), p.arity);
+    dom = n0 - (b + 1);
+  });
+  const peak = Object.keys(phases).reduce((x, y) => (phases[y] > phases[x] ? y : x));
+  return { total: resident + phases[peak], peak };
+}
+function mlEstimate(p) {
+  const h = p.hash;
+  const cols = p.stage1 + p.fixed;
+  const a = { n: p.n, blowup: p.blowup, widths: [p.stage1, p.fixed], degree: p.mlDegree ?? p.maxDeg ?? 5,
+              busTerms: p.busTerms ?? p.busOps ?? 0, nClaims: p.nClaims ?? Math.round(ML_LEAVES_PER_COL * cols), nCols: cols };
+  const r = mlVerifierHashes(a, h, p.llv);
+  const mem = mlMemoryElems(p, a, r);
+  const totalHashes = r.total * p.proofs;
+  const totalCells = totalHashes * p.cpb;
+  const rows = 2 ** p.n;
+  const rpp = rowsPerPerm(p.cpb, p.instanceCols);
+  const blakesNeeded = Math.ceil(totalHashes * rpp / rows);
+  const fits = p.blakes > 0 ? blakesNeeded <= p.blakes : Math.ceil(totalCells / rows) <= p.stage1;
+  return { steps: r.ks, q: r.t[0], hpq: r.oracles.reduce((s, o) => s + o.leaf, 0),
+           merklePerQuery: r.oracles.reduce((s, o) => s + o.path, 0),
+           linearHashes: r.linear * p.proofs, merkleHashes: r.merkle * p.proofs, totalHashes, totalCells,
+           blakesNeeded, rowsPerPerm: rpp, fits, memGb: mem.total * 8 / (1024 ** 3), memPeak: mem.peak,
+           ldt: { kind: 'ml', traceQueries: r.t[0], oracles: r.oracles, ml: r } };
+}
+function mlBreakdown(e) {
+  const r = e.ldt.ml;
+  const rows = r.oracles.map(o => [o.name, `2^${o.treeBits}`, o.payload, o.leaf, o.path, o.queries]);
+  rows.push(['transcript + query draws', '', 'GKR, zerocheck, claims', r.transcript, 0, 1]);
+  if (r.grinding) rows.push(['proof-of-work', '', `${r.grinding} grinds`, r.grinding, 0, 1]);
+  const roots = r.oracles.reduce((s, o) => s + o.roots, 0);
+  return { rows, kind: 'ml',
+           finalNote: `final polynomial sent in the clear · WHIR fold ${r.ks.join('/')} · + ${roots} root-reduction hashes` };
+}
+
 function estimate(p) {
+  if (isMl()) return mlEstimate(p);
   const cpb = p.cpb;
   const ldt = ldtLayers(p);
   const steps = ldt.steps;
@@ -928,8 +1222,11 @@ function estimate(p) {
 // so it is checked here as "fits WITHOUT one". Reproduces stats' blake3 hash totals (transcript and
 // grinding excluded, as everywhere on this page): Main FRI 36,201 / STIR 29,551, Keccakf FRI 44,641 /
 // STIR 38,940.
-const MAIN = { name: 'Main', basic: true, n: 22, blowup: 1, fixed: 2, stageQ: 6, stage2: 87, stage1: 152, openings: 3, proofs: 1, blakes: 0 };
-const KECCAKF = { name: 'Keccakf', basic: true, n: 21, blowup: 1, fixed: 3, stageQ: 6, stage2: 142, stage1: 467, openings: 140, proofs: 1, blakes: 0 };
+// busTerms (ML only) are ESTIMATES from stage2 (two terms per im at degree 3); nClaims are the univariate evals.
+const MAIN = { name: 'Main', basic: true, n: 22, blowup: 1, fixed: 2, stageQ: 6, stage2: 87, stage1: 152, openings: 3, proofs: 1, blakes: 0,
+               busTerms: 58, nClaims: 194, mlDegree: 3 };
+const KECCAKF = { name: 'Keccakf', basic: true, n: 21, blowup: 1, fixed: 3, stageQ: 6, stage2: 142, stage1: 467, openings: 140, proofs: 1, blakes: 0,
+                  busTerms: 94, nClaims: 3628, mlDegree: 3 };
 function airParams(air, fold, cpb, laneCols) {
   const h = currentHash();
   return { ...air, fold, cpb, hash: h, block: h.block, chunkElems: h.chunkElems, padBytes: h.padBytes || 0,
@@ -946,6 +1243,7 @@ const BAND_FIT = { fri: [2.45, 0.735], stir: [3.63, 0.808] };
 const BAND_SHARE = 0.84;
 const AIR_EVALS = { Main: 194, Keccakf: 3628 };
 function bandRows(air, e) {
+  if (e.ldt.kind === 'ml') return 0;   // not modelled: measured at 49% of the hash rows on Blake3
   const [a, b] = BAND_FIT[e.ldt.kind];
   return Math.round(a * e.totalHashes + b * AIR_EVALS[air.name] * e.ldt.traceQueries);
 }
@@ -955,6 +1253,7 @@ function bandCapacity(n) { return Math.round(BAND_SHARE * 2 ** n); }
 // for its tree, and its OWN query count -- which is the whole point under STIR, where the trace
 // is opened t_0 times and every later oracle fewer. Under FRI every row repeats the same q.
 function hashBreakdown(p, e) {
+  if (e.ldt.kind === 'ml') return mlBreakdown(e);
   const ext = p.n + p.blowup;
   const rows = [];
   const ldt = e.ldt;
@@ -989,7 +1288,7 @@ function fillBreakdown(id, bd, leafTotal, merkleTotal, queries, proofs, grandTot
     body +
     `<tr class="dim"><td colspan="7">${bd.finalNote}</td></tr>` +
     `<tr class="tot"><td>per proof</td><td></td><td></td>` +
-    `<td>${leafTotal}</td><td>${merkleTotal}</td><td>${bd.kind === 'stir' ? 'varies' : queries}</td>` +
+    `<td>${leafTotal}</td><td>${merkleTotal}</td><td>${bd.kind === 'fri' ? queries : 'varies'}</td>` +
     `<td>${Math.round(grandTotal / proofs).toLocaleString()}</td></tr>` +
     `<tr class="mul"><td colspan="6">x ${proofs} proof${proofs === 1 ? '' : 's'}</td>` +
     `<td>${grandTotal.toLocaleString()}</td></tr>`;
@@ -998,7 +1297,7 @@ function fillBreakdown(id, bd, leafTotal, merkleTotal, queries, proofs, grandTot
 // ---- UI ----
 // 2^23 is the largest air the pipeline builds; 2^24 is not a configuration to plan for.
 const N_RANGE = [17,18,19,20,21,22,23];
-const MEM_BUDGET_GB = 32;
+const MEM_BUDGET_GB = 64;
 // Past 2^3 the max constraint degree saturates at 8, so every wider blowup is the
 // same arithmetization on a bigger domain -- not a configuration worth a column.
 const B_RANGE = [1,2,3];
@@ -1046,7 +1345,7 @@ function recParams() {
 function withGeom(base, n, blowup, k = base.blakes) {
   const g = geometry(base.hash, k, blowup);
   return { ...base, n, blowup, blakes: k, maxDeg: g.maxDeg, laneCols: g.laneCols,
-           stage1: g.stage1, stage2: g.stage2, stageQ: g.stageQ,
+           stage1: g.stage1, stage2: g.stage2, stageQ: g.stageQ, busOps: g.busOps,
            instanceCols: g.laneCols, cpb: g.cellsPerPerm };
 }
 
@@ -1079,7 +1378,8 @@ function render() {
   const metric = document.getElementById('metric').value;
   document.getElementById('bkv').textContent = base.blakes;
   document.getElementById('bknote').textContent =
-    `${hashDef.label}: ${hashDef.block * 8}-byte block (${hashDef.block} elems/compression) → arity-${hashDef.arity} tree · ${hashDef.clocks} clocks/permutation`
+    `${hashDef.label}: ${hashDef.block * 8}-byte block (${hashDef.block} elems/compression) → arity-${hashDef.arity} tree · `
+    + (hashDef.opsPerSlot ? `${hashDef.clocks} rows per ${hashDef.opsPerSlot} permutations` : `${hashDef.clocks} clocks/permutation`)
     + (hashDef.precompile ? ' · PRECOMPILE widths (examples/hashes, not a recursion air) · no LANES parameter, so k does not amortize' : '');
   // llv is LEVELS at any arity, so the node count it keeps is arity^llv — 16 at arity 4,
   // 4 at arity 2. Report it against the selected cell's tree height.
@@ -1096,10 +1396,14 @@ function render() {
     const at = kind => { const prev = ldtSelect.value; ldtSelect.value = kind;
                          const e = estimate(withGeom(base, sel.n, sel.blowup));
                          ldtSelect.value = prev; return e; };
-    const fri = at('fri'), stir = at('stir');
-    const cur = getLdt() === 'stir' ? stir : fri;
+    const fri = at('fri'), stir = at('stir'), ml = at('ml');
+    const cur = getLdt() === 'stir' ? stir : getLdt() === 'ml' ? ml : fri;
     const delta = fri.totalHashes ? Math.round(100 * (stir.totalHashes / fri.totalHashes - 1)) : 0;
-    document.getElementById('ldtnote').textContent = cur.ldt.kind === 'stir'
+    const dMl = fri.totalHashes ? Math.round(100 * (ml.totalHashes / fri.totalHashes - 1)) : 0;
+    document.getElementById('ldtnote').textContent = cur.ldt.kind === 'ml'
+      ? `t = ${cur.ldt.ml.t.join('/')} · fold ${cur.ldt.ml.ks.join('/')} · only stage 1 committed · `
+        + `${dMl}% verifier hashes vs FRI (transcript included)`
+      : cur.ldt.kind === 'stir'
       // oracles[0] IS t_0 -- f_0's coset tree is opened as often as the trace trees -- so the
       // schedule is the oracle list, with no separate leading term.
       ? `t = ${cur.ldt.oracles.map(o => o.queries).join('/')} · `
@@ -1237,10 +1541,10 @@ function renderDetail(data, base) {
   // ---- geometry, at this cell's blowup ----
   set('dCols', `fixed ${p.fixed} · stage1 ${p.stage1} · stage2 ${p.stage2} · stageQ ${p.stageQ}`);
   set('dLane', `${p.laneCols} cols/lane × ${base.blakes} lanes · ${e.rowsPerPerm} rows/perm`);
-  set('dCpb', `${p.cpb.toLocaleString()} cells`);
+  set('dCpb', `${Math.round(p.cpb).toLocaleString()} cells`);
 
   // ---- throughput: permutations the air can hold vs what it spends on itself ----
-  const cap = hashCapacity(sel.n, h.clocks, base.blakes);
+  const cap = hashCapacity(sel.n, h.clocks, base.blakes, h.opsPerSlot);
   const spare = cap - e.totalHashes;
   set('dCap', `${cap.toLocaleString()} ${h.label} perms`);
   set('dUse', `${e.totalHashes.toLocaleString()} (${cap ? Math.round(100 * e.totalHashes / cap) : 0}%)`);
@@ -1251,11 +1555,15 @@ function renderDetail(data, base) {
   const kq = airEstimate(KECCAKF, base.fold, p.cpb, p.laneCols);
   const bandCap = bandCapacity(sel.n);
   set('dMainPct', `${Math.round(100 * d.mainCells / d.cellsAvail)}% of budget`);
-  set('dKecPct', `${Math.round(100 * d.kecCells / d.cellsAvail)}% cells · band ${Math.round(100 * bandRows(KECCAKF, kq) / bandCap)}%`);
-  set('dMem', `${e.memGb.toFixed(2)} / ${MEM_BUDGET_GB} GB`);
+  set('dKecPct', `${Math.round(100 * d.kecCells / d.cellsAvail)}% cells · `
+    + (kq.ldt.kind === 'ml' ? 'band not modelled' : `band ${Math.round(100 * bandRows(KECCAKF, kq) / bandCap)}%`));
+  set('dMem', `${e.memGb.toFixed(2)} / ${MEM_BUDGET_GB} GB${e.memPeak ? ` · peak at ${e.memPeak}` : ''}`);
 
   // ---- where the hashes come from ----
-  set('dCalc', e.ldt.kind === 'stir'
+  set('dCalc', e.ldt.kind === 'ml'
+    ? `WHIR: rows and Φ x ${e.q}, folds x ${e.ldt.ml.t.slice(1).join(' / ')}, + ${e.ldt.ml.transcript} transcript `
+      + `= ${e.totalHashes.toLocaleString()} over ${base.proofs} proofs`
+    : e.ldt.kind === 'stir'
     ? `STIR: trace and f_0 x ${e.q}, then ${e.ldt.oracles.slice(1).map(o => o.queries).join(' / ')} `
       + `= ${e.totalHashes.toLocaleString()} over ${base.proofs} proofs`
     : `(${e.hpq} leaf + ${e.merklePerQuery} merkle) x ${e.q} queries x ${base.proofs} proofs = ${e.totalHashes.toLocaleString()}`);
@@ -1268,8 +1576,10 @@ function renderDetail(data, base) {
   // STIR's domain only HALVES per round while the degree drops by 2^k, so the rate
   // improves every round -- which is exactly why its query counts collapse. Showing
   // the rate alongside is the only way that reads as intended rather than as a bug.
-  set('dFoldK', e.ldt.kind === 'stir' ? 'STIR degree / rate' : 'FRI steps (nBits)');
-  set('dFold', e.ldt.kind === 'stir'
+  set('dFoldK', e.ldt.kind === 'ml' ? 'WHIR fold bits / queries' : e.ldt.kind === 'stir' ? 'STIR degree / rate' : 'FRI steps (nBits)');
+  set('dFold', e.ldt.kind === 'ml'
+    ? '[' + e.ldt.ml.ks.map((k, i) => `${k}/${e.ldt.ml.t[i]}`).join(' → ') + ']'
+    : e.ldt.kind === 'stir'
     ? '[' + e.ldt.stir.dims.map((d, i) => `2^${d}/1:2^${e.ldt.stir.rates[i]}`).join(' → ') + ']'
     : '[' + e.steps.join(' → ') + ']');
 
