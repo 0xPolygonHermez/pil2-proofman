@@ -485,9 +485,8 @@ fn run_pipeline(
                 }
                 let verdict = match (pow, tuned) {
                     (Err(e), _) | (_, Err(e)) => return Some(Err(e)),
-                    (Ok(Some(why)), _) => Err(why),
-                    (Ok(None), Ok(Some(ck))) => Ok(ck),
-                    (Ok(None), Ok(None)) => {
+                    (Ok(()), Ok(Some(ck))) => Ok(ck),
+                    (Ok(()), Ok(None)) => {
                         Err(format!("{} ops: still spills at chunk {}", c.n_ops, autotune::q_chunk_floor(c.n_ops)))
                     }
                 };
@@ -497,6 +496,13 @@ fn run_pipeline(
     } else {
         Default::default()
     };
+    // With a fixed `--chunk` the table TUs are tuned and compiled the same way, across AIRs.
+    if !autotune {
+        built.par_iter().try_for_each(|(c, r)| match r {
+            Ok((ir, _)) => build_pow_tu(tc, work, &c.sym, ir),
+            Err(_) => Ok(()),
+        })?;
+    }
 
     // Phase 3: emit the .cu sources; record per-sym slot counts.
     let mut slots_by_sym: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
@@ -540,18 +546,9 @@ fn run_pipeline(
         for (fname, text) in emit::emit_air(ir, &plan, &c.sym) {
             std::fs::write(work.join(&fname), text)?;
         }
-        // With autotune on, the table and generic-expression TUs were emitted and compiled in
-        // phase 2; otherwise they are built here the same way: only Q's chunk depends on `--chunk`
-        // (a dry run only writes the table TU, at the first slice size).
+        // With autotune on, the generic-expression TUs were emitted and compiled in phase 2;
+        // otherwise they are built here the same way: only Q's chunk depends on `--chunk`.
         if !autotune {
-            if cfg.dry_run {
-                for (fname, text) in emit::emit_pow_tu(&c.sym, ir, emit::tab_slice_start()) {
-                    std::fs::write(work.join(fname), text)?;
-                }
-            } else if let Some(why) = build_pow_tu(tc, work, &c.sym, ir)? {
-                skipped.push((c.name.clone(), why));
-                continue;
-            }
             build_exprs_tus(tc, work, &c.sym, xitems, &c.expr_info.quotient_pairs())?;
         }
         let n_ext = 1u64 << c.stark_info.stark_struct.n_bits_ext;
@@ -792,22 +789,18 @@ fn build_exprs_tus(
 }
 
 /// Emit the per-launch table TUs of one AIR (if it has any) into `work` and compile them, halving
-/// the slice size of the table program while a table kernel keeps local memory (the post-link
-/// audit would drop the whole library for it). `Ok(None)` = compiled clean or not needed;
-/// `Ok(Some(why))` = the smallest slice still spills (skip the AIR).
-fn build_pow_tu(tc: &Toolchain, work: &Path, sym: &str, ir: &ir::Ir) -> Result<Option<String>> {
+/// the slice size of the table program while a table kernel keeps local memory. If the smallest
+/// slice still spills the TUs stay as they are: the post-link audit rejects the library.
+fn build_pow_tu(tc: &Toolchain, work: &Path, sym: &str, ir: &ir::Ir) -> Result<()> {
     // Above `ir.tab.len()` every size is the same whole program.
     let mut slice = emit::tab_slice_start().min(ir.tab.len().max(1));
     let floor = emit::TAB_SLICE_MIN.min(slice);
-    let mut cus: Vec<PathBuf> = Vec::new();
     loop {
-        // A smaller slice may plan fewer TUs than the last try: none of its files may reach the link.
-        for cu in cus.drain(..) {
-            let _ = std::fs::remove_file(cu.with_extension("o"));
-            let _ = std::fs::remove_file(cu);
-        }
-        let files = emit::emit_pow_tu(sym, ir, slice);
-        for (fname, text) in &files {
+        // Every `gen_<sym>_pow*` object in `work` is linked, and the last try, or an earlier run
+        // in a kept directory, may have planned more TUs than this one.
+        clear_pow_tu(work, sym);
+        let mut cus: Vec<PathBuf> = Vec::new();
+        for (fname, text) in emit::emit_pow_tu(sym, ir, slice) {
             let cu = work.join(fname);
             std::fs::write(&cu, text)?;
             cus.push(cu);
@@ -822,12 +815,26 @@ fn build_pow_tu(tc: &Toolchain, work: &Path, sym: &str, ir: &ir::Ir) -> Result<O
             eprintln!("  [tune] {sym} table slice={slice} ({} TUs) -> STACK={stack}", cus.len());
         }
         if stack == 0 {
-            return Ok(None);
+            return Ok(());
         }
         if slice <= floor {
-            return Ok(Some(format!("table program still spills at slice {slice} (STACK {stack})")));
+            eprintln!("  [tune] {sym} table program still spills at slice {slice}; the audit will reject the library");
+            return Ok(());
         }
         slice = (slice / 2).max(floor);
+    }
+}
+
+/// Remove the table TUs of `sym` (sources and objects) from `work`.
+fn clear_pow_tu(work: &Path, sym: &str) {
+    for ext in ["cu", "o"] {
+        for f in collect_artifacts(work, sym, ext) {
+            let is_pow =
+                f.file_name().and_then(|s| s.to_str()).is_some_and(|s| s.starts_with(&format!("gen_{sym}_pow")));
+            if is_pow {
+                let _ = std::fs::remove_file(f);
+            }
+        }
     }
 }
 
@@ -985,7 +992,12 @@ mod tests {
         let work = WorkDir::new(None).unwrap();
         std::fs::write(work.path().join("gen_common.cuh"), emit::COMMON_CUH).unwrap();
         let tc = Toolchain::new(None, "auto", work.path()).unwrap();
-        assert_eq!(build_pow_tu(&tc, work.path(), "t", &ir).unwrap(), None);
+        // Leftovers of an earlier run that planned more slices: they must not reach the link.
+        for stale in ["gen_t_pow_s99.cu", "gen_t_pow_s99.o"] {
+            std::fs::write(work.path().join(stale), "stale").unwrap();
+        }
+        build_pow_tu(&tc, work.path(), "t", &ir).unwrap();
+        assert!(!work.path().join("gen_t_pow_s99.o").exists() && !work.path().join("gen_t_pow_s99.cu").exists());
         let objs = collect_artifacts(work.path(), "t", "o");
         let first = emit::emit_pow_tu("t", &ir, emit::TAB_SLICE).len();
         assert!(objs.len() > first, "the first size ({first} TUs) spills; a smaller one was needed: {objs:?}");
