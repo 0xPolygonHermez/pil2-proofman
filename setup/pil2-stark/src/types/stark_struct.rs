@@ -90,11 +90,20 @@ impl StarkStructsConfig {
     /// What the user configured for this air, and nothing else. Defaults belong to
     /// `generate_stark_struct`, which knows the hash family; filling one in here made
     /// `pow_bits` family-blind and shadowed the default below it.
+    ///
+    /// An air's own entry replaces `"default"` whole, but for the commitment hash: it is the
+    /// key's, so an entry that names none takes the default's.
     pub fn resolve(&self, airgroup_name: &str, air_name: &str) -> StarkSettings {
-        self.lookup_nested(airgroup_name, air_name)
+        let default = self.lookup_flat("default");
+        let mut settings = self
+            .lookup_nested(airgroup_name, air_name)
             .or_else(|| if air_name == RECURSION_KEY { None } else { self.lookup_flat(air_name) })
-            .or_else(|| self.lookup_flat("default"))
-            .unwrap_or_default()
+            .or_else(|| default.clone())
+            .unwrap_or_default();
+        if settings.commitment_hash.is_none() {
+            settings.commitment_hash = default.and_then(|d| d.commitment_hash);
+        }
+        settings
     }
 
     /// The hash the key's basic airs commit with: what they name, else `family`'s. The prover hashes
@@ -764,6 +773,13 @@ mod tests {
         assert_eq!(key_hash(both).unwrap(), CommitmentHash::Sha256);
         let e = key_hash(r#"{"A": {"commitmentHash": "sha256"}}"#).unwrap_err().to_string();
         assert!(e.contains("a key commits with one hash"), "{e}");
+        // An air with an entry of its own takes the default's hash, and nothing else of it.
+        let own = r#"{"default": {"commitmentHash": "keccak256", "initialBlowupFactor": 3}, "A": {"finalDegree": 5}}"#;
+        assert_eq!(key_hash(own).unwrap(), CommitmentHash::Keccak256);
+        let a = StarkStructsConfig::from_json_str(own).unwrap().resolve("G", "A");
+        assert_eq!((a.commitment_hash, a.initial_blowup_factor), (Some(CommitmentHash::Keccak256), None));
+        let e = key_hash(r#"{"default": {"commitmentHash": "keccak256"}, "A": {"commitmentHash": "sha256"}}"#);
+        assert!(e.unwrap_err().to_string().contains("a key commits with one hash"));
         assert!(StarkStructsConfig::from_json_str(r#"{"default": {"commitmentHash": "sha3"}}"#).is_err());
     }
 
