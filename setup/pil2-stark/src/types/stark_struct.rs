@@ -4,7 +4,7 @@ use proofman_common::hash_family::{self, CommitmentHash, HashFamily};
 
 /// Configuration settings provided by the user to generate a StarkStruct.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StarkSettings {
     #[serde(default)]
     pub verification_hash_type: Option<String>,
@@ -981,6 +981,9 @@ mod tests {
         assert!(e.contains("entry 'default'") && e.contains("WHIR") && e.contains("STIR"), "{e}");
         let e = err(r#"{ "default": { "commitmentHash": "sha3" } }"#);
         assert!(e.contains("entry 'default'") && e.contains("sha3"), "{e}");
+        // A misspelled setting is refused, not ignored: the key would silently keep its default.
+        let e = err(r#"{ "default": { "commitmentHsh": "blake3" } }"#);
+        assert!(e.contains("entry 'default'") && e.contains("commitmentHsh") && e.contains("commitmentHash"), "{e}");
         // A nested entry too: it used to fall back to a flat one with every setting ignored.
         let e = err(r#"{ "G": { "A": { "grindingBits": "many" } } }"#);
         assert!(e.contains("entry 'G'") && e.contains("many"), "{e}");
