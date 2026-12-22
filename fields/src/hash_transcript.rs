@@ -83,6 +83,10 @@ impl<F: PrimeField64, H: TranscriptHash> HashTranscript<F, H> {
     }
 
     pub fn put(&mut self, inputs: &[F]) {
+        // Absorbing nothing leaves the stream, and so the position in its XOF, as they were.
+        if inputs.is_empty() {
+            return;
+        }
         for x in inputs {
             self.hasher.update(&x.as_canonical_u64().to_le_bytes());
         }
@@ -201,6 +205,24 @@ mod tests {
         fresh.put(&words(4));
         fresh.put(&words(1));
         assert_eq!(draw(&mut fresh, 3), b);
+    }
+
+    /// As in the C++ transcript (StreamTranscript::absorb): an empty put does not rewind the XOF.
+    #[test]
+    fn an_empty_put_keeps_the_challenge_position() {
+        fn check<H: TranscriptHash>() {
+            let mut t = HashTranscript::<Goldilocks, H>::new();
+            t.put(&words(4));
+            let mut got = draw(&mut t, 1);
+            t.put(&[]);
+            got.extend(draw(&mut t, 5));
+
+            let mut fresh = HashTranscript::<Goldilocks, H>::new();
+            fresh.put(&words(4));
+            assert_eq!(got, draw(&mut fresh, 6));
+        }
+        check::<sha2::Sha256>();
+        check::<sha3::Keccak256>();
     }
 
     #[rustfmt::skip]
