@@ -121,14 +121,33 @@ void checkGolden(const GoldenXof (&golden)[N])
                     ASSERT_EQ(x[i], g.out[4 * ob + i]) << "n=" << g.n << " split=" << split << " block=" << ob;
             }
         }
-
-        if (g.n == 8)
-        {
-            uint64_t p8[8];
-            hashcore::xof8<C>(in.data(), p8);
-            for (int i = 0; i < 8; ++i) ASSERT_EQ(p8[i], g.out[i]) << "xof8 word=" << i;
-        }
     }
+}
+
+// xof8 of the first 8 words of the stream 7i + 3: the words hashed as a tree node, then XOF block 1
+// of that digest. From tests/hash_core_golden.py.
+const uint64_t kSha256GoldenXof8[8] = {
+    6490625544983568441ULL, 18081771834186824099ULL, 17961885020298832840ULL, 1049990028784439878ULL,
+    5781219986474676399ULL, 3056699585114375395ULL, 3349287415978255770ULL, 18056932147414170903ULL,
+};
+const uint64_t kKeccak256GoldenXof8[8] = {
+    11948808127664652979ULL, 18129401395615062439ULL, 14290211047259520794ULL, 1305986246446945431ULL,
+    4675030903386325993ULL, 12615940630514335409ULL, 16678451020074135388ULL, 9359164750281097718ULL,
+};
+
+// Grinding's hash, and the verifier's entry to it (xof8), which takes any representative of a word.
+template <class C>
+void checkXof8(const uint64_t want[8])
+{
+    const std::vector<uint64_t> in = makeStream(8);
+    uint64_t out[8];
+    hashcore::xof8<C>(in.data(), out);
+    for (int i = 0; i < 8; ++i) ASSERT_EQ(out[i], want[i]) << "xof8 word=" << i;
+
+    Goldilocks::Element x[8], y[8];
+    for (int i = 0; i < 8; ++i) x[i].fe = in[i] + (i % 3 == 0 ? hashcore::GL_P : 0);
+    HashGoldilocks<C>::xof8(y, x);
+    for (int i = 0; i < 8; ++i) ASSERT_EQ(y[i].fe, want[i]) << "verifier xof8 word=" << i;
 }
 
 // A word is hashed as its canonical value: x and x + p are the same element.
@@ -247,7 +266,7 @@ void checkMerkleTree(uint64_t nRows, uint64_t nCols, uint64_t arity)
     for (int i = 0; i < 4; ++i) ASSERT_EQ(root[i].fe, level.back()[i]);
 }
 
-// The nonce is the smallest one whose hash has n_bits leading zeros.
+// The nonce is the smallest one that the verifier's check (xof8) accepts at n_bits.
 template <class C>
 void checkGrinding()
 {
@@ -258,9 +277,9 @@ void checkGrinding()
     for (uint64_t n = 0; n <= nonce; ++n)
     {
         const uint64_t m[8] = {in[0], in[1], in[2], n, 0, 0, 0, 0};
-        uint64_t dig[4];
-        hashcore::hash_le64<C>(m, 8, dig);
-        ASSERT_EQ(dig[0] < (uint64_t(1) << (64 - n_bits)), n == nonce) << "nonce " << n;
+        uint64_t out[8];
+        hashcore::xof8<C>(m, out);
+        ASSERT_EQ(out[0] < (uint64_t(1) << (64 - n_bits)), n == nonce) << "nonce " << n;
     }
 }
 
@@ -274,6 +293,7 @@ TEST(HashCore, Sha256MerkleTree)
     for (uint64_t nCols : {1ull, 7ull, 8ull, 9ull, 38ull})
         for (uint64_t nRows : {1ull, 2ull, 37ull, 64ull}) checkMerkleTree<sha256core::Core>(nRows, nCols, 2);
 }
+TEST(HashCore, Sha256Xof8) { checkXof8<sha256core::Core>(kSha256GoldenXof8); }
 TEST(HashCore, Sha256GrindingFindsTheMinimalNonce) { checkGrinding<sha256core::Core>(); }
 
 TEST(HashCore, Keccak256MatchesTheReference) { checkGolden<keccakcore::Core>(kKeccak256Golden); }
@@ -285,4 +305,5 @@ TEST(HashCore, Keccak256MerkleTree)
         for (uint64_t nRows : {1ull, 2ull, 37ull, 64ull})
             for (uint64_t arity : {2ull, 4ull}) checkMerkleTree<keccakcore::Core>(nRows, nCols, arity);
 }
+TEST(HashCore, Keccak256Xof8) { checkXof8<keccakcore::Core>(kKeccak256GoldenXof8); }
 TEST(HashCore, Keccak256GrindingFindsTheMinimalNonce) { checkGrinding<keccakcore::Core>(); }

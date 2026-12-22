@@ -1,7 +1,8 @@
 # Golden vectors of test_hash_core_cpu.cpp, computed with Python's hashlib and not with this codebase.
 # Prints the rows of kSha256Golden and kKeccak256Golden: for the message of n words 7 i + 3, the XOF
 # blocks 0, 1 and 2 (hash_core.hpp gives the conventions). Then the rows of kSha256GoldenNodes:
-# the SHA-256 tree node of the first n of those words.
+# the SHA-256 tree node of the first n of those words. Then kSha256GoldenXof8 and
+# kKeccak256GoldenXof8: xof8 of the first 8 of those words.
 # Run: python3 hash_core_golden.py
 import hashlib
 import struct
@@ -134,6 +135,12 @@ def sha256_node(words):
     return [canon(w) for w in struct.unpack("<4Q", sha256_blocks(data))]
 
 
+# Grinding's xof8: the 8 words hashed as a tree node, then XOF block 1 of that digest.
+def xof8(name, words):
+    d = sha256_node(words) if name == "sha256" else digest(name, words)
+    return d + xof(name, d, 1)
+
+
 if __name__ == "__main__":
     for name in ("sha256", "keccak256"):
         print(f"// {name}")
@@ -146,3 +153,7 @@ if __name__ == "__main__":
     for n in (8, 12, 16):
         out = sha256_node([7 * i + 3 for i in range(n)])
         print(f"    {{{n}, {{" + ", ".join(f"{w}ULL" for w in out) + "}},")
+    for name in ("sha256", "keccak256"):
+        print(f"// {name} xof8")
+        out = xof8(name, [7 * i + 3 for i in range(8)])
+        print("    " + ",\n    ".join(", ".join(f"{w}ULL" for w in out[i:i + 4]) for i in (0, 4)) + ",")

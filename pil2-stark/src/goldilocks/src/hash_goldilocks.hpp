@@ -80,8 +80,8 @@ public:
         delete[] cursor;
     }
 
-    // The minimal nonce whose hash [c0, c1, c2, nonce, 0, 0, 0, 0] has n_bits leading zero bits in
-    // its first word.
+    // The minimal nonce for which the first word of xof8([c0, c1, c2, nonce, 0, 0, 0, 0]) has
+    // n_bits leading zero bits.
     static void grinding(uint64_t &nonce, const uint64_t *in, const uint32_t n_bits)
     {
         if (n_bits == 0) { nonce = 0; return; } // every nonce passes (and 1 << 64 below is UB)
@@ -110,7 +110,7 @@ public:
                 if (i >= local_found) break;
 
                 state[3] = i;
-                hashcore::hash_le64<C>(state, 8, out);
+                hashcore::hash_node<C>(state, 8, out);
                 if (out[0] < level)
                 {
                     // Threads walk disjoint residues upwards, so each one's first hit is its minimum.

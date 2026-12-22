@@ -30,9 +30,9 @@
 //   STATE_WORDS, pack(State, w[]), unpack(State&, w[])
 //                              the state as words, to carry it between launches
 //   ARITY                      children of a Merkle node
-//   NODE_PADDED                whether a Merkle node is the padded hash of its children. A core
-//                              where it is false also provides digest(State, out[4]): the raw
-//                              digest words of a state
+//   NODE_PADDED                whether a Merkle node, and grinding's 8 words, is the padded hash
+//                              of its words. A core where it is false also provides
+//                              digest(State, out[4]): the raw digest words of a state
 // ---------------------------------------------------------------------------
 
 #include <cstdint>
@@ -130,11 +130,12 @@ HC_HD void xof_block(const uint64_t d[4], uint64_t ob, uint64_t out[4])
     hash_words<C>(PtrWords{m}, 5, out);
 }
 
-// The XOF of 8 words, 8 words out (grinding): its first two blocks.
+// Grinding, 8 words in and 8 out: the words hashed as a node, so a core whose block they fill
+// pays no padding block for them, then XOF block 1 of that digest.
 template <class C>
 HC_HD void xof8(const uint64_t in[8], uint64_t out[8])
 {
-    hash_le64<C>(in, 8, out);
+    hash_node<C>(in, 8, out);
     xof_block<C>(out, 1, out + 4);
 }
 

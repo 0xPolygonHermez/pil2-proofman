@@ -44,7 +44,8 @@ struct Core
     static constexpr uint32_t RATE = 8;
     // Children of a Merkle node: two digests are one block.
     static constexpr uint32_t ARITY = 2;
-    // A node is that block compressed alone. True makes it the padded hash: two compressions.
+    // A node is that block compressed alone, and so are grinding's 8 words. True makes both the
+    // padded hash: two compressions.
     static constexpr bool NODE_PADDED = false;
 
     struct State

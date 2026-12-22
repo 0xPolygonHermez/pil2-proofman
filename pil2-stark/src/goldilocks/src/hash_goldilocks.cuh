@@ -117,7 +117,7 @@ __global__ void hc_subtreeLevelKernel(uint64_t *d_tree, uint64_t childOff, uint6
     for (int w = 0; w < 4; ++w) o[w] = dig[w];
 }
 
-// Grinding hash: [c0, c1, c2, nonce, 0, 0, 0, 0] -> first digest word.
+// Grinding hash: the first word of xof8([c0, c1, c2, nonce, 0, 0, 0, 0]).
 template <class C>
 struct HcGrindHash
 {
@@ -128,7 +128,7 @@ struct HcGrindHash
     {
         const uint64_t in8[8] = {c0, c1, c2, n, 0, 0, 0, 0};
         uint64_t dig[4];
-        hashcore::hash_le64<C>(in8, 8, dig);
+        hashcore::hash_node<C>(in8, 8, dig);
         return dig[0];
     }
 };
