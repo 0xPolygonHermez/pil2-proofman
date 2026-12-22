@@ -290,11 +290,11 @@ fn store_qq(out_dim: u64) -> &'static str {
 /// wave of cross-chunk temps. Below it the table carve-out in the prologue
 /// underflows and the kernels would read/write past the scratch buffer, so
 /// fail loudly instead.
-fn scratch_guard(sym: &str, table_words: u64, total_slots: u64) -> String {
+fn scratch_guard(sym: &str, table_words: &str, total_slots: u64) -> String {
     let need = if total_slots > 0 {
-        format!("{table_words}ull + {total_slots}ull*{GEN_BLK}ull")
+        format!("{table_words} + {total_slots}ull*{GEN_BLK}ull")
     } else {
-        format!("{table_words}ull")
+        table_words.to_string()
     };
     format!(
         r#"  if (scratchElems < {need}) {{
@@ -320,9 +320,10 @@ extern "C" void exps_launch_step(StepsParams* d_params, gl64_t* q, gl64_t* scrat
     uint64_t off_cm1, uint64_t off_cm2, uint64_t off_cm3, uint64_t off_zi, uint32_t qs, cudaStream_t stream) {{
     launch_gen_{sym}(d_params, q, scratch, scratchElems, NExt, off_cm1, off_cm2, off_cm3, off_zi, qs, stream);
 }}
-extern "C" unsigned long long exps_min_scratch() {{ return {}ull; }}
+extern "C" unsigned long long exps_min_scratch() {{ return {}ull + {}; }}
 extern "C" unsigned long long exps_abi() {{ return EXPS_ABI; }}"#,
-        q_min_scratch(ir, sym, n_slots)
+        n_slots * GEN_BLK,
+        pow_region_words(sym, ir)
     )
 }
 
@@ -330,17 +331,25 @@ extern "C" unsigned long long exps_abi() {{ return EXPS_ABI; }}"#,
 /// function: Main b22/e10704's 4206 table ops in one function took 166 s of cicc (+76 s ptxas)
 /// while a chunk TU of 8 kernels x ~500 ops takes 5.6 s. So the program is cut the way the Q program
 /// is (`plan_chunks_ops` on the tab ops): one kernel per slice, temps crossing a cut parked in table
-/// words after the exports, and each slice in its own TU so they compile in parallel. 256, not 512:
-/// ptxas interleaves independent chains for ILP, and 13 tuple compressions held to one final
-/// product filled all 255 registers of a 512-op slice and spilled (the whole .exps.so is dropped).
-const TAB_SLICE: usize = 256;
+/// words after the exports, and each slice in its own TU so they compile in parallel.
+///
+/// The size is tuned per AIR (`build_pow_tu` halves it from `TAB_SLICE` down to `TAB_SLICE_MIN`
+/// while a table kernel keeps local memory): ptxas interleaves independent chains for ILP, and 13
+/// tuple compressions held to one final product filled all 255 registers of a 512-op slice.
+pub const TAB_SLICE: usize = 256;
+pub const TAB_SLICE_MIN: usize = 64;
 
-/// Slice plan of the table program; `None` when it fits one slice.
-fn tab_plan(ir: &Ir, sym: &str) -> Option<ChunkPlan> {
-    if ir.tab.len() <= TAB_SLICE {
+/// First slice size tried for the table program: `TAB_SLICE`, or `EXPS_TAB_SLICE` (debug knob).
+pub fn tab_slice_start() -> usize {
+    std::env::var("EXPS_TAB_SLICE").ok().and_then(|v| v.parse().ok()).filter(|&n| n > 0).unwrap_or(TAB_SLICE)
+}
+
+/// Slice plan of the table program at `slice` ops per slice; `None` when it fits one slice.
+fn tab_plan(ir: &Ir, sym: &str, slice: usize) -> Option<ChunkPlan> {
+    if ir.tab.len() <= slice {
         return None;
     }
-    match plan_chunks_ops(&ir.tab, TAB_SLICE, &format!("{sym} table program")) {
+    match plan_chunks_ops(&ir.tab, slice, &format!("{sym} table program")) {
         Ok(p) if p.n_chunks > 1 => Some(p),
         Ok(_) => None,
         Err(e) => {
@@ -350,10 +359,15 @@ fn tab_plan(ir: &Ir, sym: &str) -> Option<ChunkPlan> {
     }
 }
 
-/// Words carved off the head of scratch per launch: the powers, the exports, and the table
-/// program's cross-slice temps.
-pub fn pow_region_words(ir: &Ir, sym: &str) -> u64 {
-    ir.table_words() + tab_plan(ir, sym).map_or(0, |p| p.total_slots)
+/// C expression for the words carved off the head of scratch per launch: the powers, the exports,
+/// and the table program's cross-slice temps. The table TU exports it, because the cross-slice
+/// temps depend on the slice size, which is tuned while the launcher is already being compiled.
+fn pow_region_words(sym: &str, ir: &Ir) -> String {
+    if ir.pow.is_empty() && ir.tab.is_empty() {
+        "0ull".to_string()
+    } else {
+        format!("gen_{sym}_pow_region_words()")
+    }
 }
 
 /// Straight-line body of one slice of the hoisted-invariants program (thread 0 of a table
@@ -429,13 +443,14 @@ fn tab_body(ir: &Ir, ops: &[Instr], live_in: &[(u64, u64, u64)], live_out: &[(u6
 /// strides by `v^blockDim`) followed by the first slice of the hoisted-invariants program on
 /// thread 0, plus the C-ABI host wrapper `run_<sym>_pow` the launcher calls, which also runs the
 /// remaining slices (`gen_<sym>_pow_s<i>.cu`, one thread each) in order. Empty when the IR has
-/// neither powers nor a table.
+/// neither powers nor a table. `slice` = ops per slice of the hoisted-invariants program; the TU
+/// also exports the size of the table region it implies (`gen_<sym>_pow_region_words`).
 ///
 /// Their own TUs, compiled once per AIR, because the text does not depend on the chunk size while
 /// for a hoisting-heavy AIR it is by far the slowest to compile (Main b22/e10704: 245 s in one
 /// function, against ~11 s for a chunk TU). Inside the launcher TU it was rebuilt at every
 /// autotune probe and serialized the whole run.
-pub fn emit_pow_tu(sym: &str, ir: &Ir) -> Vec<(String, String)> {
+pub fn emit_pow_tu(sym: &str, ir: &Ir, slice: usize) -> Vec<(String, String)> {
     if ir.pow.is_empty() && ir.tab.is_empty() {
         return Vec::new();
     }
@@ -469,9 +484,10 @@ pub fn emit_pow_tu(sym: &str, ir: &Ir) -> Vec<(String, String)> {
 
     // Slice bodies: one (the whole program) without a plan, else one per plan chunk with the
     // cross-slice temps parked right after the exports.
-    let plan = tab_plan(ir, sym);
+    let plan = tab_plan(ir, sym, slice);
     let n_slices = plan.as_ref().map_or(1, |p| p.n_chunks);
     let x0 = ir.table_words();
+    let region_words = x0 + plan.as_ref().map_or(0, |p| p.total_slots);
     let bodies: Vec<String> = (0..n_slices)
         .map(|i| match &plan {
             None => tab_body(ir, &ir.tab, &[], &[], true),
@@ -527,6 +543,7 @@ pub fn emit_pow_tu(sym: &str, ir: &Ir) -> Vec<(String, String)> {
 extern "C" void run_{sym}_pow(cudaStream_t stream, StepsParams* d_params, gl64_t* pw) {{
   gen_{sym}_pow<<<1,256,0,stream>>>(d_params, pw);{calls}
 }}
+extern "C" unsigned long long gen_{sym}_pow_region_words() {{ return {region_words}ull; }}
 #undef OFF
 "#,
             head("per-launch table kernel"),
@@ -563,11 +580,13 @@ fn pow_glue(sym: &str, ir: &Ir) -> (String, String) {
     if ir.pow.is_empty() && ir.tab.is_empty() {
         return (String::new(), "  const gl64_t* pw = scratch;".to_string());
     }
-    let decl = format!("extern \"C\" void run_{sym}_pow(cudaStream_t stream, StepsParams* d_params, gl64_t* pw);");
+    let decl = format!(
+        "extern \"C\" void run_{sym}_pow(cudaStream_t stream, StepsParams* d_params, gl64_t* pw);\nextern \"C\" unsigned long long gen_{sym}_pow_region_words();"
+    );
     let prologue = format!(
-        r#"  const gl64_t* pw = scratch; scratch += {pe}ull; scratchElems -= {pe}ull;
+        r#"  const gl64_t* pw = scratch; scratch += {pe}; scratchElems -= {pe};
   run_{sym}_pow(stream, d_params, (gl64_t*)pw);"#,
-        pe = pow_region_words(ir, sym)
+        pe = pow_region_words(sym, ir)
     );
     (decl, prologue)
 }
@@ -591,7 +610,7 @@ void launch_gen_{sym}(StepsParams* d_params, gl64_t* q, gl64_t* scratch, uint64_
 {}
 "#,
         c_abi_exports(sym, 0, ir),
-        guard = scratch_guard(sym, pow_region_words(ir, sym), 0),
+        guard = scratch_guard(sym, &pow_region_words(sym, ir), 0),
     )
 }
 
@@ -663,7 +682,7 @@ void launch_gen_{sym}(StepsParams* d_params, gl64_t* q, gl64_t* scratch, uint64_
         wave_grid(total_slots, "NQ"),
         calls.join("\n"),
         c_abi_exports(sym, total_slots, ir),
-        guard = scratch_guard(sym, pow_region_words(ir, sym), total_slots),
+        guard = scratch_guard(sym, &pow_region_words(sym, ir), total_slots),
     )
 }
 
@@ -841,12 +860,6 @@ impl ExprKey {
             ExprKey::Pair(n, d) => format!("xp{n}_{d}"),
         }
     }
-}
-
-/// Elements of scratch one wave of the Q launcher needs (`exps_min_scratch`): the cross-chunk
-/// slots of one wave plus the per-launch table.
-pub fn q_min_scratch(ir: &Ir, sym: &str, total_slots: u64) -> u64 {
-    total_slots * GEN_BLK + pow_region_words(ir, sym)
 }
 
 /// The keys among `items` / `pairs` whose program exceeds `GENERIC_STRAIGHT_MAX` ops (a pair counts both).
@@ -1420,5 +1433,41 @@ mod tests {
         let last = plan.n_chunks - 1;
         let body = chunk_body(&ce.ir, &plan, last, &ce.pinned()).join("\n");
         assert!(body.contains("gl64_t t0 = scratch["), "last chunk loads the pinned numerator: {body}");
+    }
+
+    /// The table TU exports the region its slice size implies: the exports alone when the program
+    /// is whole, plus the cross-slice temps when it is cut, and no slice touches a word outside it.
+    #[test]
+    fn table_region_follows_the_slice_size() {
+        // t0 = 1 + 2; t1 = t0 + 3; t2 = t1 + 4; t3 = t2 + 5; t4 = t3 + t0 (exported)
+        let mut q = ir(Vec::new(), Vec::new());
+        q.tab = vec![
+            op(0, Operand::Num(1), Operand::Num(2), Some(0)),
+            op(1, tmp(0), Operand::Num(3), Some(1)),
+            op(2, tmp(1), Operand::Num(4), Some(2)),
+            op(3, tmp(2), Operand::Num(5), Some(3)),
+            op(4, tmp(3), tmp(0), Some(4)),
+        ];
+        q.tab_out = vec![(4, 0, 1)];
+        q.tab_words = 1;
+        let region = |files: &[(String, String)]| -> u64 {
+            let text = &files[0].1;
+            let at = text.find("gen_s_pow_region_words() { return ").expect("region export") + 34;
+            text[at..].split("ull").next().unwrap().parse().unwrap()
+        };
+        let whole = emit_pow_tu("s", &q, 8);
+        assert_eq!((whole.len(), region(&whole)), (1, 1));
+
+        let cut = emit_pow_tu("s", &q, 2);
+        assert!(cut.len() >= 2);
+        let words = region(&cut);
+        assert!(words > 1, "cross-slice temps are part of the region");
+        assert!(cut.last().unwrap().1.contains("gl64_t t0 = pw["), "t0 crosses every cut");
+        for (name, text) in &cut {
+            for use_ in text.split("pw[").skip(1) {
+                let w: u64 = use_.split(']').next().unwrap().parse().unwrap();
+                assert!(w < words, "{name}: pw[{w}] outside the {words}-word region");
+            }
+        }
     }
 }

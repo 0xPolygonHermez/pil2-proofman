@@ -438,6 +438,12 @@ fn run_pipeline(
 ) -> Result<GenSummary> {
     let autotune = cfg.chunk.is_none();
 
+    // A kept directory may hold the TUs of an earlier run: phase 3b compiles only what has no
+    // object and the link takes every file of a sym, so each sym starts from nothing.
+    for c in candidates {
+        clear_artifacts(work, &c.sym, false)?;
+    }
+
     // Build the Q IR for every candidate (catches unhandled operands here) plus its generic
     // (non-Q) expression IRs. Each entry is (candidate, Ok((q ir, x items)) | Err(skip-reason)).
     type Built<'a> = (&'a Candidate, std::result::Result<(ir::Ir, Vec<(i64, ir::Ir, u64)>), String>);
@@ -539,13 +545,9 @@ fn run_pipeline(
         for (fname, text) in emit::emit_air(ir, &plan, &c.sym) {
             std::fs::write(work.join(&fname), text)?;
         }
-        // With autotune on, the table and generic-expression TUs were emitted and compiled in
-        // phase 2; otherwise the table TU is written here (compiled in phase 3b) and the generic
-        // kernels are built the same way as under autotune: only Q's chunk depends on `--chunk`.
+        // With autotune on, the generic-expression TUs were emitted and compiled in phase 2;
+        // otherwise they are built here the same way: only Q's chunk depends on `--chunk`.
         if !autotune {
-            for (fname, text) in emit::emit_pow_tu(&c.sym, ir) {
-                std::fs::write(work.join(fname), text)?;
-            }
             build_exprs_tus(tc, work, &c.sym, xitems, &c.expr_info.quotient_pairs())?;
         }
         let n_ext = 1u64 << c.stark_info.stark_struct.n_bits_ext;
@@ -560,6 +562,15 @@ fn run_pipeline(
             n_ops: c.n_ops,
             slots: plan.total_slots,
         });
+    }
+
+    // With a fixed `--chunk` the table TUs of the AIRs that got this far are tuned and compiled as
+    // under autotune, across AIRs.
+    if !autotune {
+        built.par_iter().try_for_each(|(c, r)| match r {
+            Ok((ir, _)) if slots_by_sym.contains_key(&c.sym) => build_pow_tu(tc, work, &c.sym, ir),
+            _ => Ok(()),
+        })?;
     }
 
     // Phase 3b: compile every emitted .cu that does not already have its .o
@@ -785,15 +796,54 @@ fn build_exprs_tus(
     Ok(())
 }
 
-/// Emit the per-launch table TU of one AIR (if it has one) into `work` and compile it.
+/// Emit the per-launch table TUs of one AIR (if it has any) into `work` and compile them, halving
+/// the slice size of the table program while a table kernel keeps local memory. If the smallest
+/// slice still spills the TUs stay as they are: the post-link audit rejects the library.
 fn build_pow_tu(tc: &Toolchain, work: &Path, sym: &str, ir: &ir::Ir) -> Result<()> {
-    let mut cus: Vec<PathBuf> = Vec::new();
-    for (fname, text) in emit::emit_pow_tu(sym, ir) {
-        let cu = work.join(fname);
-        std::fs::write(&cu, text)?;
-        cus.push(cu);
+    // Above `ir.tab.len()` every size is the same whole program.
+    let mut slice = emit::tab_slice_start().min(ir.tab.len().max(1));
+    let floor = emit::TAB_SLICE_MIN.min(slice);
+    loop {
+        // Every `gen_<sym>_pow*` object in `work` is linked: none of another try may stay.
+        clear_artifacts(work, sym, true)?;
+        let mut cus: Vec<PathBuf> = Vec::new();
+        for (fname, text) in emit::emit_pow_tu(sym, ir, slice) {
+            let cu = work.join(fname);
+            std::fs::write(&cu, text)?;
+            cus.push(cu);
+        }
+        cus.par_iter().try_for_each(|cu| tc.compile_tu(cu, &cu.with_extension("o"), Some(work)))?;
+        let mut stack = 0i64;
+        for cu in &cus {
+            let usage = autotune::resource_usage(&cu.with_extension("o"))?;
+            stack = stack.max(usage.values().copied().max().unwrap_or(0));
+        }
+        if !ir.tab.is_empty() {
+            eprintln!("  [tune] {sym} table slice={slice} ({} TUs) -> STACK={stack}", cus.len());
+        }
+        if stack == 0 {
+            return Ok(());
+        }
+        if slice <= floor {
+            eprintln!("  [tune] {sym} table program still spills at slice {slice}; the audit will reject the library");
+            return Ok(());
+        }
+        slice = (slice / 2).max(floor);
     }
-    cus.par_iter().try_for_each(|cu| tc.compile_tu(cu, &cu.with_extension("o"), Some(work)))
+}
+
+/// Remove the generated sources and objects of `sym` from `work` (`table_only`: its table TUs).
+fn clear_artifacts(work: &Path, sym: &str, table_only: bool) -> Result<()> {
+    let table = format!("gen_{sym}_pow");
+    for ext in ["cu", "o"] {
+        for f in collect_artifacts(work, sym, ext) {
+            let is_table = f.file_name().and_then(|s| s.to_str()).is_some_and(|s| s.starts_with(&table));
+            if !table_only || is_table {
+                std::fs::remove_file(&f).with_context(|| format!("removing {}", f.display()))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `gen_<sym>.<ext>` + `gen_<sym>_pow*.<ext>` (table kernel and its slices) + `gen_<sym>_c*.<ext>`
@@ -894,6 +944,73 @@ impl Drop for WorkDir {
     fn drop(&mut self) {
         if self.temp {
             let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::{Instr, Ir, Operand};
+
+    /// 90 short chains whose results are all held to one final product: more live words than a
+    /// kernel has registers, so the first slice size spills and a smaller one must be found.
+    #[test]
+    #[ignore = "needs nvcc and cuobjdump"]
+    fn table_slice_is_halved_until_no_kernel_spills() {
+        let g3 = |id: u64| Operand::Tmp { id, dim: 3 };
+        let ch = Operand::Ch { base: 0, dim: 3 };
+        let mut tab: Vec<Instr> = Vec::new();
+        let mut push = |op: &str, a: Operand, b: Operand, dst: u64| {
+            let idx = tab.len();
+            tab.push(Instr { op: op.into(), a, b, dst_is_tmp: true, dst_id: Some(dst), ddim: 3, idx });
+        };
+        let (chains, mut next) = (90u64, 0u64);
+        let mut results: Vec<u64> = Vec::new();
+        for c in 0..chains {
+            push("mul", ch.clone(), Operand::Pub { id: c }, next);
+            for k in 0..2 {
+                push("mul", g3(next), ch.clone(), next + 1);
+                push("add", g3(next + 1), Operand::Pub { id: c + k + 1 }, next + 2);
+                next += 2;
+            }
+            results.push(next);
+            next += 1;
+        }
+        let mut acc = results[0];
+        for &r in &results[1..] {
+            push("mul", g3(acc), g3(r), next);
+            acc = next;
+            next += 1;
+        }
+        let ir = Ir {
+            instrs: Vec::new(),
+            ncols: Default::default(),
+            n_constants: 0,
+            n_bits: 4,
+            pow: Vec::new(),
+            tab,
+            tab_out: vec![(acc, 0, 3)],
+            tab_words: 3,
+            pow_in_regs: false,
+            field: crate::field::Field::Goldilocks,
+        };
+        assert!(ir.tab.len() > emit::TAB_SLICE);
+
+        let work = WorkDir::new(None).unwrap();
+        std::fs::write(work.path().join("gen_common.cuh"), emit::COMMON_CUH).unwrap();
+        let tc = Toolchain::new(None, "auto", work.path()).unwrap();
+        // Leftovers of an earlier run that planned more slices: they must not reach the link.
+        for stale in ["gen_t_pow_s99.cu", "gen_t_pow_s99.o"] {
+            std::fs::write(work.path().join(stale), "stale").unwrap();
+        }
+        build_pow_tu(&tc, work.path(), "t", &ir).unwrap();
+        assert!(!work.path().join("gen_t_pow_s99.o").exists() && !work.path().join("gen_t_pow_s99.cu").exists());
+        let objs = collect_artifacts(work.path(), "t", "o");
+        let first = emit::emit_pow_tu("t", &ir, emit::TAB_SLICE).len();
+        assert!(objs.len() > first, "the first size ({first} TUs) spills; a smaller one was needed: {objs:?}");
+        for obj in &objs {
+            assert_eq!(autotune::resource_usage(obj).unwrap().values().copied().max(), Some(0), "{obj:?}");
         }
     }
 }
