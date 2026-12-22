@@ -438,6 +438,12 @@ fn run_pipeline(
 ) -> Result<GenSummary> {
     let autotune = cfg.chunk.is_none();
 
+    // A kept directory may hold the TUs of an earlier run: phase 3b compiles only what has no
+    // object and the link takes every file of a sym, so each sym starts from nothing.
+    for c in candidates {
+        clear_artifacts(work, &c.sym, false)?;
+    }
+
     // Build the Q IR for every candidate (catches unhandled operands here) plus its generic
     // (non-Q) expression IRs. Each entry is (candidate, Ok((q ir, x items)) | Err(skip-reason)).
     type Built<'a> = (&'a Candidate, std::result::Result<(ir::Ir, Vec<(i64, ir::Ir, u64)>), String>);
@@ -496,13 +502,6 @@ fn run_pipeline(
     } else {
         Default::default()
     };
-    // With a fixed `--chunk` the table TUs are tuned and compiled the same way, across AIRs.
-    if !autotune {
-        built.par_iter().try_for_each(|(c, r)| match r {
-            Ok((ir, _)) => build_pow_tu(tc, work, &c.sym, ir),
-            Err(_) => Ok(()),
-        })?;
-    }
 
     // Phase 3: emit the .cu sources; record per-sym slot counts.
     let mut slots_by_sym: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
@@ -563,6 +562,15 @@ fn run_pipeline(
             n_ops: c.n_ops,
             slots: plan.total_slots,
         });
+    }
+
+    // With a fixed `--chunk` the table TUs of the AIRs that got this far are tuned and compiled as
+    // under autotune, across AIRs.
+    if !autotune {
+        built.par_iter().try_for_each(|(c, r)| match r {
+            Ok((ir, _)) if slots_by_sym.contains_key(&c.sym) => build_pow_tu(tc, work, &c.sym, ir),
+            _ => Ok(()),
+        })?;
     }
 
     // Phase 3b: compile every emitted .cu that does not already have its .o
@@ -796,9 +804,8 @@ fn build_pow_tu(tc: &Toolchain, work: &Path, sym: &str, ir: &ir::Ir) -> Result<(
     let mut slice = emit::tab_slice_start().min(ir.tab.len().max(1));
     let floor = emit::TAB_SLICE_MIN.min(slice);
     loop {
-        // Every `gen_<sym>_pow*` object in `work` is linked, and the last try, or an earlier run
-        // in a kept directory, may have planned more TUs than this one.
-        clear_pow_tu(work, sym);
+        // Every `gen_<sym>_pow*` object in `work` is linked: none of another try may stay.
+        clear_artifacts(work, sym, true)?;
         let mut cus: Vec<PathBuf> = Vec::new();
         for (fname, text) in emit::emit_pow_tu(sym, ir, slice) {
             let cu = work.join(fname);
@@ -825,17 +832,18 @@ fn build_pow_tu(tc: &Toolchain, work: &Path, sym: &str, ir: &ir::Ir) -> Result<(
     }
 }
 
-/// Remove the table TUs of `sym` (sources and objects) from `work`.
-fn clear_pow_tu(work: &Path, sym: &str) {
+/// Remove the generated sources and objects of `sym` from `work` (`table_only`: its table TUs).
+fn clear_artifacts(work: &Path, sym: &str, table_only: bool) -> Result<()> {
+    let table = format!("gen_{sym}_pow");
     for ext in ["cu", "o"] {
         for f in collect_artifacts(work, sym, ext) {
-            let is_pow =
-                f.file_name().and_then(|s| s.to_str()).is_some_and(|s| s.starts_with(&format!("gen_{sym}_pow")));
-            if is_pow {
-                let _ = std::fs::remove_file(f);
+            let is_table = f.file_name().and_then(|s| s.to_str()).is_some_and(|s| s.starts_with(&table));
+            if !table_only || is_table {
+                std::fs::remove_file(&f).with_context(|| format!("removing {}", f.display()))?;
             }
         }
     }
+    Ok(())
 }
 
 /// `gen_<sym>.<ext>` + `gen_<sym>_pow*.<ext>` (table kernel and its slices) + `gen_<sym>_c*.<ext>`
