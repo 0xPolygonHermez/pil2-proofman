@@ -120,7 +120,13 @@ pub fn gen_final_setup(config: &FinalSetupConfig<'_>, witness_tracker: &WitnessT
     ctx.key = crate::pil::stark_setup::KeyIdentity { name: Some("vadcop_final".into()), ..Default::default() };
 
     let _span = tracing::info_span!("stage", t = "vadcop_final").entered();
-    pipeline::run(&kinds::steps_for_vadcop_final(&kinds::VadcopFinalCfg { family }), &mut ctx)?;
+    pipeline::run(
+        &kinds::steps_for_vadcop_final(&kinds::VadcopFinalCfg {
+            family,
+            multi_air: crate::proving_key::recursive::multi_air(&config.global_info),
+        }),
+        &mut ctx,
+    )?;
     let (stark_info, verifier_info, _) = ctx.pil_info.take().context("vadcop_final produced no starkinfo")?;
     let const_root = ctx.const_root.context("vadcop_final produced no const root")?;
     Ok(FinalSetupResult { stark_info, verifier_info, const_root })

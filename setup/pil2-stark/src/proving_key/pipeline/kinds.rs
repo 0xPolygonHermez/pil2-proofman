@@ -36,6 +36,8 @@ pub struct CompressedFinalCfg {
 
 pub struct VadcopFinalCfg {
     pub family: HashFamily,
+    /// VerifyChild drives `enable` only when an airgroup can be absent (multiAir).
+    pub multi_air: bool,
 }
 
 pub struct RecursivefCfg {
@@ -261,7 +263,7 @@ pub fn steps_for_vadcop_final(cfg: &VadcopFinalCfg) -> Vec<Step> {
             None => Ok(()),
         }),
     };
-    let verifier = gl_verifier(family, true, true, false);
+    let verifier = gl_verifier(family, true, cfg.multi_air, false);
     let mut s = vec![
         prologue(Some(verifier), Some(CircuitTemplate::VadcopFinal)),
         Step::WitnessLib,
@@ -433,8 +435,13 @@ mod tests {
             ),
             (
                 "vadcop_final",
-                steps_for_vadcop_final(&VadcopFinalCfg { family: HashFamily::Blake3 }),
+                steps_for_vadcop_final(&VadcopFinalCfg { family: HashFamily::Blake3, multi_air: true }),
                 format!("circom:gl110 {PLONK} final_pin tail:00 const_tree:1 verifier_rs witness_wait"),
+            ),
+            (
+                "vadcop_final single air",
+                steps_for_vadcop_final(&VadcopFinalCfg { family: HashFamily::Blake3, multi_air: false }),
+                format!("circom:gl100 {PLONK} final_pin tail:00 const_tree:1 verifier_rs witness_wait"),
             ),
             (
                 "compressor",

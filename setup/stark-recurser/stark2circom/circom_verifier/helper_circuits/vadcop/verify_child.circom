@@ -25,6 +25,8 @@ template VerifyChild(k, airgroupId, rootCAt, nullable) {
     signal input rootCAgg[4];
     signal output {binary} isNull[nullable];
 
+    // enable is driven only by isNull: a key taking it must be nullable here, else it would dangle
+    assert(key_enableInput(k) == nullable);
     component verifier = KeyVerifier(k);
     verifier.proof <== proof;
     for (var i = 0; i < key_nProofValues(k); i++) { verifier.proofvalues[i] <== proofValues[i]; }

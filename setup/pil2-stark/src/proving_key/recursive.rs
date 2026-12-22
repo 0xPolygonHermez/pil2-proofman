@@ -459,7 +459,7 @@ fn resolve_names_and_paths(config: &RecursiveSetupConfig<'_>) -> (String, String
 }
 
 /// More than one airgroup, or more than one air in the first.
-fn multi_air(global_info: &Value) -> bool {
+pub(crate) fn multi_air(global_info: &Value) -> bool {
     let n_airgroups = global_info.get("air_groups").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(1);
     let n_airs_first = global_info
         .get("airs")
