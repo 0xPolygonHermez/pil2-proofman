@@ -83,18 +83,26 @@ pub struct StarkStructsConfig {
 impl StarkStructsConfig {
     /// Parse from JSON. Accepts both nested and flat schemas (mixed is allowed).
     pub fn from_json_str(data: &str) -> serde_json::Result<Self> {
-        let raw: IndexMap<String, serde_json::Value> = serde_json::from_str(data)?;
+        let raw: IndexMap<String, Box<serde_json::value::RawValue>> = serde_json::from_str(data)?;
         let mut entries = IndexMap::with_capacity(raw.len());
-        for (name, value) in raw {
+        for (name, raw) in raw {
             // The schema is decided by shape (no setting is an object): deserializing `ConfigEntry`
             // itself tries both and discards why a setting was refused.
-            let nested = value.as_object().is_some_and(|o| o.values().all(|v| v.is_object()));
+            let shape: serde_json::Value = serde_json::from_str(raw.get())?;
+            let nested = shape.as_object().is_some_and(|o| o.values().all(|v| v.is_object()));
+            // The settings are read from the entry's text: a `Value` keeps the last of a repeated
+            // setting, and the setting would not be refused.
             let entry = if nested {
-                serde_json::from_value(value).map(ConfigEntry::Nested)
+                serde_json::from_str(raw.get()).map(ConfigEntry::Nested)
             } else {
-                serde_json::from_value(value).map(ConfigEntry::Flat)
+                serde_json::from_str(raw.get()).map(ConfigEntry::Flat)
             };
-            let entry = entry.map_err(|e| serde::de::Error::custom(format!("starkstructs entry '{name}': {e}")))?;
+            let entry = entry.map_err(|e| {
+                // serde_json's position is within the entry, not the file.
+                let why = e.to_string();
+                let why = why.rsplit_once(" at line ").map_or(why.as_str(), |(why, _)| why);
+                serde::de::Error::custom(format!("starkstructs entry '{name}': {why}"))
+            })?;
             entries.insert(name, entry);
         }
         Ok(Self { entries })
@@ -987,6 +995,15 @@ mod tests {
         // A nested entry too: it used to fall back to a flat one with every setting ignored.
         let e = err(r#"{ "G": { "A": { "grindingBits": "many" } } }"#);
         assert!(e.contains("entry 'G'") && e.contains("many"), "{e}");
+    }
+
+    #[test]
+    fn a_repeated_setting_is_refused() {
+        let err = |json: &str| StarkStructsConfig::from_json_str(json).unwrap_err().to_string();
+        let e = err(r#"{ "default": { "initialBlowupFactor": 2, "initialBlowupFactor": 3 } }"#);
+        assert_eq!(e, "starkstructs entry 'default': duplicate field `initialBlowupFactor`");
+        let e = err(r#"{ "G": { "A": { "initialBlowupFactor": 2, "initialBlowupFactor": 3 } } }"#);
+        assert_eq!(e, "starkstructs entry 'G': duplicate field `initialBlowupFactor`");
     }
 
     #[test]
