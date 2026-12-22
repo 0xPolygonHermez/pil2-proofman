@@ -83,7 +83,20 @@ pub struct StarkStructsConfig {
 impl StarkStructsConfig {
     /// Parse from JSON. Accepts both nested and flat schemas (mixed is allowed).
     pub fn from_json_str(data: &str) -> serde_json::Result<Self> {
-        let entries: IndexMap<String, ConfigEntry> = serde_json::from_str(data)?;
+        let raw: IndexMap<String, serde_json::Value> = serde_json::from_str(data)?;
+        let mut entries = IndexMap::with_capacity(raw.len());
+        for (name, value) in raw {
+            // The schema is decided by shape (no setting is an object): deserializing `ConfigEntry`
+            // itself tries both and discards why a setting was refused.
+            let nested = value.as_object().is_some_and(|o| o.values().all(|v| v.is_object()));
+            let entry = if nested {
+                serde_json::from_value(value).map(ConfigEntry::Nested)
+            } else {
+                serde_json::from_value(value).map(ConfigEntry::Flat)
+            };
+            let entry = entry.map_err(|e| serde::de::Error::custom(format!("starkstructs entry '{name}': {e}")))?;
+            entries.insert(name, entry);
+        }
         Ok(Self { entries })
     }
 
@@ -959,6 +972,18 @@ mod tests {
             // Looked up without the airgroup -> no flat entry by that name -> default.
             assert_eq!(cfg.resolve("WrongGroup", "ImDummyAP_24_5").initial_blowup_factor, None);
         }
+    }
+
+    #[test]
+    fn a_refused_setting_says_its_entry_and_why() {
+        let err = |json: &str| StarkStructsConfig::from_json_str(json).unwrap_err().to_string();
+        let e = err(r#"{ "default": { "lowDegreeTest": "WHIR" } }"#);
+        assert!(e.contains("entry 'default'") && e.contains("WHIR") && e.contains("STIR"), "{e}");
+        let e = err(r#"{ "default": { "commitmentHash": "sha3" } }"#);
+        assert!(e.contains("entry 'default'") && e.contains("sha3"), "{e}");
+        // A nested entry too: it used to fall back to a flat one with every setting ignored.
+        let e = err(r#"{ "G": { "A": { "grindingBits": "many" } } }"#);
+        assert!(e.contains("entry 'G'") && e.contains("many"), "{e}");
     }
 
     #[test]
