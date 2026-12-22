@@ -10,7 +10,7 @@ template FinalCompressed(nPub, nReal) {
     signal output publics_stripped[nReal];
     signal input proof[key_proofSize(0)];
 
-    component sV = StarkVerifierGL(0);
+    component sV = StarkVerifierUnivariate(0);
     sV.proof <== proof;
     if (nPub > 0) { sV.publics <== publics; }
     for (var i = 0; i < nReal; i++) { publics_stripped[i] <== publics[i + 1]; }

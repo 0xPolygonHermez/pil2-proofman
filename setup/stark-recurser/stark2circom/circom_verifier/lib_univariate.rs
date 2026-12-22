@@ -1,5 +1,5 @@
 //! The GL verifier (FRI or STIR) of one key: its constraints (`ConstraintRoots<sfx>`, the verifier file)
-//! and its data (`lib_params`, for the main). Everything else is the static `StarkVerifierGL(k)`
+//! and its data (`lib_params`, for the main). Everything else is the static `StarkVerifierUnivariate(k)`
 //! (`helper_circuits/verifier/stark_verifier.circom`), which the circuit's main instantiates.
 
 use anyhow::Result;
@@ -10,12 +10,12 @@ use super::lib_params::{parse_stark_info, KeyData, KeyOpts};
 use super::{KeyVerifier, Pil2CircomOptions};
 use proofman_common::hash_family::HashFamily;
 
-/// The family's entry (`verifier/family_<dir>.circom`): its hash, selector and transcript files and the library.
+/// The family's entry (`verifier/family_univariate_<dir>.circom`): its hash, selector and transcript files and the library.
 fn includes(hash: HashFamily) -> String {
     let dir = match hash {
         HashFamily::Blake3 => "blake3",
     };
-    format!("include \"verifier/family_{dir}.circom\";\n")
+    format!("include \"verifier/family_univariate_{dir}.circom\";\n")
 }
 
 /// The suffix of a key's `ConstraintRoots`: its airgroup id, if the starkinfo has one.
@@ -23,8 +23,8 @@ pub(crate) fn key_suffix(si: &Value) -> String {
     si.get("airgroupId").and_then(Value::as_u64).map(|id| id.to_string()).unwrap_or_default()
 }
 
-/// Generate the GL verifier constraints and data of a starkinfo from its `constraintDag`.
-pub(crate) fn gen_stark_verifier_gl(
+/// Generate the univariate verifier constraints and data of a starkinfo from its `constraintDag`.
+pub(crate) fn gen_stark_verifier_univariate(
     const_root: Option<&[String; 4]>,
     si: &Value,
     vi: &Value,
@@ -35,7 +35,7 @@ pub(crate) fn gen_stark_verifier_gl(
     // Only the recursivef sends FRI's final polynomial as coefficients, and the BN128 verifier verifies it.
     if info.stark_struct.low_degree_test.fri().is_some_and(|f| f.final_pol_coefs) {
         anyhow::bail!(
-            "gen_stark_verifier_gl: finalPolCoefs is the BN128 verifier's (the recursivef's), not the GL one's"
+            "gen_stark_verifier_univariate: finalPolCoefs is the BN128 verifier's (the recursivef's), not the GL one's"
         );
     }
     let (dag, ctx) = super::dag_and_ctx(&info, vi)?;
@@ -124,7 +124,7 @@ pub(crate) mod tests {
 
     /// The key's verifier file and, after it, the data its main carries.
     fn render(si: &Value, opts: &Pil2CircomOptions) -> String {
-        let v = gen_stark_verifier_gl(None, si, &verifier_info(), opts).unwrap();
+        let v = gen_stark_verifier_univariate(None, si, &verifier_info(), opts).unwrap();
         format!("{}\n{}", v.circom, super::super::lib_params::key_functions(std::slice::from_ref(&v.data)))
     }
 
@@ -141,7 +141,8 @@ pub(crate) mod tests {
     /// Per key only constraints in its file and data for the main: the verifier is the library's.
     #[test]
     fn per_key_output_is_data_and_constraints() {
-        let v = gen_stark_verifier_gl(None, &stark_info(), &verifier_info(), &opts(HashFamily::Blake3)).unwrap();
+        let v =
+            gen_stark_verifier_univariate(None, &stark_info(), &verifier_info(), &opts(HashFamily::Blake3)).unwrap();
         let templates: Vec<&str> = v.circom.lines().filter(|l| l.starts_with("template ")).collect();
         assert_eq!(
             templates,
@@ -154,7 +155,10 @@ pub(crate) mod tests {
         assert_eq!(out.matches("function key_").count(), super::super::lib_params::FIELDS.len(), "{out}");
         has_all(
             &out,
-            &["function key_STEPS(k) { return [17, 14, 11]; }", "include \"verifier/family_blake3.circom\";"],
+            &[
+                "function key_STEPS(k) { return [17, 14, 11]; }",
+                "include \"verifier/family_univariate_blake3.circom\";",
+            ],
         );
     }
 
@@ -198,7 +202,7 @@ pub(crate) mod tests {
             &[
                 "function key_circuitType(k) { return 37; }",
                 "function key_verkeyInput(k) { return 1; }",
-                "include \"verifier/family_blake3.circom\";",
+                "include \"verifier/family_univariate_blake3.circom\";",
             ],
         );
     }
@@ -209,9 +213,9 @@ pub(crate) mod tests {
         let mut si = stark_info();
         si["circuitType"] = json!(37);
         si["nStages"] = json!(1);
-        let err = gen_stark_verifier_gl(None, &si, &verifier_info(), &o).unwrap_err();
+        let err = gen_stark_verifier_univariate(None, &si, &verifier_info(), &o).unwrap_err();
         assert!(err.to_string().contains("nStages"), "{err}");
-        let err = gen_stark_verifier_gl(None, &stark_info(), &verifier_info(), &o).unwrap_err();
+        let err = gen_stark_verifier_univariate(None, &stark_info(), &verifier_info(), &o).unwrap_err();
         assert!(err.to_string().contains("circuitType"), "{err}");
     }
 
@@ -239,13 +243,14 @@ pub(crate) mod tests {
     fn no_evaluations_is_an_error() {
         let mut si = stark_info();
         si["evMap"] = json!([]);
-        let err = gen_stark_verifier_gl(None, &si, &verifier_info(), &opts(HashFamily::Blake3)).unwrap_err();
+        let err = gen_stark_verifier_univariate(None, &si, &verifier_info(), &opts(HashFamily::Blake3)).unwrap_err();
         assert!(err.to_string().contains("no evaluations"), "{err}");
     }
 
     #[test]
     fn needs_a_constraint_dag() {
-        let err = gen_stark_verifier_gl(None, &stark_info(), &json!({}), &opts(HashFamily::Blake3)).unwrap_err();
+        let err =
+            gen_stark_verifier_univariate(None, &stark_info(), &json!({}), &opts(HashFamily::Blake3)).unwrap_err();
         assert!(err.to_string().contains("constraintDag"), "{err}");
     }
 
@@ -253,7 +258,7 @@ pub(crate) mod tests {
     fn refuses_challenges_the_transcript_does_not_draw() {
         let mut si = stark_info();
         si["challengesMap"].as_array_mut().unwrap().push(json!({"name": "x", "stage": 1, "stageId": 0}));
-        let err = gen_stark_verifier_gl(None, &si, &verifier_info(), &opts(HashFamily::Blake3)).unwrap_err();
+        let err = gen_stark_verifier_univariate(None, &si, &verifier_info(), &opts(HashFamily::Blake3)).unwrap_err();
         assert!(err.to_string().contains("not the order the verifier transcript draws"), "{err}");
     }
 
@@ -261,8 +266,11 @@ pub(crate) mod tests {
     fn names_with_airgroup_id() {
         let mut si = stark_info();
         si["airgroupId"] = json!(42u64);
-        let v = gen_stark_verifier_gl(None, &si, &verifier_info(), &opts(HashFamily::Blake3)).unwrap();
-        has_all(&v.circom, &["template parallel ConstraintRoots42() {", "include \"verifier/family_blake3.circom\";"]);
+        let v = gen_stark_verifier_univariate(None, &si, &verifier_info(), &opts(HashFamily::Blake3)).unwrap();
+        has_all(
+            &v.circom,
+            &["template parallel ConstraintRoots42() {", "include \"verifier/family_univariate_blake3.circom\";"],
+        );
         assert_eq!(v.data.suffix, "42");
     }
 
@@ -305,7 +313,7 @@ pub(crate) mod tests {
     fn malformed_stir_schedule_is_an_error() {
         let mut si = stir_info();
         si["starkStruct"]["numQueries"] = json!([10]);
-        let err = gen_stark_verifier_gl(None, &si, &verifier_info(), &opts(HashFamily::Blake3)).unwrap_err();
+        let err = gen_stark_verifier_univariate(None, &si, &verifier_info(), &opts(HashFamily::Blake3)).unwrap_err();
         assert!(err.to_string().contains("malformed STIR schedule"), "{err}");
     }
 
@@ -313,7 +321,7 @@ pub(crate) mod tests {
     fn refuses_split_linear_hash() {
         let mut si = stark_info();
         si["starkStruct"]["splitLinearHash"] = json!(true);
-        let err = gen_stark_verifier_gl(None, &si, &verifier_info(), &opts(HashFamily::Blake3)).unwrap_err();
+        let err = gen_stark_verifier_univariate(None, &si, &verifier_info(), &opts(HashFamily::Blake3)).unwrap_err();
         assert!(err.to_string().contains("splitLinearHash"), "{err}");
     }
 

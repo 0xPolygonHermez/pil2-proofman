@@ -150,7 +150,7 @@ basic_values() {
         cargo test --release -p pil2-stark-recurser basic_values -- --ignored
 }
 
-# ml_verifier <out> <proving key>: circom's StarkVerifierML accepts each multilinear air's proof and refuses a tampered one.
+# ml_verifier <out> <proving key>: circom's StarkVerifierMultilinear accepts each multilinear air's proof and refuses a tampered one.
 ml_verifier() {
     PIL2_PROVING_KEY=$(realpath "$2") PIL2_BASIC_PROOFS="$OUT/$1/basic_proofs.bin" \
         cargo test --release -p pil2-stark-recurser -- --ignored --exact stark2circom::check::ml_tests::ml_verifier_matches_native

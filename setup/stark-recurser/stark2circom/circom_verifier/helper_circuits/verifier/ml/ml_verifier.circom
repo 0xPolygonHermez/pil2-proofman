@@ -9,11 +9,11 @@ include "whir.circom";
 
 /*
     One multilinear proof of key k (verify_air), from its flat proof (MlProof::to_flat; offsets in the data), with
-    StarkVerifierGL(k)'s inputs and output. One transcript feeds every check: the bus GKR (with a bus), the fused
+    StarkVerifierUnivariate(k)'s inputs and output. One transcript feeds every check: the bus GKR (with a bus), the fused
     zerocheck and constraints, the opening reduction and WHIR. The constraints come from the key's MlRoots through the
     compilation's Ml<Pass>RootsAt(k).
 */
-template StarkVerifierML(k) {
+template StarkVerifierMultilinear(k) {
     var nP = key_nPublics(k);
     var nPV = key_nProofValues(k);
     var nT = key_nBusTerms(k);

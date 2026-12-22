@@ -17,7 +17,7 @@ include "stark_verifier_bn128.circom";
     stark_verifier_bn128.circom.
 */
 
-// The GL prover absorbs publics, evals and finalPol hashed (StarkVerifierGL's convention).
+// The GL prover absorbs publics, evals and finalPol hashed (StarkVerifierUnivariate's convention).
 function bn_hashCommits() { return 1; }
 function bn_rootW() { return 4; }
 function bn_sibW(arity) { return siblingWords(arity); }

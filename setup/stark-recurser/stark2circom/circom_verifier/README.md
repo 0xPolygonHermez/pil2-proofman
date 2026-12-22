@@ -1,7 +1,7 @@
 # circom_verifier
 
 The circom side of the recursion: the STARK verifier, the vadcop folding and the recursion circuits.
-It is a static library; Rust (`lib_gl.rs`, `lib_bn128.rs`, `circuit_templates/`) emits only the
+It is a static library; Rust (`lib_univariate.rs`, `lib_bn128.rs`, `circuit_templates/`) emits only the
 per-key **data** (`key_*(k)` functions, `vadcop_*` functions) and the constraint DAG rendered as
 templates, plus a `component main` line. What Rust emits only proposes: the setup checks it before
 compiling (see "What the setup checks").

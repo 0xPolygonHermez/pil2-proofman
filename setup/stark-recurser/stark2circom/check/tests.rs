@@ -13,7 +13,7 @@ use super::witness::Circom;
 use super::{check_circuit, check_global, Circuit, Field, Key, Vadcop};
 use crate::stark2circom::circom_verifier::constraint_roots::global_constraints;
 use crate::stark2circom::circom_verifier::{
-    gen_stark_verifier_bn128_blake3, gen_stark_verifier_gl, key_dispatch, KeyVerifier, Pil2CircomOptions,
+    gen_stark_verifier_bn128_blake3, gen_stark_verifier_univariate, key_dispatch, KeyVerifier, Pil2CircomOptions,
 };
 
 fn library() -> PathBuf {
@@ -108,7 +108,7 @@ fn constant(v: &str) -> DagNode {
     DagNode::Const { value: v.into() }
 }
 
-/// Every leaf the sample starkinfo (`lib_gl::tests::stark_info`) resolves, a zero and the largest constant.
+/// Every leaf the sample starkinfo (`lib_univariate::tests::stark_info`) resolves, a zero and the largest constant.
 fn sample_leaves() -> Vec<DagNode> {
     vec![
         col(ColType::Witness, 0, -1),
@@ -135,9 +135,9 @@ fn verifier_info(dag: &ConstraintDag) -> Value {
 
 /// The generated key of the sample starkinfo over `vi`, its circom and its main (data and dispatch).
 fn gl_key(vi: &Value) -> (Value, KeyVerifier, String) {
-    let si = crate::stark2circom::circom_verifier::lib_gl::tests::stark_info();
+    let si = crate::stark2circom::circom_verifier::lib_univariate::tests::stark_info();
     let opts = Pil2CircomOptions { verkey_input: true, ..Default::default() };
-    let v = gen_stark_verifier_gl(None, &si, vi, &opts).unwrap();
+    let v = gen_stark_verifier_univariate(None, &si, vi, &opts).unwrap();
     let main = key_dispatch(std::slice::from_ref(&v.data), true);
     (si, v, main)
 }
@@ -172,7 +172,7 @@ fn refused(r: Option<anyhow::Result<()>>, what: &str, why: &str) {
 
 #[test]
 fn sample_key_passes() {
-    let vi = crate::stark2circom::circom_verifier::lib_gl::tests::verifier_info();
+    let vi = crate::stark2circom::circom_verifier::lib_univariate::tests::verifier_info();
     let (si, v, main) = gl_key(&vi);
     if let Some(Err(e)) = check_gl("sample", &si, &vi, &v.circom, &main) {
         panic!("{e:#}");

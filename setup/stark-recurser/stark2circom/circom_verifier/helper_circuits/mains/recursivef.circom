@@ -9,7 +9,7 @@ template Recursivef() {
     signal input publics[key_nPublics(0)];
     signal input proof[key_proofSize(0)];
 
-    component sV = StarkVerifierGL(0);
+    component sV = StarkVerifierUnivariate(0);
     sV.proof <== proof;
     sV.publics <== publics;
     sV.rootCIn <== rootC;

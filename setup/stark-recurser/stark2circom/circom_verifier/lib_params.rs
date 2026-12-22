@@ -87,7 +87,7 @@ pub(crate) fn a<T: ToString>(v: &[T]) -> Val {
 }
 
 /// The data the static library reads as `key_<name>(k)` (key `k` of the compilation), in emission order.
-/// The one declared table: `lib_gl::tests` checks the library uses exactly these names.
+/// The one declared table: `lib_univariate::tests` checks the library uses exactly these names.
 /// The first [`N_SHARED`] are the ones a multilinear key also has ([`KeyData::ml`]).
 pub(crate) const FIELDS: &[&str] = &[
     // Shared by both proof systems: what the vadcop templates read of a basic proof.
@@ -185,7 +185,7 @@ pub(crate) struct KeyOpts {
 #[derive(Debug)]
 pub struct KeyData {
     pub(crate) suffix: String,
-    /// A multilinear key (`StarkVerifierML`, its roots through `Ml<Pass>RootsAt`).
+    /// A multilinear key (`StarkVerifierMultilinear`, its roots through `Ml<Pass>RootsAt`).
     pub(crate) ml: bool,
     pub(crate) fields: Vec<(&'static str, Val)>,
 }
@@ -487,10 +487,10 @@ impl KeyData {
     }
 
     /// A multilinear key: the [`N_SHARED`] fields (its stage roots by stage, -1 for one it does not commit, and a -1
-    /// for the quotient root it has none of), then its own ([`super::lib_ml::ML_FIELDS`]).
+    /// for the quotient root it has none of), then its own ([`super::lib_multilinear::ML_FIELDS`]).
     pub(crate) fn ml(vk: &MlVerifierKey, o: &KeyOpts, suffix: String) -> Result<Self> {
         let layout = MlProofLayout::new(vk).map_err(|e| anyhow!("{e}"))?;
-        let at = |name: &str| super::lib_ml::offset(&layout, name);
+        let at = |name: &str| super::lib_multilinear::offset(&layout, name);
         if vk.cols_per_stage.first().is_none_or(|&c| c == 0) {
             bail!("a multilinear key with no stage-1 columns has no root1 to contribute");
         }
@@ -515,7 +515,7 @@ impl KeyData {
             ("OFF_STAGE_ROOT", a(&stage_root)),
         ];
         debug_assert!(fields.iter().map(|f| f.0).eq(FIELDS[..N_SHARED].iter().copied()));
-        fields.extend(super::lib_ml::ml_fields(vk, &layout, o)?);
+        fields.extend(super::lib_multilinear::ml_fields(vk, &layout, o)?);
         Ok(KeyData { suffix, ml: true, fields })
     }
 }

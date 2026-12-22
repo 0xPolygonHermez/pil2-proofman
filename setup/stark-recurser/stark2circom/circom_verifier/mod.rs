@@ -3,23 +3,23 @@
 //! Generates a `stark_verifier.circom` from `starkInfo` + `verifierInfo`.
 //! Supports GL (blake3) and BN128 (blake3 over a GL STARK) verifiers.
 //!
-//! Both are the static library `helper_circuits/verifier/` (`StarkVerifierGL(k)`, `StarkVerifierBN128(k)`)
-//! plus per key only data and constraints: `lib_gl` (FRI or STIR) and `lib_bn128` (FRI, Goldilocks
+//! Both are the static library `helper_circuits/verifier/` (`StarkVerifierUnivariate(k)`, `StarkVerifierBN128(k)`)
+//! plus per key only data and constraints: `lib_univariate` (FRI or STIR) and `lib_bn128` (FRI, Goldilocks
 //! emulated over BN128). A key's verifier file holds its constraints; its data goes to the circuit's
 //! main ([`KeyVerifier::data`], [`key_dispatch`]).
 //! Field and hash circuits live in `circom_verifier/circuits.gl/` and `circom_verifier/circuits.bn128/`.
 //!
 //! Entry points:
 //! - [`gen_stark_verifier`]         — dispatches by `verificationHashType`
-//! - [`gen_stark_verifier_gl`]      — Goldilocks (blake3, `opts.hash`)
+//! - [`gen_stark_verifier_univariate`]      — Goldilocks (blake3, `opts.hash`)
 //! - [`gen_stark_verifier_bn128_blake3`] — the BN128 verifier of a blake3 recursivef
 
 pub(crate) mod gl_field;
 pub(crate) mod lib_bn128;
 pub(crate) mod lib_params;
 pub(crate) mod constraint_roots;
-pub(crate) mod lib_gl;
-pub(crate) mod lib_ml;
+pub(crate) mod lib_univariate;
+pub(crate) mod lib_multilinear;
 pub(crate) mod ml_constraints;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -30,7 +30,7 @@ use proofman_common::StarkInfo;
 use pil_info::FieldCfg;
 use serde_json::Value;
 
-pub(crate) use lib_gl::{gen_stark_verifier_gl, key_suffix};
+pub(crate) use lib_univariate::{gen_stark_verifier_univariate, key_suffix};
 pub use lib_bn128::gen_stark_verifier_bn128_blake3;
 pub use lib_params::KeyData;
 
@@ -74,18 +74,18 @@ pub fn gen_stark_verifier(
     opts: &Pil2CircomOptions,
 ) -> Result<KeyVerifier> {
     if stark_info["multilinear"].as_bool() == Some(true) {
-        return lib_ml::gen_stark_verifier_ml(const_root, stark_info, verifier_info, opts);
+        return lib_multilinear::gen_stark_verifier_multilinear(const_root, stark_info, verifier_info, opts);
     }
     let hash_type = stark_info["starkStruct"]["verificationHashType"].as_str();
     match hash_type.context("starkStruct.verificationHashType missing")? {
-        "GL" => gen_stark_verifier_gl(const_root, stark_info, verifier_info, opts),
+        "GL" => gen_stark_verifier_univariate(const_root, stark_info, verifier_info, opts),
         other => bail!("gen_stark_verifier: unsupported hash type '{other}'"),
     }
 }
 
-/// The main's access to the keys it verifies, key `k` being `keys[k]`: their data `key_<name>(k)` and,
-/// for GL keys, `ConstraintRootsAt(k)` (a BN128 key's `ConstraintEval` is called directly) or, for multilinear
-/// ones, `Ml<Pass>RootsAt(k)`.
+/// The main's access to the keys it verifies, key `k` being `keys[k]`: their data `key_<name>(k)` and, for
+/// univariate GL keys, `ConstraintRootsAt(k)` (a BN128 key's `ConstraintEval` is called directly) or, for
+/// multilinear ones, `Ml<Pass>RootsAt(k)`.
 pub fn key_dispatch(keys: &[KeyData], gl: bool) -> String {
     if keys.is_empty() {
         return String::new();

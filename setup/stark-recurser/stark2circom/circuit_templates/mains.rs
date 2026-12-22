@@ -464,11 +464,11 @@ mod main_tests {
 
     /// The data of a key of airgroup `ag` (the GL sample starkinfo, `4 + ag` publics).
     fn key(ag: u64) -> KeyData {
-        use crate::stark2circom::circom_verifier::lib_gl::{gen_stark_verifier_gl, tests};
+        use crate::stark2circom::circom_verifier::lib_univariate::{gen_stark_verifier_univariate, tests};
         let mut info = tests::stark_info();
         info["airgroupId"] = serde_json::json!(ag);
         info["nPublics"] = serde_json::json!(4 + ag);
-        gen_stark_verifier_gl(None, &info, &tests::verifier_info(), &Default::default()).unwrap().data
+        gen_stark_verifier_univariate(None, &info, &tests::verifier_info(), &Default::default()).unwrap().data
     }
 
     /// A main is data: the verifier's include, the keys' data and dispatch, the vadcop data and the main line.

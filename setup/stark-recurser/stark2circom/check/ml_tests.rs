@@ -981,13 +981,13 @@ fn ml_whir_matches_native() {
     }
 }
 
-/// `StarkVerifierML(0)` as the setup generates it (`gen_stark_verifier_ml`, `key_dispatch`), with `StarkVerifierGL`'s
+/// `StarkVerifierMultilinear(0)` as the setup generates it (`gen_stark_verifier_multilinear`, `key_dispatch`), with `StarkVerifierUnivariate`'s
 /// inputs: each multilinear air's proof passes, and one word changed in any section of the flat proof is refused, by the
 /// circuit and by `verify_air` alike.
 #[test]
 #[ignore = "needs PIL2_PROVING_KEY and PIL2_BASIC_PROOFS"]
 fn ml_verifier_matches_native() {
-    use crate::stark2circom::circom_verifier::lib_ml::gen_stark_verifier_ml;
+    use crate::stark2circom::circom_verifier::lib_multilinear::gen_stark_verifier_multilinear;
     use crate::stark2circom::circom_verifier::{key_dispatch, Pil2CircomOptions};
     use proofman_verifier::multilinear::MlProofLayout;
     let Some(exec) = circom_exec() else { return };
@@ -995,11 +995,11 @@ fn ml_verifier_matches_native() {
     let dir = Scratch::new("ml_verifier");
     for ((ag, air, vk, proof), (_, ml, si)) in env.airs.iter().zip(&env.sources) {
         let root = proof.const_root.map(|g| g.as_canonical_u64().to_string());
-        let v = gen_stark_verifier_ml(Some(&root), si, ml, &Pil2CircomOptions::default()).unwrap();
+        let v = gen_stark_verifier_multilinear(Some(&root), si, ml, &Pil2CircomOptions::default()).unwrap();
         let main = format!(
             "{}\n{}\ntemplate Main() {{\n    signal input proof[key_proofSize(0)];\n    \
              signal input publics[key_nPublics(0)];\n    signal input proofvalues[key_nProofValues(0)][3];\n    \
-             signal input globalChallenge[3];\n    signal output rootC[4];\n    component v = StarkVerifierML(0);\n    \
+             signal input globalChallenge[3];\n    signal output rootC[4];\n    component v = StarkVerifierMultilinear(0);\n    \
              v.proof <== proof;\n    v.publics <== publics;\n    v.proofvalues <== proofvalues;\n    \
              v.globalChallenge <== globalChallenge;\n    rootC <== v.rootC;\n}}\ncomponent main = Main();\n",
             v.circom,

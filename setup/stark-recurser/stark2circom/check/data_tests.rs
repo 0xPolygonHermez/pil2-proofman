@@ -5,13 +5,13 @@ use serde_json::{json, Value};
 
 use super::syntax::data_functions;
 use super::{data, deep, proof, Vadcop};
-use crate::stark2circom::circom_verifier::{gen_stark_verifier_gl, key_dispatch, Pil2CircomOptions};
+use crate::stark2circom::circom_verifier::{gen_stark_verifier_univariate, key_dispatch, Pil2CircomOptions};
 use crate::stark2circom::circuit_templates::get_sha256_inputs::sha256_defs;
 use crate::stark2circom::circuit_templates::vadcop_inputs::vadcop_data;
 
 /// The sample key (FRI with grinding, a custom commit, an airgroup value, an opening without evaluations).
 fn sample() -> Value {
-    crate::stark2circom::circom_verifier::lib_gl::tests::stark_info()
+    crate::stark2circom::circom_verifier::lib_univariate::tests::stark_info()
 }
 
 /// The sample over STIR: two folds of 3, queries 10 then 6.
@@ -32,9 +32,9 @@ fn sample_stir() -> Value {
 }
 
 fn main_of(si: &Value) -> String {
-    let vi = crate::stark2circom::circom_verifier::lib_gl::tests::verifier_info();
+    let vi = crate::stark2circom::circom_verifier::lib_univariate::tests::verifier_info();
     let opts = Pil2CircomOptions { verkey_input: true, ..Default::default() };
-    let v = gen_stark_verifier_gl(None, si, &vi, &opts).unwrap();
+    let v = gen_stark_verifier_univariate(None, si, &vi, &opts).unwrap();
     key_dispatch(std::slice::from_ref(&v.data), true)
 }
 

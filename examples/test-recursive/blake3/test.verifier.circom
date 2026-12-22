@@ -1,7 +1,7 @@
 pragma circom 2.1.0;
 pragma custom_templates;
 
-include "verifier/family_blake3.circom";
+include "verifier/family_univariate_blake3.circom";
 
 // The constraints at xi, one root each; the fold, Zi and the Q check are verifier/stark_verifier.circom's.
 template parallel ConstraintRoots0() {

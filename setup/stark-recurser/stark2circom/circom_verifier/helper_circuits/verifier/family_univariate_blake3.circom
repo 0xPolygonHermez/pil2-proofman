@@ -1,7 +1,7 @@
 pragma circom 2.1.0;
 pragma custom_templates;
 
-// The GL verifier of a blake3 key, the one include of its generated verifier: its hash, tree
+// The univariate verifier of a blake3 key, the one include of its generated verifier: its hash, tree
 // selector and transcript files and the library, which calls them by family-neutral names.
 // TreeSelector selects by FRI fold bits, not Merkle arity: blake3 reuses the arity-4 one.
 include "hash/blake3/pow.circom";
@@ -21,5 +21,5 @@ template KeyVerifier(k) {
     signal input rootCIn[4 * key_verkeyInput(k)];
     signal input enable[key_enableInput(k)];
     signal output rootC[4];
-    rootC <== StarkVerifierGL(k)(proof, publics, proofvalues, globalChallenge, rootCIn, enable);
+    rootC <== StarkVerifierUnivariate(k)(proof, publics, proofvalues, globalChallenge, rootCIn, enable);
 }

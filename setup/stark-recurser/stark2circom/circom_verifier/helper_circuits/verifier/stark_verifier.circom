@@ -11,7 +11,7 @@ include "fri.circom";
 include "stir.circom";
 
 /*
-    The GL STARK verifier (FRI or STIR) of the compilation's key k, `StarkVerifierGL(k)` (below): its data
+    The GL STARK verifier (FRI or STIR) of the compilation's key k, `StarkVerifierUnivariate(k)` (below): its data
     is the main's `key_*(k)` (lib_params.rs), its constraints the key's `ConstraintRoots<sfx>` through
     `ConstraintRootsAt(k)`. It wires:
 
@@ -99,7 +99,7 @@ template VerifyEvaluations(nBits, nRoots, firstRootDim, qDeg, qPolEv, nEvals) {
     (Proofs::proof2pointer order; offsets in the data). The constraints come from the key's
     ConstraintRoots through the compilation's ConstraintRootsAt(k).
 */
-template StarkVerifierGL(k) {
+template StarkVerifierUnivariate(k) {
     var nBits = key_nBits(k);
     var nBitsExt = key_nBitsExt(k);
     var arity = key_arity(k);

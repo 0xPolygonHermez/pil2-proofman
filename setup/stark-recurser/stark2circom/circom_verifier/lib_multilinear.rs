@@ -1,8 +1,8 @@
-//! The multilinear verifier of one key ([`gen_stark_verifier_ml`]): its constraints (`MlRoots<sfx><Pass>`) and its
+//! The multilinear verifier of one key ([`gen_stark_verifier_multilinear`]): its constraints (`MlRoots<sfx><Pass>`) and its
 //! data past the shared prefix ([`ML_FIELDS`], emitted by `KeyData::ml`): its shape, the bus and WHIR schedules, the
 //! grinding bits per site and where each section of its flat proof (`MlProofLayout`) starts. Names a univariate key
 //! also has keep its meaning; an offset is -1 for a section the key's proof has none of. Everything else is the static
-//! `StarkVerifierML(k)` (`helper_circuits/verifier/ml/ml_verifier.circom`).
+//! `StarkVerifierMultilinear(k)` (`helper_circuits/verifier/ml/ml_verifier.circom`).
 
 use anyhow::{anyhow, bail, Result};
 use proofman_common::hash_family::HashFamily;
@@ -13,13 +13,13 @@ use proofman_verifier::multilinear::{
     MlVerifierKey,
 };
 
-use super::lib_gl::key_suffix;
+use super::lib_univariate::key_suffix;
 use super::lib_params::{a, n, parse_stark_info, KeyData, KeyOpts, Val};
 use super::ml_constraints::ml_constraint_templates;
 use super::{KeyVerifier, Pil2CircomOptions};
 
 /// Generate the multilinear verifier constraints and data of a starkinfo and its `mlverifier.json`.
-pub(crate) fn gen_stark_verifier_ml(
+pub(crate) fn gen_stark_verifier_multilinear(
     const_root: Option<&[String; 4]>,
     si: &Value,
     mlverifier: &Value,
@@ -40,7 +40,7 @@ pub(crate) fn gen_stark_verifier_ml(
         HashFamily::Blake3 => "blake3",
     };
     let circom = format!(
-        "pragma circom 2.1.0;\npragma custom_templates;\n\ninclude \"verifier/family_ml_{family}.circom\";\n{roots}"
+        "pragma circom 2.1.0;\npragma custom_templates;\n\ninclude \"verifier/family_multilinear_{family}.circom\";\n{roots}"
     );
     Ok(KeyVerifier { circom, data })
 }
