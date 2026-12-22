@@ -149,6 +149,12 @@ basic_values() {
         cargo test --release -p pil2-stark-recurser basic_values -- --ignored
 }
 
+# ml_verifier <out> <proving key>: circom's StarkVerifierML accepts each multilinear air's proof and refuses a tampered one.
+ml_verifier() {
+    PIL2_PROVING_KEY=$(realpath "$2") PIL2_BASIC_PROOFS="$OUT/$1/basic_proofs.bin" \
+        cargo test --release -p pil2-stark-recurser -- --ignored --exact stark2circom::check::ml_tests::ml_verifier_matches_native
+}
+
 build
 
 # --- hashes: every air multilinear ---
@@ -158,7 +164,8 @@ for hash in blake3; do
     expect_flags $c $HASHES/build Blake2b=True Blake3=True Sha2=True
     run "$c.prove" hashes_prove $c && run "$c.verify" verify_file $c $HASHES/build/provingKey \
         && run "$c.gen_verifiers" gen_verifiers $c $HASHES/build/provingKey \
-        && run "$c.basic_values" basic_values $c $HASHES/build/provingKey
+        && run "$c.basic_values" basic_values $c $HASHES/build/provingKey \
+        && run "$c.ml_verifier" ml_verifier $c $HASHES/build/provingKey
     run "$c.vc" hashes_vc
 done
 
@@ -173,6 +180,7 @@ for spec in "fib_ml:build_gkr.pil:blake3:FibonacciSquare=True Module=True" \
     run "$c.prove" fib_prove $c && run "$c.verify" verify_file $c $FIB/build/provingKey
     run "$c.gen_verifiers" gen_verifiers $c $FIB/build/provingKey
     run "$c.basic_values" basic_values $c $FIB/build/provingKey
+    if [ "$c" != fib_uni ]; then run "$c.ml_verifier" ml_verifier $c $FIB/build/provingKey; fi
     run "$c.vc" fib_vc
 done
 
