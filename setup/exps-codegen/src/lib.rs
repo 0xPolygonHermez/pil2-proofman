@@ -485,8 +485,9 @@ fn run_pipeline(
                 }
                 let verdict = match (pow, tuned) {
                     (Err(e), _) | (_, Err(e)) => return Some(Err(e)),
-                    (Ok(()), Ok(Some(ck))) => Ok(ck),
-                    (Ok(()), Ok(None)) => {
+                    (Ok(Some(why)), _) => Err(why),
+                    (Ok(None), Ok(Some(ck))) => Ok(ck),
+                    (Ok(None), Ok(None)) => {
                         Err(format!("{} ops: still spills at chunk {}", c.n_ops, autotune::q_chunk_floor(c.n_ops)))
                     }
                 };
@@ -540,11 +541,16 @@ fn run_pipeline(
             std::fs::write(work.join(&fname), text)?;
         }
         // With autotune on, the table and generic-expression TUs were emitted and compiled in
-        // phase 2; otherwise the table TU is written here (compiled in phase 3b) and the generic
-        // kernels are built the same way as under autotune: only Q's chunk depends on `--chunk`.
+        // phase 2; otherwise they are built here the same way: only Q's chunk depends on `--chunk`
+        // (a dry run only writes the table TU, at the first slice size).
         if !autotune {
-            for (fname, text) in emit::emit_pow_tu(&c.sym, ir) {
-                std::fs::write(work.join(fname), text)?;
+            if cfg.dry_run {
+                for (fname, text) in emit::emit_pow_tu(&c.sym, ir, emit::tab_slice_start()) {
+                    std::fs::write(work.join(fname), text)?;
+                }
+            } else if let Some(why) = build_pow_tu(tc, work, &c.sym, ir)? {
+                skipped.push((c.name.clone(), why));
+                continue;
             }
             build_exprs_tus(tc, work, &c.sym, xitems, &c.expr_info.quotient_pairs())?;
         }
@@ -785,15 +791,44 @@ fn build_exprs_tus(
     Ok(())
 }
 
-/// Emit the per-launch table TU of one AIR (if it has one) into `work` and compile it.
-fn build_pow_tu(tc: &Toolchain, work: &Path, sym: &str, ir: &ir::Ir) -> Result<()> {
+/// Emit the per-launch table TUs of one AIR (if it has any) into `work` and compile them, halving
+/// the slice size of the table program while a table kernel keeps local memory (the post-link
+/// audit would drop the whole library for it). `Ok(None)` = compiled clean or not needed;
+/// `Ok(Some(why))` = the smallest slice still spills (skip the AIR).
+fn build_pow_tu(tc: &Toolchain, work: &Path, sym: &str, ir: &ir::Ir) -> Result<Option<String>> {
+    // Above `ir.tab.len()` every size is the same whole program.
+    let mut slice = emit::tab_slice_start().min(ir.tab.len().max(1));
+    let floor = emit::TAB_SLICE_MIN.min(slice);
     let mut cus: Vec<PathBuf> = Vec::new();
-    for (fname, text) in emit::emit_pow_tu(sym, ir) {
-        let cu = work.join(fname);
-        std::fs::write(&cu, text)?;
-        cus.push(cu);
+    loop {
+        // A smaller slice may plan fewer TUs than the last try: none of its files may reach the link.
+        for cu in cus.drain(..) {
+            let _ = std::fs::remove_file(cu.with_extension("o"));
+            let _ = std::fs::remove_file(cu);
+        }
+        let files = emit::emit_pow_tu(sym, ir, slice);
+        for (fname, text) in &files {
+            let cu = work.join(fname);
+            std::fs::write(&cu, text)?;
+            cus.push(cu);
+        }
+        cus.par_iter().try_for_each(|cu| tc.compile_tu(cu, &cu.with_extension("o"), Some(work)))?;
+        let mut stack = 0i64;
+        for cu in &cus {
+            let usage = autotune::resource_usage(&cu.with_extension("o"))?;
+            stack = stack.max(usage.values().copied().max().unwrap_or(0));
+        }
+        if !ir.tab.is_empty() {
+            eprintln!("  [tune] {sym} table slice={slice} ({} TUs) -> STACK={stack}", cus.len());
+        }
+        if stack == 0 {
+            return Ok(None);
+        }
+        if slice <= floor {
+            return Ok(Some(format!("table program still spills at slice {slice} (STACK {stack})")));
+        }
+        slice = (slice / 2).max(floor);
     }
-    cus.par_iter().try_for_each(|cu| tc.compile_tu(cu, &cu.with_extension("o"), Some(work)))
 }
 
 /// `gen_<sym>.<ext>` + `gen_<sym>_pow*.<ext>` (table kernel and its slices) + `gen_<sym>_c*.<ext>`
@@ -894,6 +929,68 @@ impl Drop for WorkDir {
     fn drop(&mut self) {
         if self.temp {
             let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::{Instr, Ir, Operand};
+
+    /// 90 short chains whose results are all held to one final product: more live words than a
+    /// kernel has registers, so the first slice size spills and a smaller one must be found.
+    #[test]
+    #[ignore = "needs nvcc and cuobjdump"]
+    fn table_slice_is_halved_until_no_kernel_spills() {
+        let g3 = |id: u64| Operand::Tmp { id, dim: 3 };
+        let ch = Operand::Ch { base: 0, dim: 3 };
+        let mut tab: Vec<Instr> = Vec::new();
+        let mut push = |op: &str, a: Operand, b: Operand, dst: u64| {
+            let idx = tab.len();
+            tab.push(Instr { op: op.into(), a, b, dst_is_tmp: true, dst_id: Some(dst), ddim: 3, idx });
+        };
+        let (chains, mut next) = (90u64, 0u64);
+        let mut results: Vec<u64> = Vec::new();
+        for c in 0..chains {
+            push("mul", ch.clone(), Operand::Pub { id: c }, next);
+            for k in 0..2 {
+                push("mul", g3(next), ch.clone(), next + 1);
+                push("add", g3(next + 1), Operand::Pub { id: c + k + 1 }, next + 2);
+                next += 2;
+            }
+            results.push(next);
+            next += 1;
+        }
+        let mut acc = results[0];
+        for &r in &results[1..] {
+            push("mul", g3(acc), g3(r), next);
+            acc = next;
+            next += 1;
+        }
+        let ir = Ir {
+            instrs: Vec::new(),
+            ncols: Default::default(),
+            n_constants: 0,
+            n_bits: 4,
+            pow: Vec::new(),
+            tab,
+            tab_out: vec![(acc, 0, 3)],
+            tab_words: 3,
+            pow_in_regs: false,
+            field: crate::field::Field::Goldilocks,
+        };
+        assert!(ir.tab.len() > emit::TAB_SLICE);
+
+        let work = WorkDir::new(None).unwrap();
+        std::fs::write(work.path().join("gen_common.cuh"), emit::COMMON_CUH).unwrap();
+        let tc = Toolchain::new(None, "auto", work.path()).unwrap();
+        assert_eq!(build_pow_tu(&tc, work.path(), "t", &ir).unwrap(), None);
+        let objs = collect_artifacts(work.path(), "t", "o");
+        let first = emit::emit_pow_tu("t", &ir, emit::TAB_SLICE).len();
+        assert!(objs.len() > first, "the first size ({first} TUs) spills; a smaller one was needed: {objs:?}");
+        for obj in &objs {
+            assert_eq!(autotune::resource_usage(obj).unwrap().values().copied().max(), Some(0), "{obj:?}");
         }
     }
 }

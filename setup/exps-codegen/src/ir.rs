@@ -528,7 +528,9 @@ pub fn plan_chunks_ops_pinned(
         for t in sorted {
             let def_chunk = chunk_of(def_idx[&t]);
             let end_chunk = chunk_of(last_use[&t]);
-            // expire: free slots of temps that ended before t starts (preserve active order)
+            // expire: free slots of temps that ended before t starts (preserve active order).
+            // Strictly before: `emit::tab_body` interleaves the loads and stores of one slice, so
+            // a slot read in a chunk must not be handed to a temp defined in that same chunk.
             let mut still = Vec::with_capacity(active.len());
             for &(end, base) in &active {
                 if end < def_chunk {

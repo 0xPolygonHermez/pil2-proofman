@@ -67,8 +67,8 @@ pub(crate) fn resource_usage(obj: &Path) -> anyhow::Result<HashMap<String, i64>>
 
 /// Max STACK (spill) bytes across an object's per-row kernels. 0 = no spill; -1 = cuobjdump
 /// could not be run (the caller bails with actionable guidance). The table kernel is left out:
-/// it may spill freely, and gating on it made the Q autotuner reject Main at every chunk size
-/// ("still spills at CHUNK_MIN").
+/// no chunk size changes it (gating on it made the Q autotuner reject Main at every chunk size,
+/// "still spills at CHUNK_MIN"); its own slice size is tuned in `build_pow_tu`.
 pub(crate) fn max_stack(obj: &Path) -> i64 {
     match resource_usage(obj) {
         Ok(usage) => usage.iter().filter(|(f, _)| !RE_POW.is_match(f)).map(|(_, &st)| st).max().unwrap_or(0),
