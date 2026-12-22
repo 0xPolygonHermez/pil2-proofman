@@ -130,10 +130,11 @@ $(BUILD_DIR)/tests/%.o: $(TEST_DIR)/%.cpp
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -c $< -o $@
 
 # -MMD -MF makes nvcc emit the header dependency list alongside the object, so editing a header
-# rebuilds what includes it.
+# rebuilds what includes it; -MP adds an empty target per header, so a removed or renamed one
+# does not stop make.
 $(BUILD_DIR_GPU)/%.cu.o: %.cu
 	$(MKDIR_P) $(dir $@)
-	$(NVCC) $(NVCCFLAGS) -MMD -MF $(@:.o=.d) -c $< --output-file $@
+	$(NVCC) $(NVCCFLAGS) -MMD -MP -MF $(@:.o=.d) -c $< --output-file $@
 
 $(BUILD_DIR_GPU)/%.cpp.o: %.cpp
 	$(MKDIR_P) $(dir $@)
