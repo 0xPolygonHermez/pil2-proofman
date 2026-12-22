@@ -4,7 +4,7 @@ use proofman_common::hash_family::{self, CommitmentHash, HashFamily};
 
 /// Configuration settings provided by the user to generate a StarkStruct.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StarkSettings {
     #[serde(default)]
     pub verification_hash_type: Option<String>,
@@ -83,7 +83,28 @@ pub struct StarkStructsConfig {
 impl StarkStructsConfig {
     /// Parse from JSON. Accepts both nested and flat schemas (mixed is allowed).
     pub fn from_json_str(data: &str) -> serde_json::Result<Self> {
-        let entries: IndexMap<String, ConfigEntry> = serde_json::from_str(data)?;
+        let raw: IndexMap<String, Box<serde_json::value::RawValue>> = serde_json::from_str(data)?;
+        let mut entries = IndexMap::with_capacity(raw.len());
+        for (name, raw) in raw {
+            // The schema is decided by shape (no setting is an object): deserializing `ConfigEntry`
+            // itself tries both and discards why a setting was refused.
+            let shape: serde_json::Value = serde_json::from_str(raw.get())?;
+            let nested = shape.as_object().is_some_and(|o| o.values().all(|v| v.is_object()));
+            // The settings are read from the entry's text: a `Value` keeps the last of a repeated
+            // setting, and the setting would not be refused.
+            let entry = if nested {
+                serde_json::from_str(raw.get()).map(ConfigEntry::Nested)
+            } else {
+                serde_json::from_str(raw.get()).map(ConfigEntry::Flat)
+            };
+            let entry = entry.map_err(|e| {
+                // serde_json's position is within the entry, not the file.
+                let why = e.to_string();
+                let why = why.rsplit_once(" at line ").map_or(why.as_str(), |(why, _)| why);
+                serde::de::Error::custom(format!("starkstructs entry '{name}': {why}"))
+            })?;
+            entries.insert(name, entry);
+        }
         Ok(Self { entries })
     }
 
@@ -959,6 +980,30 @@ mod tests {
             // Looked up without the airgroup -> no flat entry by that name -> default.
             assert_eq!(cfg.resolve("WrongGroup", "ImDummyAP_24_5").initial_blowup_factor, None);
         }
+    }
+
+    #[test]
+    fn a_refused_setting_says_its_entry_and_why() {
+        let err = |json: &str| StarkStructsConfig::from_json_str(json).unwrap_err().to_string();
+        let e = err(r#"{ "default": { "lowDegreeTest": "WHIR" } }"#);
+        assert!(e.contains("entry 'default'") && e.contains("WHIR") && e.contains("STIR"), "{e}");
+        let e = err(r#"{ "default": { "commitmentHash": "sha3" } }"#);
+        assert!(e.contains("entry 'default'") && e.contains("sha3"), "{e}");
+        // A misspelled setting is refused, not ignored: the key would silently keep its default.
+        let e = err(r#"{ "default": { "commitmentHsh": "blake3" } }"#);
+        assert!(e.contains("entry 'default'") && e.contains("commitmentHsh") && e.contains("commitmentHash"), "{e}");
+        // A nested entry too: it used to fall back to a flat one with every setting ignored.
+        let e = err(r#"{ "G": { "A": { "grindingBits": "many" } } }"#);
+        assert!(e.contains("entry 'G'") && e.contains("many"), "{e}");
+    }
+
+    #[test]
+    fn a_repeated_setting_is_refused() {
+        let err = |json: &str| StarkStructsConfig::from_json_str(json).unwrap_err().to_string();
+        let e = err(r#"{ "default": { "initialBlowupFactor": 2, "initialBlowupFactor": 3 } }"#);
+        assert_eq!(e, "starkstructs entry 'default': duplicate field `initialBlowupFactor`");
+        let e = err(r#"{ "G": { "A": { "initialBlowupFactor": 2, "initialBlowupFactor": 3 } } }"#);
+        assert_eq!(e, "starkstructs entry 'G': duplicate field `initialBlowupFactor`");
     }
 
     #[test]
