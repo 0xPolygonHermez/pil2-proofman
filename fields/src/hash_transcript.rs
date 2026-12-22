@@ -1,8 +1,8 @@
-//! Fiat-Shamir transcript of the byte-hash families (SHA-256, Keccak-256): the hash of the
-//! absorbed stream, with the challenges read off an XOF built on its digest.
+//! Fiat-Shamir transcript of SHA-256 and Keccak-256: the hash of the absorbed stream, with the
+//! challenges read off an XOF built on its digest.
 //!
-//! The construction is `bytehash::Hasher` of the C++ prover
-//! (`pil2-stark/src/goldilocks/src/bytehash_core.hpp`), with blake3's conventions: an element
+//! The construction is `hashcore::Hasher` of the C++ prover
+//! (`pil2-stark/src/goldilocks/src/hash_core.hpp`), with blake3's conventions: an element
 //! is absorbed as its canonical value in 8 little-endian bytes, and a digest is read as four
 //! little-endian words, each reduced to `[0, p)`. XOF block 0 is the digest `D`; block `j >= 1`
 //! is the digest of `D`'s four words followed by the word `j`.
@@ -15,13 +15,13 @@ use crate::blake3_transcript::canon;
 use crate::PrimeField64;
 
 /// A hash with a 32-byte digest, at the surface the transcript uses.
-pub trait ByteHash: Clone + Default {
+pub trait TranscriptHash: Clone + Default {
     fn update(&mut self, bytes: &[u8]);
     /// The digest of what was absorbed so far. Does not consume: the transcript keeps absorbing.
     fn digest(&self) -> [u8; 32];
 }
 
-impl ByteHash for sha2::Sha256 {
+impl TranscriptHash for sha2::Sha256 {
     fn update(&mut self, bytes: &[u8]) {
         sha2::Digest::update(self, bytes)
     }
@@ -31,7 +31,7 @@ impl ByteHash for sha2::Sha256 {
 }
 
 /// Keccak-256 as Ethereum uses it: the pre-standard padding (0x01), not SHA3-256's (0x06).
-impl ByteHash for sha3::Keccak256 {
+impl TranscriptHash for sha3::Keccak256 {
     fn update(&mut self, bytes: &[u8]) {
         sha3::Digest::update(self, bytes)
     }
@@ -40,21 +40,21 @@ impl ByteHash for sha3::Keccak256 {
     }
 }
 
-pub type Sha256Transcript<F> = ByteHashTranscript<F, sha2::Sha256>;
-pub type Keccak256Transcript<F> = ByteHashTranscript<F, sha3::Keccak256>;
+pub type Sha256Transcript<F> = HashTranscript<F, sha2::Sha256>;
+pub type Keccak256Transcript<F> = HashTranscript<F, sha3::Keccak256>;
 
 /// Words in a digest, in an XOF block and in what `get_state` returns.
-pub const BYTEHASH_TRANSCRIPT_WORDS: usize = 4;
+pub const HASH_TRANSCRIPT_WORDS: usize = 4;
 
-fn digest_words<H: ByteHash>(hasher: &H) -> [u64; BYTEHASH_TRANSCRIPT_WORDS] {
+fn digest_words<H: TranscriptHash>(hasher: &H) -> [u64; HASH_TRANSCRIPT_WORDS] {
     let bytes = hasher.digest();
     core::array::from_fn(|i| canon(u64::from_le_bytes(bytes[8 * i..8 * i + 8].try_into().unwrap())))
 }
 
-pub struct ByteHashTranscript<F: PrimeField64, H: ByteHash> {
+pub struct HashTranscript<F: PrimeField64, H: TranscriptHash> {
     hasher: H,
     /// The XOF block currently loaded.
-    xof: [u64; BYTEHASH_TRANSCRIPT_WORDS],
+    xof: [u64; HASH_TRANSCRIPT_WORDS],
     /// Words already consumed from `xof`.
     offset: usize,
     /// Index of the block held in `xof`.
@@ -64,17 +64,17 @@ pub struct ByteHashTranscript<F: PrimeField64, H: ByteHash> {
     _marker: core::marker::PhantomData<F>,
 }
 
-impl<F: PrimeField64, H: ByteHash> Default for ByteHashTranscript<F, H> {
+impl<F: PrimeField64, H: TranscriptHash> Default for HashTranscript<F, H> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<F: PrimeField64, H: ByteHash> ByteHashTranscript<F, H> {
+impl<F: PrimeField64, H: TranscriptHash> HashTranscript<F, H> {
     pub fn new() -> Self {
-        ByteHashTranscript {
+        HashTranscript {
             hasher: H::default(),
-            xof: [0u64; BYTEHASH_TRANSCRIPT_WORDS],
+            xof: [0u64; HASH_TRANSCRIPT_WORDS],
             offset: 0,
             block: 0,
             valid: false,
@@ -111,7 +111,7 @@ impl<F: PrimeField64, H: ByteHash> ByteHashTranscript<F, H> {
         if !self.valid {
             self.block = 0;
             self.load_block();
-        } else if self.offset == BYTEHASH_TRANSCRIPT_WORDS {
+        } else if self.offset == HASH_TRANSCRIPT_WORDS {
             self.block += 1;
             self.load_block();
         }
@@ -143,7 +143,7 @@ mod tests {
         (0..n).map(|i| Goldilocks::new((i as u64) * 7 + 3)).collect()
     }
 
-    fn draw<H: ByteHash>(t: &mut ByteHashTranscript<Goldilocks, H>, n: usize) -> Vec<u64> {
+    fn draw<H: TranscriptHash>(t: &mut HashTranscript<Goldilocks, H>, n: usize) -> Vec<u64> {
         (0..n)
             .map(|_| {
                 let mut v = [Goldilocks::ZERO; 1];
@@ -153,12 +153,12 @@ mod tests {
             .collect()
     }
 
-    /// The vectors of the C++ cores' tests (tests/test_bytehash_cpu.cpp): n words `7 i + 3`, the
+    /// The vectors of the C++ cores' tests (tests/test_hash_core_cpu.cpp): n words `7 i + 3`, the
     /// first three XOF blocks, produced outside this codebase. Here the reference crate of the hash
     /// computes them, so the crate, the C++ core and the generator agree on every row.
-    fn check_golden<H: ByteHash>(golden: &[(usize, [u64; 12])]) {
+    fn check_golden<H: TranscriptHash>(golden: &[(usize, [u64; 12])]) {
         for (n, expect) in golden {
-            let mut t = ByteHashTranscript::<Goldilocks, H>::new();
+            let mut t = HashTranscript::<Goldilocks, H>::new();
             t.put(&words(*n));
             let state: Vec<u64> = t.get_state().iter().map(|x| x.as_canonical_u64()).collect();
             assert_eq!(state, &expect[..4], "n = {n}");

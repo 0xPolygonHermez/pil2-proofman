@@ -1,8 +1,8 @@
-# Golden vectors of test_bytehash_cpu.cpp, computed with Python's hashlib and not with this codebase.
+# Golden vectors of test_hash_core_cpu.cpp, computed with Python's hashlib and not with this codebase.
 # Prints the rows of kSha256Golden and kKeccak256Golden: for the message of n words 7 i + 3, the XOF
-# blocks 0, 1 and 2 (bytehash_core.hpp gives the conventions). Then the rows of kSha256GoldenNodes:
+# blocks 0, 1 and 2 (hash_core.hpp gives the conventions). Then the rows of kSha256GoldenNodes:
 # the SHA-256 tree node of the first n of those words.
-# Run: python3 bytehash_golden.py
+# Run: python3 hash_core_golden.py
 import hashlib
 import struct
 

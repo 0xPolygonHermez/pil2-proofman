@@ -1,7 +1,7 @@
 #ifndef STREAM_TRANSCRIPT_HPP
 #define STREAM_TRANSCRIPT_HPP
 
-// Fiat-Shamir transcript of a stream hash family, compiled by both g++ and nvcc so the CPU and
+// Fiat-Shamir transcript of a hash family, compiled by both g++ and nvcc so the CPU and
 // GPU transcripts are one implementation. The transcript is the hash H of everything absorbed
 // so far, and challenges are read word by word from its XOF: a refill only advances the
 // output-block index, and absorbing discards the unread words.

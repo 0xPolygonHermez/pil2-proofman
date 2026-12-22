@@ -27,7 +27,7 @@
 #include "verify_constraints.cuh"
 #include "gen_proof.cuh"
 #include "blake3_goldilocks.cuh"
-#include "bytehash_goldilocks.cuh"
+#include "hash_goldilocks.cuh"
 #include "merkle_noleaves.cuh"
 #include "hints.cuh"
 #include "proofman_sumcheck.cuh"

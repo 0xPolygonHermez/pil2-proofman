@@ -2,8 +2,8 @@
 #define SHA256_CORE_HPP
 
 // ---------------------------------------------------------------------------
-// sha256_core.hpp -- SHA-256 (FIPS 180-4) as a bytehash core, shared by the CPU
-// and GPU provers. See bytehash_core.hpp for the conventions.
+// sha256_core.hpp -- SHA-256 (FIPS 180-4) as a core for hash_core.hpp (the
+// conventions are there), shared by the CPU and GPU provers.
 //
 // A block is 64 bytes = 8 Goldilocks words. SHA-256 reads its message as
 // big-endian 32-bit words, so each little-endian u64 becomes two byte-swapped
@@ -12,13 +12,13 @@
 // ---------------------------------------------------------------------------
 
 #include <cstdint>
-#include "bytehash_core.hpp"
+#include "hash_core.hpp"
 
 namespace sha256core {
 
-BH_HD uint32_t rotr(uint32_t x, uint32_t n) { return (x >> n) | (x << (32u - n)); }
+HC_HD uint32_t rotr(uint32_t x, uint32_t n) { return (x >> n) | (x << (32u - n)); }
 
-BH_HD uint32_t bswap(uint32_t x)
+HC_HD uint32_t bswap(uint32_t x)
 {
     return (x >> 24) | ((x >> 8) & 0x0000FF00u) | ((x << 8) & 0x00FF0000u) | (x << 24);
 }
@@ -43,7 +43,7 @@ struct Core
 {
     static constexpr uint32_t RATE = 8;
     // Children of a Merkle node: two digests are one block.
-    static constexpr uint32_t TREE_ARITY = 2;
+    static constexpr uint32_t ARITY = 2;
     // A node is that block compressed alone. True makes it the padded hash: two compressions.
     static constexpr bool NODE_PADDED = false;
 
@@ -54,14 +54,14 @@ struct Core
 
     // The state as words, for a caller that carries it between kernel launches.
     static constexpr uint32_t STATE_WORDS = 4;
-    BH_HD static void pack(const State &st, uint64_t w[STATE_WORDS])
+    HC_HD static void pack(const State &st, uint64_t w[STATE_WORDS])
     {
-        BH_UNROLL
+        HC_UNROLL
         for (uint32_t i = 0; i < STATE_WORDS; ++i) w[i] = (uint64_t)st.h[2 * i] | ((uint64_t)st.h[2 * i + 1] << 32);
     }
-    BH_HD static void unpack(State &st, const uint64_t w[STATE_WORDS])
+    HC_HD static void unpack(State &st, const uint64_t w[STATE_WORDS])
     {
-        BH_UNROLL
+        HC_UNROLL
         for (uint32_t i = 0; i < STATE_WORDS; ++i)
         {
             st.h[2 * i] = (uint32_t)w[i];
@@ -69,14 +69,14 @@ struct Core
         }
     }
 
-    BH_HD static void init(State &st)
+    HC_HD static void init(State &st)
     {
         st.h[0] = 0x6A09E667u; st.h[1] = 0xBB67AE85u; st.h[2] = 0x3C6EF372u; st.h[3] = 0xA54FF53Au;
         st.h[4] = 0x510E527Fu; st.h[5] = 0x9B05688Cu; st.h[6] = 0x1F83D9ABu; st.h[7] = 0x5BE0CD19u;
     }
 
     // One compression. w is the block as 16 big-endian words; it is overwritten by the schedule.
-    BH_HD static void compress(uint32_t hs[8], uint32_t w[16])
+    HC_HD static void compress(uint32_t hs[8], uint32_t w[16])
     {
         uint32_t a = hs[0], b = hs[1], c = hs[2], d = hs[3], e = hs[4], f = hs[5], g = hs[6], h = hs[7];
         SHA256_R0(a, b, c, d, e, f, g, h,  0, 0x428A2F98u);
@@ -146,10 +146,10 @@ struct Core
         hs[0] += a; hs[1] += b; hs[2] += c; hs[3] += d; hs[4] += e; hs[5] += f; hs[6] += g; hs[7] += h;
     }
 
-    BH_HD static void absorb(State &st, const uint64_t blk[RATE])
+    HC_HD static void absorb(State &st, const uint64_t blk[RATE])
     {
         uint32_t w[16];
-        BH_UNROLL
+        HC_UNROLL
         for (uint32_t k = 0; k < RATE; ++k)
         {
             w[2 * k] = bswap((uint32_t)blk[k]);
@@ -159,19 +159,19 @@ struct Core
     }
 
     // The state as the digest's 32 bytes, read as 4 little-endian u64.
-    BH_HD static void digest(const State &st, uint64_t out[4])
+    HC_HD static void digest(const State &st, uint64_t out[4])
     {
-        BH_UNROLL
+        HC_UNROLL
         for (uint32_t j = 0; j < 4; ++j)
             out[j] = (uint64_t)bswap(st.h[2 * j]) | ((uint64_t)bswap(st.h[2 * j + 1]) << 32);
     }
 
     // Padding: 0x80 right after the message, zeros, then the bit length as a big-endian u64 in
     // the last 8 bytes of a block. With 7 tail words there is no room left for the length.
-    BH_HD static void finalize(State &st, const uint64_t blk[RATE], uint32_t ntail, uint64_t total, uint64_t out[4])
+    HC_HD static void finalize(State &st, const uint64_t blk[RATE], uint32_t ntail, uint64_t total, uint64_t out[4])
     {
         uint32_t w[16];
-        BH_UNROLL
+        HC_UNROLL
         for (uint32_t k = 0; k < RATE; ++k)
         {
             w[2 * k] = (k < ntail) ? bswap((uint32_t)blk[k]) : ((k == ntail) ? 0x80000000u : 0u);
@@ -180,7 +180,7 @@ struct Core
         if (ntail == RATE - 1)
         {
             compress(st.h, w);
-            BH_UNROLL
+            HC_UNROLL
             for (uint32_t i = 0; i < 16; ++i) w[i] = 0u;
         }
         const uint64_t bits = total * 64ull;

@@ -1,10 +1,10 @@
-// The byte-hash families on the GPU (bytehash_goldilocks.cuh) against the CPU classes
-// (bytehash_goldilocks.hpp), which test_bytehash_cpu.cpp anchors to the reference hashes: leaves
+// SHA-256 and Keccak-256 on the GPU (hash_goldilocks.cuh) against the CPU classes
+// (hash_goldilocks.hpp), which test_hash_core_cpu.cpp anchors to the reference hashes: leaves
 // in both layouts, whole trees and the grinding nonce, bit for bit.
 #include <gtest/gtest.h>
 #include <vector>
-#include "bytehash_goldilocks.hpp"
-#include "bytehash_goldilocks.cuh"
+#include "hash_goldilocks.hpp"
+#include "hash_goldilocks.cuh"
 #include "cuda_utils.cuh"
 
 namespace {
@@ -36,8 +36,8 @@ uint64_t treeElements(uint64_t nLeaves, uint64_t arity)
 template <class C>
 void checkTree(uint64_t nRows, uint64_t nCols, uint32_t arity)
 {
-    using Cpu = ByteHashGoldilocks<C>;
-    using Gpu = ByteHashGoldilocksGPU<C>;
+    using Cpu = HashGoldilocks<C>;
+    using Gpu = HashGoldilocksGPU<C>;
     cudaStream_t s;
     CHECKCUDAERR(cudaStreamCreate(&s));
 
@@ -86,14 +86,14 @@ void checkGrinding(uint32_t n_bits)
 {
     cudaStream_t s;
     CHECKCUDAERR(cudaStreamCreate(&s));
-    const uint64_t in[3] = {0x1234567ull, bytehash::GL_P - 1, 42};
+    const uint64_t in[3] = {0x1234567ull, hashcore::GL_P - 1, 42};
     uint64_t want = 0;
-    ByteHashGoldilocks<C>::grinding(want, in, n_bits);
+    HashGoldilocks<C>::grinding(want, in, n_bits);
 
     uint64_t *d_buf;   // [in0, in1, in2, nonce, counter]
     CHECKCUDAERR(cudaMalloc(&d_buf, 5 * 8));
     CHECKCUDAERR(cudaMemcpy(d_buf, in, 3 * 8, cudaMemcpyHostToDevice));
-    ByteHashGoldilocksGPU<C>::grinding(d_buf + 3, d_buf + 4, d_buf, n_bits, s);
+    HashGoldilocksGPU<C>::grinding(d_buf + 3, d_buf + 4, d_buf, n_bits, s);
     CHECKCUDAERR(cudaStreamSynchronize(s));
     uint64_t got = 0;
     CHECKCUDAERR(cudaMemcpy(&got, d_buf + 3, 8, cudaMemcpyDeviceToHost));
@@ -106,27 +106,27 @@ void checkGrinding(uint32_t n_bits)
 
 // Widths around the 8-word block: one short block, the padding in its own block (7, 15), exact
 // blocks (8, 16) and many blocks; row counts with odd levels.
-TEST(ByteHashGpu, Sha256TreesMatchTheCpu)
+TEST(HashCoreGpu, Sha256TreesMatchTheCpu)
 {
     for (uint64_t nCols : {1ull, 6ull, 7ull, 8ull, 9ull, 15ull, 16ull, 17ull, 38ull, 245ull})
         for (uint64_t nRows : {1ull, 2ull, 1000ull, 4096ull}) checkTree<sha256core::Core>(nRows, nCols, 2);
 }
 
-TEST(ByteHashGpu, Sha256GrindingMatchesTheCpu)
+TEST(HashCoreGpu, Sha256GrindingMatchesTheCpu)
 {
     for (uint32_t n_bits : {0u, 1u, 12u, 20u}) checkGrinding<sha256core::Core>(n_bits);
 }
 
 // Widths around the 17-word rate: the padding byte and the final bit in one lane (16), a full
 // block with the padding alone in the next (17, 34), and many blocks.
-TEST(ByteHashGpu, Keccak256TreesMatchTheCpu)
+TEST(HashCoreGpu, Keccak256TreesMatchTheCpu)
 {
     for (uint64_t nCols : {1ull, 8ull, 16ull, 17ull, 18ull, 33ull, 34ull, 35ull, 38ull, 245ull})
         for (uint64_t nRows : {1ull, 2ull, 1000ull, 4096ull})
             for (uint32_t arity : {2u, 4u}) checkTree<keccakcore::Core>(nRows, nCols, arity);
 }
 
-TEST(ByteHashGpu, Keccak256GrindingMatchesTheCpu)
+TEST(HashCoreGpu, Keccak256GrindingMatchesTheCpu)
 {
     for (uint32_t n_bits : {0u, 1u, 12u, 20u}) checkGrinding<keccakcore::Core>(n_bits);
 }

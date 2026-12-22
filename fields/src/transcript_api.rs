@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 
 use crate::{
     Blake3Transcript, Keccak256Transcript, PrimeField64, Sha256Transcript, BLAKE3_TRANSCRIPT_STATE_WORDS,
-    BLAKE3_TRANSCRIPT_XOF_WORDS, BYTEHASH_TRANSCRIPT_WORDS,
+    BLAKE3_TRANSCRIPT_XOF_WORDS, HASH_TRANSCRIPT_WORDS,
 };
 
 pub enum TranscriptDyn<F: PrimeField64> {
@@ -78,12 +78,12 @@ pub fn hash_state<F: PrimeField64>(hash_id: &str, state: &mut [F]) {
             transcript.put(state);
             state.copy_from_slice(&transcript.get_xof_block());
         }
-        ("sha256", BYTEHASH_TRANSCRIPT_WORDS) => {
+        ("sha256", HASH_TRANSCRIPT_WORDS) => {
             let mut transcript = Sha256Transcript::<F>::new();
             transcript.put(state);
             state.copy_from_slice(&transcript.get_state());
         }
-        ("keccak256", BYTEHASH_TRANSCRIPT_WORDS) => {
+        ("keccak256", HASH_TRANSCRIPT_WORDS) => {
             let mut transcript = Keccak256Transcript::<F>::new();
             transcript.put(state);
             state.copy_from_slice(&transcript.get_state());
@@ -106,8 +106,8 @@ mod tests {
     fn chain_state_width_is_the_families_round_width() {
         let cases = [
             ("blake3", BLAKE3_TRANSCRIPT_XOF_WORDS),
-            ("sha256", BYTEHASH_TRANSCRIPT_WORDS),
-            ("keccak256", BYTEHASH_TRANSCRIPT_WORDS),
+            ("sha256", HASH_TRANSCRIPT_WORDS),
+            ("keccak256", HASH_TRANSCRIPT_WORDS),
         ];
         for (family, want) in cases {
             let mut t = new_transcript::<Goldilocks>(family);

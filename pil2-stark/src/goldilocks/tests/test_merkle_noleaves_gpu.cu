@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <vector>
 #include "../src/blake3_goldilocks.cuh"
-#include "../src/bytehash_goldilocks.cuh"
+#include "../src/hash_goldilocks.cuh"
 #include "../src/goldilocks_tooling.hpp"
 #include "../src/merkle_noleaves.cuh"
 

@@ -1,11 +1,11 @@
-#ifndef BYTEHASH_GOLDILOCKS_HPP
-#define BYTEHASH_GOLDILOCKS_HPP
+#ifndef HASH_GOLDILOCKS_HPP
+#define HASH_GOLDILOCKS_HPP
 
 // ---------------------------------------------------------------------------
-// ByteHashGoldilocks<C> -- CPU hashing over Goldilocks for a bytehash core
-// (bytehash_core.hpp), with the interface Blake3Goldilocks gives MerkleTreeGL,
+// HashGoldilocks<C> -- CPU hashing over Goldilocks for a core C
+// (hash_core.hpp), with the interface Blake3Goldilocks gives MerkleTreeGL,
 // the transcript and grinding. Built on the same core as
-// ByteHashGoldilocksGPU<C>, so the two are bit-identical.
+// HashGoldilocksGPU<C>, so the two are bit-identical.
 // ---------------------------------------------------------------------------
 
 #include <atomic>
@@ -19,30 +19,31 @@
 #include "keccak_core.hpp"
 
 template <class C>
-class ByteHashGoldilocks
+class HashGoldilocks
 {
 public:
     static constexpr uint32_t CAPACITY = 4;
+    static constexpr uint32_t ARITY = C::ARITY;
 
     static void linearHash(Goldilocks::Element *output, Goldilocks::Element *input, uint64_t size)
     {
         uint64_t dig[4];
-        bytehash::hash_le64<C>(reinterpret_cast<const uint64_t *>(input), (uint32_t)size, dig);
+        hashcore::hash_le64<C>(reinterpret_cast<const uint64_t *>(input), (uint32_t)size, dig);
         for (int i = 0; i < 4; ++i) output[i].fe = dig[i];
     }
 
-    // A tree node from the `size` words of its children (bytehash::hash_node).
+    // A tree node from the `size` words of its children (hashcore::hash_node).
     static void merkleNode(Goldilocks::Element *output, Goldilocks::Element *input, uint64_t size)
     {
         uint64_t dig[4];
-        bytehash::hash_node<C>(reinterpret_cast<const uint64_t *>(input), (uint32_t)size, dig);
+        hashcore::hash_node<C>(reinterpret_cast<const uint64_t *>(input), (uint32_t)size, dig);
         for (int i = 0; i < 4; ++i) output[i].fe = dig[i];
     }
 
     static void xof8(Goldilocks::Element (&output)[8], const Goldilocks::Element (&input)[8])
     {
         uint64_t out8[8];
-        bytehash::xof8<C>(reinterpret_cast<const uint64_t *>(&input[0]), out8);
+        hashcore::xof8<C>(reinterpret_cast<const uint64_t *>(&input[0]), out8);
         for (int i = 0; i < 8; ++i) output[i].fe = out8[i];
     }
 
@@ -109,7 +110,7 @@ public:
                 if (i >= local_found) break;
 
                 state[3] = i;
-                bytehash::hash_le64<C>(state, 8, out);
+                hashcore::hash_le64<C>(state, 8, out);
                 if (out[0] < level)
                 {
                     // Threads walk disjoint residues upwards, so each one's first hit is its minimum.
@@ -121,7 +122,7 @@ public:
         }
 
         nonce = found.load();
-        if (nonce == UINT64_MAX) throw std::runtime_error("ByteHashGoldilocks::grinding: could not find a valid nonce");
+        if (nonce == UINT64_MAX) throw std::runtime_error("HashGoldilocks::grinding: could not find a valid nonce");
     }
 
 private:
@@ -150,8 +151,8 @@ private:
     }
 };
 
-// The families: SHA-256 (FIPS 180-4) and Keccak-256 (Ethereum's, padding 0x01).
-using Sha256Goldilocks = ByteHashGoldilocks<sha256core::Core>;
-using Keccak256Goldilocks = ByteHashGoldilocks<keccakcore::Core>;
+// The hashes built from a core: SHA-256 (FIPS 180-4) and Keccak-256 (Ethereum's, padding 0x01).
+using Sha256Goldilocks = HashGoldilocks<sha256core::Core>;
+using Keccak256Goldilocks = HashGoldilocks<keccakcore::Core>;
 
-#endif  // BYTEHASH_GOLDILOCKS_HPP
+#endif  // HASH_GOLDILOCKS_HPP

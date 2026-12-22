@@ -18,8 +18,8 @@ private:
     Goldilocks::Element getFields1();
 
     StreamTranscript<blake3core::Hasher> b3;
-    StreamTranscript<bytehash::Hasher<sha256core::Core>> sha256;
-    StreamTranscript<bytehash::Hasher<keccakcore::Core>> keccak256;
+    StreamTranscript<hashcore::Hasher<sha256core::Core>> sha256;
+    StreamTranscript<hashcore::Hasher<keccakcore::Core>> keccak256;
 
     // Calls fn with the active family's transcript.
     template <class Fn>

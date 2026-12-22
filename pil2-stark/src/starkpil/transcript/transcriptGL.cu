@@ -55,8 +55,8 @@ static void withStreamGPU(void* trx, Fn&& fn)
 {
     switch (get_hash_family()) {
         case HashFamily::Blake3: fn((StreamTranscript<blake3core::Hasher>*)trx); return;
-        case HashFamily::Sha256: fn((StreamTranscript<bytehash::Hasher<sha256core::Core>>*)trx); return;
-        case HashFamily::Keccak256: fn((StreamTranscript<bytehash::Hasher<keccakcore::Core>>*)trx); return;
+        case HashFamily::Sha256: fn((StreamTranscript<hashcore::Hasher<sha256core::Core>>*)trx); return;
+        case HashFamily::Keccak256: fn((StreamTranscript<hashcore::Hasher<keccakcore::Core>>*)trx); return;
         default: unsupportedHashFamily("TranscriptGL_GPU");
     }
 }

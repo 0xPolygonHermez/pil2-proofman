@@ -2,8 +2,8 @@
 #define KECCAK_CORE_HPP
 
 // ---------------------------------------------------------------------------
-// keccak_core.hpp -- Keccak-256 as a bytehash core, shared by the CPU and GPU
-// provers. See bytehash_core.hpp for the conventions.
+// keccak_core.hpp -- Keccak-256 as a core for hash_core.hpp (the conventions
+// are there), shared by the CPU and GPU provers.
 //
 // Keccak-f[1600] sponge, rate 1088 bits = 17 Goldilocks words, capacity 512,
 // pad10*1 with the original Keccak domain byte 0x01: Ethereum's keccak256, not
@@ -15,12 +15,12 @@
 // ---------------------------------------------------------------------------
 
 #include <cstdint>
-#include "bytehash_core.hpp"
+#include "hash_core.hpp"
 
 namespace keccakcore {
 
 // 0 < n < 64. On the device, two funnel shifts on the 32-bit halves instead of emulated 64-bit shifts.
-BH_HD uint64_t rotl(uint64_t x, int n)
+HC_HD uint64_t rotl(uint64_t x, int n)
 {
 #ifdef __CUDA_ARCH__
     const uint32_t lo = (uint32_t)x, hi = (uint32_t)(x >> 32);
@@ -38,7 +38,7 @@ struct Core
 {
     static constexpr uint32_t RATE = 17;
     // Children of a Merkle node: four digests are 16 words, one rate block with its padding.
-    static constexpr uint32_t TREE_ARITY = 4;
+    static constexpr uint32_t ARITY = 4;
     static constexpr bool NODE_PADDED = true;
 
     struct State
@@ -48,25 +48,25 @@ struct Core
 
     // The state as words, for a caller that carries it between kernel launches.
     static constexpr uint32_t STATE_WORDS = 25;
-    BH_HD static void pack(const State &st, uint64_t w[STATE_WORDS])
+    HC_HD static void pack(const State &st, uint64_t w[STATE_WORDS])
     {
-        BH_UNROLL
+        HC_UNROLL
         for (uint32_t i = 0; i < STATE_WORDS; ++i) w[i] = st.a[i];
     }
-    BH_HD static void unpack(State &st, const uint64_t w[STATE_WORDS])
+    HC_HD static void unpack(State &st, const uint64_t w[STATE_WORDS])
     {
-        BH_UNROLL
+        HC_UNROLL
         for (uint32_t i = 0; i < STATE_WORDS; ++i) st.a[i] = w[i];
     }
 
-    BH_HD static void init(State &st)
+    HC_HD static void init(State &st)
     {
-        BH_UNROLL
+        HC_UNROLL
         for (uint32_t i = 0; i < 25; ++i) st.a[i] = 0ull;
     }
 
     // theta, rho + pi, chi, iota. Lane (x, y) is a[x + 5y].
-    BH_HD static void round(uint64_t a[25], uint64_t rc)
+    HC_HD static void round(uint64_t a[25], uint64_t rc)
     {
         const uint64_t c0 = a[0] ^ a[5] ^ a[10] ^ a[15] ^ a[20];
         const uint64_t c1 = a[1] ^ a[6] ^ a[11] ^ a[16] ^ a[21];
@@ -131,7 +131,7 @@ struct Core
         a[0] ^= rc;
     }
 
-    BH_HD static void f1600(uint64_t a[25])
+    HC_HD static void f1600(uint64_t a[25])
     {
         round(a, 0x0000000000000001ULL);
         round(a, 0x0000000000008082ULL);
@@ -159,20 +159,20 @@ struct Core
         round(a, 0x8000000080008008ULL);
     }
 
-    BH_HD static void absorb(State &st, const uint64_t blk[RATE])
+    HC_HD static void absorb(State &st, const uint64_t blk[RATE])
     {
-        BH_UNROLL
+        HC_UNROLL
         for (uint32_t i = 0; i < RATE; ++i) st.a[i] ^= blk[i];
         f1600(st.a);
     }
 
-    BH_HD static void finalize(State &st, const uint64_t blk[RATE], uint32_t ntail, uint64_t, uint64_t out[4])
+    HC_HD static void finalize(State &st, const uint64_t blk[RATE], uint32_t ntail, uint64_t, uint64_t out[4])
     {
-        BH_UNROLL
+        HC_UNROLL
         for (uint32_t i = 0; i < RATE; ++i) st.a[i] ^= blk[i] ^ ((i == ntail) ? 0x01ull : 0ull);
         st.a[RATE - 1] ^= 0x8000000000000000ull;
         f1600(st.a);
-        BH_UNROLL
+        HC_UNROLL
         for (uint32_t i = 0; i < 4; ++i) out[i] = st.a[i];
     }
 };

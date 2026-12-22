@@ -245,8 +245,8 @@ void Blake3GoldilocksGPU::reduceOneLevel(uint32_t arity, uint64_t *d_nodes, uint
     CHECKCUDAERR(cudaGetLastError());
 }
 
-// Every level above the `pending` digests at the start of d_tree.
-void Blake3GoldilocksGPU::reduceLevels(uint32_t arity, uint64_t *d_tree, uint64_t pending, cudaStream_t stream)
+// Every level above the `pending` digests at the start of d_tree. Returns the index of the root.
+uint64_t Blake3GoldilocksGPU::reduceLevels(uint32_t arity, uint64_t *d_tree, uint64_t pending, cudaStream_t stream)
 {
     uint64_t nextIndex = 0;
     while (pending > 1)
@@ -259,6 +259,7 @@ void Blake3GoldilocksGPU::reduceLevels(uint32_t arity, uint64_t *d_tree, uint64_
         nextIndex += (pending + extraZeros) * CAPACITY;
         pending = (pending + (arity - 1)) / arity;
     }
+    return nextIndex;
 }
 
 void Blake3GoldilocksGPU::merkletreeReduce(uint64_t *d_root, uint64_t *d_input,

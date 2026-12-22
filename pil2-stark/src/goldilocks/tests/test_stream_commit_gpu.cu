@@ -16,7 +16,7 @@
 #include "stream_commit.cuh"
 #include "ntt_goldilocks.cuh"
 #include "blake3_goldilocks.cuh"
-#include "bytehash_goldilocks.cuh"
+#include "hash_goldilocks.cuh"
 #include "cuda_utils.cuh"
 
 // Main cm1 bit widths (zisk pil_helpers PACKED_INFO for airgroup 0 / air 0):
@@ -525,10 +525,10 @@ TEST(GOLDILOCKS_TEST, stream_commit_very_wide_rows)
         }
 }
 
-// The byte-hash families fold one rate-sized chunk per launch and pad in the last one: rows of
+// SHA-256 and Keccak-256 fold one rate-sized chunk per launch and pad in the last one: rows of
 // less than a block, of whole blocks (the padding alone in the final compression), one word short
 // of a block (SHA-256's length spills into an extra block) and of many blocks; packed and unpacked.
-static void runStreamCommitByteHash(StreamCommitHash hash)
+static void runStreamCommitHashCore(StreamCommitHash hash)
 {
     for (uint64_t nCols : {1ull, 7ull, 8ull, 9ull, 15ull, 16ull, 17ull, 22ull, 34ull}) runStreamCommitIdentity(12, nCols, hash);
     for (uint64_t nCols : {119ull, 136ull, 245ull, 1024ull, 4096ull}) runStreamCommitReducedWide(10, nCols, 2, hash);
@@ -539,7 +539,7 @@ static void runStreamCommitByteHash(StreamCommitHash hash)
 
 TEST(GOLDILOCKS_TEST, stream_commit_sha256)
 {
-    runStreamCommitByteHash(StreamCommitHash::Sha256);
+    runStreamCommitHashCore(StreamCommitHash::Sha256);
 }
 
 TEST(GOLDILOCKS_TEST, stream_commit_sha256_main_shape)
@@ -549,7 +549,7 @@ TEST(GOLDILOCKS_TEST, stream_commit_sha256_main_shape)
 
 TEST(GOLDILOCKS_TEST, stream_commit_keccak256)
 {
-    runStreamCommitByteHash(StreamCommitHash::Keccak256);
+    runStreamCommitHashCore(StreamCommitHash::Keccak256);
 }
 
 TEST(GOLDILOCKS_TEST, stream_commit_keccak256_main_shape)

@@ -12,7 +12,7 @@
 #include "ntt_goldilocks.cuh"
 #include "cuda_utils.cuh"
 #include "blake3_goldilocks.cuh"
-#include "bytehash_goldilocks.cuh"
+#include "hash_goldilocks.cuh"
 
 // ===========================================================================
 // Configuration and family contracts
@@ -418,15 +418,15 @@ __global__ static void scBlake3NodeKernel(uint64_t nextN, uint64_t nextIndex, ui
 }
 
 // ===========================================================================
-// Byte-hash kernels (bytehash_core.hpp: SHA-256, Keccak-256)
+// Kernels of the hashes built from a core (hash_core.hpp: SHA-256, Keccak-256)
 // ===========================================================================
 
 // Fold one <=RATE-column chunk into the per-row hash state, block for block as
-// bytehash::hash_words: canonical words in, the raw state carried in the
+// hashcore::hash_words: canonical words in, the raw state carried in the
 // core's STATE_WORDS state columns. The last launch pads for a row of nCols
 // words and leaves the canonical digest in the first four state columns.
 template <class C>
-__global__ static void scByteHashAbsorbChunkKernel(const gl64_t *__restrict__ rate,
+__global__ static void scHashCoreAbsorbChunkKernel(const gl64_t *__restrict__ rate,
                                                    gl64_t *__restrict__ state,
                                                    uint32_t cc, bool first, bool last,
                                                    uint64_t nCols, uint64_t nRows)
@@ -448,7 +448,7 @@ __global__ static void scByteHashAbsorbChunkKernel(const gl64_t *__restrict__ ra
     uint64_t blk[C::RATE];
 #pragma unroll
     for (uint32_t i = 0; i < C::RATE; ++i)
-        blk[i] = (i < cc) ? bytehash::to_canonical(((const uint64_t *)rate)[(uint64_t)i * nRows + tid]) : 0ull;
+        blk[i] = (i < cc) ? hashcore::to_canonical(((const uint64_t *)rate)[(uint64_t)i * nRows + tid]) : 0ull;
 
     uint32_t ntail = cc;
     if (cc == C::RATE) {
@@ -467,7 +467,7 @@ __global__ static void scByteHashAbsorbChunkKernel(const gl64_t *__restrict__ ra
     uint64_t dig[4];
     C::finalize(st, blk, ntail, nCols, dig);
 #pragma unroll
-    for (uint32_t i = 0; i < SC_DIGEST; ++i) st64[(uint64_t)i * nRows + tid] = bytehash::to_canonical(dig[i]);
+    for (uint32_t i = 0; i < SC_DIGEST; ++i) st64[(uint64_t)i * nRows + tid] = hashcore::to_canonical(dig[i]);
 }
 
 // ===========================================================================
@@ -506,11 +506,11 @@ static void scReduceTree(uint64_t *d_tree, uint64_t nLeaves, uint32_t arity,
                                                         pending + extraZeros, arity, d_tree);
                 break;
             case StreamCommitHash::Sha256:
-                bhLaunchMerkleNode<sha256core::Core>(arity, blks, tpb, s, d_tree, nextN, nextIndex,
+                hcLaunchMerkleNode<sha256core::Core>(arity, blks, tpb, s, d_tree, nextN, nextIndex,
                                                      pending + extraZeros);
                 break;
             case StreamCommitHash::Keccak256:
-                bhLaunchMerkleNode<keccakcore::Core>(arity, blks, tpb, s, d_tree, nextN, nextIndex,
+                hcLaunchMerkleNode<keccakcore::Core>(arity, blks, tpb, s, d_tree, nextN, nextIndex,
                                                      pending + extraZeros);
                 break;
             default: scUnknownHash(hash);
@@ -721,11 +721,11 @@ int64_t streamCommitPacked(gl64_t *slotBase, const StreamCommitDims &dims,
                     d_rate, d_cap, d_park, cc, k, nChunks, NExt);
                 break;
             case StreamCommitHash::Sha256:
-                scByteHashAbsorbChunkKernel<sha256core::Core><<<ablk, SC_TPB, 0, stream>>>(
+                scHashCoreAbsorbChunkKernel<sha256core::Core><<<ablk, SC_TPB, 0, stream>>>(
                     d_rate, d_cap, cc, k == 0, k == nChunks - 1, dims.nCols, NExt);
                 break;
             case StreamCommitHash::Keccak256:
-                scByteHashAbsorbChunkKernel<keccakcore::Core><<<ablk, SC_TPB, 0, stream>>>(
+                scHashCoreAbsorbChunkKernel<keccakcore::Core><<<ablk, SC_TPB, 0, stream>>>(
                     d_rate, d_cap, cc, k == 0, k == nChunks - 1, dims.nCols, NExt);
                 break;
             default: scUnknownHash(hash);

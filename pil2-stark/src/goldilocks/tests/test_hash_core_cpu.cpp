@@ -1,17 +1,17 @@
 #include "test_helpers.hpp"
 
 #include <omp.h>
-#include "../src/bytehash_goldilocks.hpp"
+#include "../src/hash_goldilocks.hpp"
 
 // ---------------------------------------------------------------------------
-// The byte-hash families (bytehash_core.hpp): SHA-256 and Keccak-256 (padding 0x01).
+// The hashes built from a core (hash_core.hpp): SHA-256 and Keccak-256 (padding 0x01).
 //
 // Golden vectors: XOF blocks 0, 1, 2 of the message of n words {7 i + 3}, each
 // word 8 little-endian bytes. Block 0 is the hash's 32-byte digest read as four
 // little-endian words reduced mod p; block j is the digest of (block 0 || j).
-// Produced by tests/bytehash_golden.py from Python's hashlib, not with this
+// Produced by tests/hash_core_golden.py from Python's hashlib, not with this
 // codebase, so the tests anchor the construction to the real hash. The same
-// n = 9 row is pinned in fields/src/bytehash_transcript.rs.
+// n = 9 row is pinned in fields/src/hash_transcript.rs.
 // ---------------------------------------------------------------------------
 
 namespace {
@@ -103,13 +103,13 @@ void checkGolden(const GoldenXof (&golden)[N])
         const std::vector<uint64_t> in = makeStream(g.n);
 
         uint64_t dig[4];
-        bytehash::hash_le64<C>(in.data(), g.n, dig);
+        hashcore::hash_le64<C>(in.data(), g.n, dig);
         for (int i = 0; i < 4; ++i) ASSERT_EQ(dig[i], g.out[i]) << "digest n=" << g.n << " word=" << i;
 
         // The transcript's hasher, absorbing in two pieces at every split point.
         for (uint32_t split = 0; split <= g.n; split += (g.n > 40 ? 13 : 1))
         {
-            bytehash::Hasher<C> h;
+            hashcore::Hasher<C> h;
             h.init();
             h.absorb(in.data(), split);
             h.absorb(in.data() + split, g.n - split);
@@ -125,7 +125,7 @@ void checkGolden(const GoldenXof (&golden)[N])
         if (g.n == 8)
         {
             uint64_t p8[8];
-            bytehash::xof8<C>(in.data(), p8);
+            hashcore::xof8<C>(in.data(), p8);
             for (int i = 0; i < 8; ++i) ASSERT_EQ(p8[i], g.out[i]) << "xof8 word=" << i;
         }
     }
@@ -139,22 +139,22 @@ void checkCanonicalInput()
     {
         std::vector<uint64_t> a = makeStream(n), b = a;
         a[0] = 0;
-        b[0] = bytehash::GL_P;
-        for (uint32_t i = 1; i < n; i += 2) b[i] += bytehash::GL_P;
+        b[0] = hashcore::GL_P;
+        for (uint32_t i = 1; i < n; i += 2) b[i] += hashcore::GL_P;
         uint64_t da[4], db[4];
-        bytehash::hash_le64<C>(a.data(), n, da);
-        bytehash::hash_le64<C>(b.data(), n, db);
+        hashcore::hash_le64<C>(a.data(), n, da);
+        hashcore::hash_le64<C>(b.data(), n, db);
         for (int i = 0; i < 4; ++i)
         {
             ASSERT_EQ(da[i], db[i]) << "n=" << n;
-            ASSERT_LT(da[i], bytehash::GL_P);
+            ASSERT_LT(da[i], hashcore::GL_P);
         }
     }
 }
 
 // SHA-256 tree nodes when they are the compression alone over the children (NODE_PADDED false):
 // n words of the stream 7i + 3.
-// From tests/bytehash_golden.py, a pure-Python compression that it checks against hashlib.
+// From tests/hash_core_golden.py, a pure-Python compression that it checks against hashlib.
 struct GoldenNode
 {
     uint32_t n;
@@ -181,7 +181,7 @@ void checkNode(const GoldenNode *alone)
         uint64_t want[4];
         if constexpr (C::NODE_PADDED)
         {
-            bytehash::hash_le64<C>(in.data(), n, want);
+            hashcore::hash_le64<C>(in.data(), n, want);
         }
         else
         {
@@ -189,12 +189,12 @@ void checkNode(const GoldenNode *alone)
             for (int i = 0; i < 4; ++i) want[i] = alone[k].out[i];
         }
         uint64_t dig[4];
-        bytehash::hash_node<C>(in.data(), n, dig);
+        hashcore::hash_node<C>(in.data(), n, dig);
         for (int i = 0; i < 4; ++i) ASSERT_EQ(dig[i], want[i]) << "node n=" << n << " word=" << i;
 
-        for (uint32_t i = 0; i < n; i += 3) in[i] += bytehash::GL_P;
+        for (uint32_t i = 0; i < n; i += 3) in[i] += hashcore::GL_P;
         Goldilocks::Element node[4];
-        ByteHashGoldilocks<C>::merkleNode(node, (Goldilocks::Element *)in.data(), n);
+        HashGoldilocks<C>::merkleNode(node, (Goldilocks::Element *)in.data(), n);
         for (int i = 0; i < 4; ++i) ASSERT_EQ(node[i].fe, want[i]) << "merkleNode n=" << n << " word=" << i;
     }
 }
@@ -204,7 +204,7 @@ void checkNode(const GoldenNode *alone)
 template <class C>
 void checkMerkleTree(uint64_t nRows, uint64_t nCols, uint64_t arity)
 {
-    using H = ByteHashGoldilocks<C>;
+    using H = HashGoldilocks<C>;
     std::vector<Goldilocks::Element> trace(nRows * nCols);
     uint64_t x = 0x9E3779B97F4A7C15ull;
     for (auto &e : trace)
@@ -216,7 +216,7 @@ void checkMerkleTree(uint64_t nRows, uint64_t nCols, uint64_t arity)
     std::vector<std::vector<uint64_t>> level(1);
     level[0].resize(nRows * 4);
     for (uint64_t r = 0; r < nRows; ++r)
-        bytehash::hash_le64<C>((const uint64_t *)&trace[r * nCols], (uint32_t)nCols, &level[0][r * 4]);
+        hashcore::hash_le64<C>((const uint64_t *)&trace[r * nCols], (uint32_t)nCols, &level[0][r * 4]);
     uint64_t numElems = 0;
     while (level.back().size() > 4)
     {
@@ -225,7 +225,7 @@ void checkMerkleTree(uint64_t nRows, uint64_t nCols, uint64_t arity)
         numElems += cur.size();
         std::vector<uint64_t> next(cur.size() / arity);
         for (uint64_t i = 0; i < next.size() / 4; ++i)
-            bytehash::hash_node<C>(&cur[i * arity * 4], (uint32_t)(arity * 4), &next[i * 4]);
+            hashcore::hash_node<C>(&cur[i * arity * 4], (uint32_t)(arity * 4), &next[i * 4]);
         level.back() = cur;
         level.push_back(next);
     }
@@ -251,38 +251,38 @@ void checkMerkleTree(uint64_t nRows, uint64_t nCols, uint64_t arity)
 template <class C>
 void checkGrinding()
 {
-    const uint64_t in[3] = {0x1234567ull, bytehash::GL_P - 1, 42};
+    const uint64_t in[3] = {0x1234567ull, hashcore::GL_P - 1, 42};
     const uint32_t n_bits = 12;
     uint64_t nonce = 0;
-    ByteHashGoldilocks<C>::grinding(nonce, in, n_bits);
+    HashGoldilocks<C>::grinding(nonce, in, n_bits);
     for (uint64_t n = 0; n <= nonce; ++n)
     {
         const uint64_t m[8] = {in[0], in[1], in[2], n, 0, 0, 0, 0};
         uint64_t dig[4];
-        bytehash::hash_le64<C>(m, 8, dig);
+        hashcore::hash_le64<C>(m, 8, dig);
         ASSERT_EQ(dig[0] < (uint64_t(1) << (64 - n_bits)), n == nonce) << "nonce " << n;
     }
 }
 
 }  // namespace
 
-TEST(ByteHash, Sha256MatchesHashlib) { checkGolden<sha256core::Core>(kSha256Golden); }
-TEST(ByteHash, Sha256HashesTheCanonicalValue) { checkCanonicalInput<sha256core::Core>(); }
-TEST(ByteHash, Sha256MerkleNode) { checkNode<sha256core::Core>(kSha256GoldenNodes); }
-TEST(ByteHash, Sha256MerkleTree)
+TEST(HashCore, Sha256MatchesHashlib) { checkGolden<sha256core::Core>(kSha256Golden); }
+TEST(HashCore, Sha256HashesTheCanonicalValue) { checkCanonicalInput<sha256core::Core>(); }
+TEST(HashCore, Sha256MerkleNode) { checkNode<sha256core::Core>(kSha256GoldenNodes); }
+TEST(HashCore, Sha256MerkleTree)
 {
     for (uint64_t nCols : {1ull, 7ull, 8ull, 9ull, 38ull})
         for (uint64_t nRows : {1ull, 2ull, 37ull, 64ull}) checkMerkleTree<sha256core::Core>(nRows, nCols, 2);
 }
-TEST(ByteHash, Sha256GrindingFindsTheMinimalNonce) { checkGrinding<sha256core::Core>(); }
+TEST(HashCore, Sha256GrindingFindsTheMinimalNonce) { checkGrinding<sha256core::Core>(); }
 
-TEST(ByteHash, Keccak256MatchesTheReference) { checkGolden<keccakcore::Core>(kKeccak256Golden); }
-TEST(ByteHash, Keccak256HashesTheCanonicalValue) { checkCanonicalInput<keccakcore::Core>(); }
-TEST(ByteHash, Keccak256MerkleNode) { checkNode<keccakcore::Core>(nullptr); }
-TEST(ByteHash, Keccak256MerkleTree)
+TEST(HashCore, Keccak256MatchesTheReference) { checkGolden<keccakcore::Core>(kKeccak256Golden); }
+TEST(HashCore, Keccak256HashesTheCanonicalValue) { checkCanonicalInput<keccakcore::Core>(); }
+TEST(HashCore, Keccak256MerkleNode) { checkNode<keccakcore::Core>(nullptr); }
+TEST(HashCore, Keccak256MerkleTree)
 {
     for (uint64_t nCols : {1ull, 16ull, 17ull, 18ull, 38ull})
         for (uint64_t nRows : {1ull, 2ull, 37ull, 64ull})
             for (uint64_t arity : {2ull, 4ull}) checkMerkleTree<keccakcore::Core>(nRows, nCols, arity);
 }
-TEST(ByteHash, Keccak256GrindingFindsTheMinimalNonce) { checkGrinding<keccakcore::Core>(); }
+TEST(HashCore, Keccak256GrindingFindsTheMinimalNonce) { checkGrinding<keccakcore::Core>(); }

@@ -11,7 +11,7 @@
 #include "unpack_indexed_row.hpp"
 #include "hash_family.hpp"
 #include "blake3_goldilocks.hpp"
-#include "bytehash_goldilocks.hpp"
+#include "hash_goldilocks.hpp"
 #include "zklog.hpp"
 #include "exit_process.hpp"
 #include "pack_columns.hpp"

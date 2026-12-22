@@ -74,7 +74,7 @@ struct StreamCommitDims {
 //   [.., +W*NExt)              hash working set (data | state), ColMajor;
 //                              W = for blake3, 8 + 4 state + 4 per parked
 //                              chaining value (bitlen(chunks - 1) of them);
-//                              for a byte hash its rate + its state words
+//                              for a hash built from a core its rate + its state words
 //                              (SHA-256: 8 + 4, Keccak-256: 17 + 25)
 //   [.., +N)                   LDE scratch
 uint64_t streamCommitSlotElems(const StreamCommitDims &dims,

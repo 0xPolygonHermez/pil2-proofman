@@ -31,7 +31,8 @@ public:
 
     static void reduceOneLevel(uint32_t arity, uint64_t *d_nodes, uint64_t pending, cudaStream_t stream);
 
-    static void reduceLevels(uint32_t arity, uint64_t *d_tree, uint64_t pending, cudaStream_t stream);
+    // Returns the index of the root.
+    static uint64_t reduceLevels(uint32_t arity, uint64_t *d_tree, uint64_t pending, cudaStream_t stream);
 
     static void merkletreeReduce(uint64_t *d_root, uint64_t *d_input,
                                  uint64_t num_elements, uint64_t arity,

@@ -19,6 +19,7 @@ class Blake3Goldilocks
 {
 public:
     static constexpr uint32_t CAPACITY = 4;
+    static constexpr uint32_t ARITY = 2;
 
     static void linearHash(Goldilocks::Element *output, Goldilocks::Element *input, uint64_t size);
 

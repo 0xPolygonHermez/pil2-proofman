@@ -1,10 +1,10 @@
-#ifndef BYTEHASH_GOLDILOCKS_CUH
-#define BYTEHASH_GOLDILOCKS_CUH
+#ifndef HASH_GOLDILOCKS_CUH
+#define HASH_GOLDILOCKS_CUH
 
 // ---------------------------------------------------------------------------
-// ByteHashGoldilocksGPU<C> -- GPU hashing over Goldilocks for a bytehash core
-// (bytehash_core.hpp), with the interface Blake3GoldilocksGPU gives the GPU
-// prover. Built on the same core as ByteHashGoldilocks<C> (CPU),
+// HashGoldilocksGPU<C> -- GPU hashing over Goldilocks for a core C
+// (hash_core.hpp), with the interface Blake3GoldilocksGPU gives the GPU
+// prover. Built on the same core as HashGoldilocks<C> (CPU),
 // so the two are bit-identical. One thread hashes one row or one node.
 // ---------------------------------------------------------------------------
 
@@ -18,10 +18,8 @@
 #include "cuda_utils.cuh"                // CHECKCUDAERR
 #include "grinding_gpu.cuh"
 
-#define TPB_BYTEHASH 128
-
 // Word `col` of one trace row, read through the trace's layout.
-struct BhRowWords
+struct HcRowWords
 {
     const uint64_t *in;
     uint64_t row, nRows;
@@ -34,13 +32,13 @@ struct BhRowWords
 };
 
 template <class C>
-__global__ void bh_linearHashKernel(uint64_t *__restrict__ out, const uint64_t *__restrict__ in,
+__global__ void hc_linearHashKernel(uint64_t *__restrict__ out, const uint64_t *__restrict__ in,
                                     uint32_t num_cols, uint32_t num_rows, Layout layout, uint64_t ld)
 {
     const uint64_t row = (uint64_t)blockIdx.x * blockDim.x + threadIdx.x;
     if (row >= num_rows) return;
     uint64_t dig[4];
-    bytehash::hash_words<C>(num_cols, BhRowWords{in, row, ld, num_cols, layout}, dig);
+    hashcore::hash_words<C>(HcRowWords{in, row, ld, num_cols, layout}, num_cols, dig);
     uint64_t *o = out + row * 4ull;
 #pragma unroll
     for (int i = 0; i < 4; ++i) o[i] = dig[i];
@@ -50,12 +48,12 @@ __global__ void bh_linearHashKernel(uint64_t *__restrict__ out, const uint64_t *
 // so the node's length is a constant: its blocks, and a padding when the core has one, are
 // resolved at compile time.
 template <class C, uint32_t ARITY>
-__global__ void bh_merkleNodeKernel(uint64_t *cursor, uint64_t nextN, uint64_t nextIndex, uint64_t pending)
+__global__ void hc_merkleNodeKernel(uint64_t *cursor, uint64_t nextN, uint64_t nextIndex, uint64_t pending)
 {
     const uint64_t tid = (uint64_t)blockIdx.x * blockDim.x + threadIdx.x;
     if (tid >= nextN) return;
     uint64_t dig[4];
-    bytehash::hash_node<C>(&cursor[nextIndex + tid * (ARITY * 4ull)], ARITY * 4u, dig);
+    hashcore::hash_node<C>(&cursor[nextIndex + tid * (ARITY * 4ull)], ARITY * 4u, dig);
     uint64_t *o = &cursor[nextIndex + (pending + tid) * 4ull];
 #pragma unroll
     for (int i = 0; i < 4; ++i) o[i] = dig[i];
@@ -63,25 +61,28 @@ __global__ void bh_merkleNodeKernel(uint64_t *cursor, uint64_t nextN, uint64_t n
 
 // Launches the node kernel compiled for `arity`: 2, 3 or 4.
 template <class C>
-inline void bhLaunchMerkleNode(uint32_t arity, uint32_t blks, uint32_t tpb, cudaStream_t stream, uint64_t *cursor,
+inline void hcLaunchMerkleNode(uint32_t arity, uint32_t blks, uint32_t tpb, cudaStream_t stream, uint64_t *cursor,
                                uint64_t nextN, uint64_t nextIndex, uint64_t pending)
 {
     switch (arity)
     {
-        case 2: bh_merkleNodeKernel<C, 2><<<blks, tpb, 0, stream>>>(cursor, nextN, nextIndex, pending); break;
-        case 3: bh_merkleNodeKernel<C, 3><<<blks, tpb, 0, stream>>>(cursor, nextN, nextIndex, pending); break;
-        case 4: bh_merkleNodeKernel<C, 4><<<blks, tpb, 0, stream>>>(cursor, nextN, nextIndex, pending); break;
-        default: throw std::runtime_error("bytehash merkle node: unsupported arity " + std::to_string(arity));
+        case 2: hc_merkleNodeKernel<C, 2><<<blks, tpb, 0, stream>>>(cursor, nextN, nextIndex, pending); break;
+        case 3: hc_merkleNodeKernel<C, 3><<<blks, tpb, 0, stream>>>(cursor, nextN, nextIndex, pending); break;
+        case 4: hc_merkleNodeKernel<C, 4><<<blks, tpb, 0, stream>>>(cursor, nextN, nextIndex, pending); break;
+        default: throw std::runtime_error("HashGoldilocksGPU merkle node: unsupported arity " + std::to_string(arity));
     }
 }
+
+// log2 of a tree arity, 2 or 4: the subtree kernels index by shifts.
+constexpr uint32_t hcLog2Arity(uint32_t arity) { return arity == 4 ? 2 : 1; }
 
 // Level 1 of the ARITY^K-leaf subtree holding query j: hashes rows ARITY*i .. ARITY*i + ARITY-1 into
 // node (s << LG*(K-1)) + i, LG = log2(ARITY).
 template <class C, uint32_t ARITY>
-__global__ void bh_subtreeLevel1Kernel(uint64_t *d_tree, const uint64_t *d_trace, uint32_t nCols, uint64_t nRows,
+__global__ void hc_subtreeLevel1Kernel(uint64_t *d_tree, const uint64_t *d_trace, uint32_t nCols, uint64_t nRows,
                                        Layout layout, const uint64_t *d_queries, uint64_t nQueries, uint32_t K)
 {
-    constexpr uint32_t LG = ARITY == 4 ? 2 : 1;
+    constexpr uint32_t LG = hcLog2Arity(ARITY);
     const uint64_t t = (uint64_t)blockIdx.x * blockDim.x + threadIdx.x;
     const uint32_t sh = LG * (K - 1);
     const uint64_t per = 1ull << sh;
@@ -91,8 +92,8 @@ __global__ void bh_subtreeLevel1Kernel(uint64_t *d_tree, const uint64_t *d_trace
     uint64_t kids[ARITY * 4], dig[4];
 #pragma unroll
     for (uint32_t c = 0; c < ARITY; ++c)
-        bytehash::hash_words<C>(nCols, BhRowWords{d_trace, r0 + c, nRows, nCols, layout}, kids + 4 * c);
-    bytehash::hash_node<C>(kids, ARITY * 4u, dig);
+        hashcore::hash_words<C>(HcRowWords{d_trace, r0 + c, nRows, nCols, layout}, nCols, kids + 4 * c);
+    hashcore::hash_node<C>(kids, ARITY * 4u, dig);
     uint64_t *o = d_tree + ((s << sh) + i) * 4ull;
 #pragma unroll
     for (int w = 0; w < 4; ++w) o[w] = dig[w];
@@ -100,17 +101,17 @@ __global__ void bh_subtreeLevel1Kernel(uint64_t *d_tree, const uint64_t *d_trace
 
 // Level l (2 <= l < K) of that subtree, from level l-1.
 template <class C, uint32_t ARITY>
-__global__ void bh_subtreeLevelKernel(uint64_t *d_tree, uint64_t childOff, uint64_t levelOff,
+__global__ void hc_subtreeLevelKernel(uint64_t *d_tree, uint64_t childOff, uint64_t levelOff,
                                       const uint64_t *d_queries, uint64_t nQueries, uint32_t K, uint32_t l)
 {
-    constexpr uint32_t LG = ARITY == 4 ? 2 : 1;
+    constexpr uint32_t LG = hcLog2Arity(ARITY);
     const uint64_t t = (uint64_t)blockIdx.x * blockDim.x + threadIdx.x;
     const uint32_t sh = LG * (K - l);
     const uint64_t per = 1ull << sh;
     if (t >= nQueries * per) return;
     const uint64_t s = d_queries[t >> sh] >> (LG * K), i = t & (per - 1);
     uint64_t dig[4];
-    bytehash::hash_node<C>(&d_tree[childOff + ((s << (sh + LG)) + ARITY * i) * 4ull], ARITY * 4u, dig);
+    hashcore::hash_node<C>(&d_tree[childOff + ((s << (sh + LG)) + ARITY * i) * 4ull], ARITY * 4u, dig);
     uint64_t *o = d_tree + levelOff + ((s << sh) + i) * 4ull;
 #pragma unroll
     for (int w = 0; w < 4; ++w) o[w] = dig[w];
@@ -118,36 +119,37 @@ __global__ void bh_subtreeLevelKernel(uint64_t *d_tree, uint64_t childOff, uint6
 
 // Grinding hash: [c0, c1, c2, nonce, 0, 0, 0, 0] -> first digest word.
 template <class C>
-struct BhGrindHash
+struct HcGrindHash
 {
     static constexpr uint32_t ROUNDS = 4;
     uint64_t c0, c1, c2;
-    __device__ explicit BhGrindHash(const uint64_t *in) : c0(in[0]), c1(in[1]), c2(in[2]) {}
+    __device__ explicit HcGrindHash(const uint64_t *in) : c0(in[0]), c1(in[1]), c2(in[2]) {}
     __device__ uint64_t operator()(uint64_t n) const
     {
         const uint64_t in8[8] = {c0, c1, c2, n, 0, 0, 0, 0};
         uint64_t dig[4];
-        bytehash::hash_le64<C>(in8, 8, dig);
+        hashcore::hash_le64<C>(in8, 8, dig);
         return dig[0];
     }
 };
 
 template <class C>
-class ByteHashGoldilocksGPU
+class HashGoldilocksGPU
 {
 public:
     static constexpr uint32_t CAPACITY = 4;
-    static constexpr uint32_t ARITY = C::TREE_ARITY;
+    static constexpr uint32_t ARITY = C::ARITY;
     static_assert(ARITY == 2 || ARITY == 4, "the subtree rebuild shifts by log2(ARITY)");
+    static constexpr uint32_t TPB = 128;   // threads per block of every launch
 
     // ld: height of the layout d_trace lives in, to hash a row sub-range (0 = num_rows).
     static void linearHash(uint64_t *d_hash_output, uint64_t *d_trace, uint64_t num_cols, uint64_t num_rows,
                            Layout layout, cudaStream_t stream, uint64_t ld = 0)
     {
         if (num_rows == 0) return;
-        const uint32_t tpb = (num_rows < TPB_BYTEHASH) ? (uint32_t)num_rows : TPB_BYTEHASH;
-        const uint32_t blks = (uint32_t)((num_rows + TPB_BYTEHASH - 1) / TPB_BYTEHASH);
-        bh_linearHashKernel<C><<<blks, tpb, 0, stream>>>(d_hash_output, d_trace, (uint32_t)num_cols,
+        const uint32_t tpb = (num_rows < TPB) ? (uint32_t)num_rows : TPB;
+        const uint32_t blks = (uint32_t)((num_rows + TPB - 1) / TPB);
+        hc_linearHashKernel<C><<<blks, tpb, 0, stream>>>(d_hash_output, d_trace, (uint32_t)num_cols,
                                                         (uint32_t)num_rows, layout, ld ? ld : num_rows);
         CHECKCUDAERR(cudaGetLastError());
     }
@@ -165,9 +167,9 @@ public:
     {
         const uint64_t nextN = pending / arity;
         if (nextN == 0) return;
-        const uint32_t tpb = (nextN < TPB_BYTEHASH) ? (uint32_t)nextN : TPB_BYTEHASH;
-        const uint32_t blks = (uint32_t)((nextN + TPB_BYTEHASH - 1) / TPB_BYTEHASH);
-        bhLaunchMerkleNode<C>(arity, blks, tpb, stream, d_nodes, nextN, 0, pending);
+        const uint32_t tpb = (nextN < TPB) ? (uint32_t)nextN : TPB;
+        const uint32_t blks = (uint32_t)((nextN + TPB - 1) / TPB);
+        hcLaunchMerkleNode<C>(arity, blks, tpb, stream, d_nodes, nextN, 0, pending);
         CHECKCUDAERR(cudaGetLastError());
     }
 
@@ -214,7 +216,7 @@ public:
     static void grinding(uint64_t *d_nonce, uint64_t *d_nonceBlock, const uint64_t *d_in, const uint32_t n_bits,
                          cudaStream_t stream)
     {
-        grindMin<BhGrindHash<C>>(d_nonce, d_nonceBlock, d_in, n_bits, stream);
+        grindMin<HcGrindHash<C>>(d_nonce, d_nonceBlock, d_in, n_bits, stream);
     }
 
     // No-leaf-level tree whose levels >= upperLevel are already in place: rebuilds levels below that
@@ -223,11 +225,11 @@ public:
                                                uint64_t num_rows, Layout layout, const uint64_t *d_queries,
                                                uint64_t n_queries, uint32_t upperLevel, cudaStream_t stream)
     {
-        constexpr uint32_t LG = ARITY == 4 ? 2 : 1;
+        constexpr uint32_t LG = hcLog2Arity(ARITY);
         const uint32_t K = upperLevel;
         if (n_queries == 0 || K < 2 || (num_rows >> (LG * K)) == 0) return;
         uint64_t n = n_queries << (LG * (K - 1));
-        bh_subtreeLevel1Kernel<C, ARITY><<<(uint32_t)((n + TPB_BYTEHASH - 1) / TPB_BYTEHASH), TPB_BYTEHASH, 0, stream>>>(
+        hc_subtreeLevel1Kernel<C, ARITY><<<(uint32_t)((n + TPB - 1) / TPB), TPB, 0, stream>>>(
             d_tree, d_trace, (uint32_t)num_cols, num_rows, layout, d_queries, n_queries, K);
         CHECKCUDAERR(cudaGetLastError());
         uint64_t childOff = 0;
@@ -235,7 +237,7 @@ public:
         {
             const uint64_t levelOff = childOff + (num_rows >> (LG * (l - 1))) * CAPACITY;
             n = n_queries << (LG * (K - l));
-            bh_subtreeLevelKernel<C, ARITY><<<(uint32_t)((n + TPB_BYTEHASH - 1) / TPB_BYTEHASH), TPB_BYTEHASH, 0, stream>>>(
+            hc_subtreeLevelKernel<C, ARITY><<<(uint32_t)((n + TPB - 1) / TPB), TPB, 0, stream>>>(
                 d_tree, childOff, levelOff, d_queries, n_queries, K, l);
             CHECKCUDAERR(cudaGetLastError());
             childOff = levelOff;
@@ -243,8 +245,8 @@ public:
     }
 };
 
-// The families on the GPU, bit-identical to Sha256Goldilocks and Keccak256Goldilocks.
-using Sha256GoldilocksGPU = ByteHashGoldilocksGPU<sha256core::Core>;
-using Keccak256GoldilocksGPU = ByteHashGoldilocksGPU<keccakcore::Core>;
+// The same two on the GPU, bit-identical to Sha256Goldilocks and Keccak256Goldilocks.
+using Sha256GoldilocksGPU = HashGoldilocksGPU<sha256core::Core>;
+using Keccak256GoldilocksGPU = HashGoldilocksGPU<keccakcore::Core>;
 
-#endif  // BYTEHASH_GOLDILOCKS_CUH
+#endif  // HASH_GOLDILOCKS_CUH
