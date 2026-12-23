@@ -402,21 +402,6 @@ __global__ static void scBlake3AbsorbChunkKernel(const gl64_t *__restrict__ rate
         ((uint64_t *)cap)[(uint64_t)i * nRows + tid] = dig[i];
 }
 
-// blake3 node: identical to b3_merkleNodeKernel (blake3_goldilocks.cu) so the
-// slot tree matches the legacy Blake3GoldilocksGPU::merkletree bit-for-bit.
-__global__ static void scBlake3NodeKernel(uint64_t nextN, uint64_t nextIndex, uint64_t pending,
-                                          uint32_t arity, uint64_t *cursor)
-{
-    uint64_t tid = (uint64_t)blockIdx.x * blockDim.x + threadIdx.x;
-    if (tid >= nextN) return;
-    uint64_t base = nextIndex + tid * (uint64_t)arity * 4ull;
-    uint64_t dig[4];
-    blake3core::hash_le64(&cursor[base], arity * 4u, dig);
-    uint64_t *o = &cursor[nextIndex + (pending + tid) * 4ull];
-#pragma unroll
-    for (int i = 0; i < 4; ++i) o[i] = dig[i];
-}
-
 // ===========================================================================
 // Kernels of the hashes built from a core (hash_core.hpp: SHA-256, Keccak-256)
 // ===========================================================================
@@ -487,38 +472,15 @@ __global__ static void scCapToLeavesKernel(const gl64_t *__restrict__ cap,
         tree[tid * SC_DIGEST + i] = ((const uint64_t *)cap)[(uint64_t)i * nRows + tid];
 }
 
-// Same level loop as Blake3GoldilocksGPU::merkletree, starting from leaves.
+// Every level above the nLeaves digests at the start of d_tree: the hash's own level loop.
 static void scReduceTree(uint64_t *d_tree, uint64_t nLeaves, uint32_t arity,
                          StreamCommitHash hash, cudaStream_t s)
 {
-    uint64_t pending = nLeaves, nextIndex = 0;
-    uint64_t nextN = (pending + arity - 1) / arity;
-    while (pending > 1) {
-        uint64_t extraZeros = (arity - (pending % arity)) % arity;
-        if (extraZeros)
-            CHECKCUDAERR(cudaMemsetAsync(d_tree + nextIndex + pending * SC_DIGEST, 0,
-                                         extraZeros * SC_DIGEST * 8, s));
-        uint32_t tpb = (nextN < SC_TPB) ? (uint32_t)nextN : SC_TPB;
-        uint32_t blks = (uint32_t)((nextN + SC_TPB - 1) / SC_TPB);
-        switch (hash) {
-            case StreamCommitHash::Blake3:
-                scBlake3NodeKernel<<<blks, tpb, 0, s>>>(nextN, nextIndex,
-                                                        pending + extraZeros, arity, d_tree);
-                break;
-            case StreamCommitHash::Sha256:
-                hcLaunchMerkleNode<sha256core::Core>(arity, blks, tpb, s, d_tree, nextN, nextIndex,
-                                                     pending + extraZeros);
-                break;
-            case StreamCommitHash::Keccak256:
-                hcLaunchMerkleNode<keccakcore::Core>(arity, blks, tpb, s, d_tree, nextN, nextIndex,
-                                                     pending + extraZeros);
-                break;
-            default: scUnknownHash(hash);
-        }
-        CHECKCUDAERR(cudaGetLastError());
-        nextIndex += (pending + extraZeros) * SC_DIGEST;
-        pending = nextN;
-        nextN = (pending + arity - 1) / arity;
+    switch (hash) {
+        case StreamCommitHash::Blake3: Blake3GoldilocksGPU::reduceLevels(arity, d_tree, nLeaves, s); break;
+        case StreamCommitHash::Sha256: Sha256GoldilocksGPU::reduceLevels(arity, d_tree, nLeaves, s); break;
+        case StreamCommitHash::Keccak256: Keccak256GoldilocksGPU::reduceLevels(arity, d_tree, nLeaves, s); break;
+        default: scUnknownHash(hash);
     }
 }
 
