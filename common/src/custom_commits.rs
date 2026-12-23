@@ -10,20 +10,28 @@ use crate::trace::Trace;
 use crate::ProofmanError;
 use crate::ProofmanResult;
 use crate::ProofCtx;
+use crate::SetupCtx;
 
+/// Commits `custom_trace` and writes its file. The tree takes its size, blowup and arity from the
+/// trace's air in the proving key, as the prover does when it loads the file back.
 pub fn write_custom_commit_trace<F: PrimeField64>(
     pctx: &ProofCtx<F>,
+    sctx: &SetupCtx<F>,
     custom_trace: &mut dyn Trace<F>,
-    blowup_factor: u64,
-    merkle_tree_arity: u64,
     file_name: &Path,
 ) -> ProofmanResult<Vec<F>> {
+    let setup = sctx.get_setup(custom_trace.airgroup_id(), custom_trace.air_id())?;
+    let stark_struct = &setup.stark_info.stark_struct;
+    let arity = stark_struct.merkle_tree_arity;
+    let n_bits = stark_struct.n_bits;
+    let n_bits_ext = stark_struct.n_bits_ext;
+    if custom_trace.num_rows() as u64 != 1u64 << n_bits {
+        return Err(ProofmanError::InvalidParameters(format!(
+            "custom commit trace has {} rows, its air in the proving key has 2^{n_bits}",
+            custom_trace.num_rows()
+        )));
+    }
     let buffer = custom_trace.get_buffer();
-    let arity = merkle_tree_arity;
-    let n = custom_trace.num_rows() as u64;
-    let n_extended = blowup_factor * custom_trace.num_rows() as u64;
-    let n_bits = n.trailing_zeros() as u64;
-    let n_bits_ext = n_extended.trailing_zeros() as u64;
     let n_cols = custom_trace.num_cols() as u64;
     let mut root = vec![F::ZERO, F::ZERO, F::ZERO, F::ZERO];
 
