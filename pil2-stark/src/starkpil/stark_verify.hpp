@@ -272,7 +272,7 @@ bool starkVerify(json jproof, StarkInfo& starkInfo, const ConstraintDag& dag, st
         Goldilocks::Element x[W] = {};
         x[0].fe = c[0]; x[1].fe = c[1]; x[2].fe = c[2];
         x[3] = Goldilocks::fromU64(nonce);
-        runGrindingPermute(result, x);
+        runGrindingXof(result, x);
         return Goldilocks::toU64(result[0]) < (1ULL << (64 - grindingBits));
     };
 
@@ -320,7 +320,7 @@ bool starkVerify(json jproof, StarkInfo& starkInfo, const ConstraintDag& dag, st
     Goldilocks::Element x[W] = {};
     x[0] = challenge[0]; x[1] = challenge[1]; x[2] = challenge[2];
     x[3] = nonce;
-    runGrindingPermute(result, x);
+    runGrindingXof(result, x);
     if (starkInfo.starkStruct.grindingBitsQueries > 0 &&   // 1 << 64 is UB; 0 bits checks nothing
         Goldilocks::toU64(result[0]) >= (1ULL << (64 - starkInfo.starkStruct.grindingBitsQueries))) {
         zklog.error("starkVerify: PoW verification failed");

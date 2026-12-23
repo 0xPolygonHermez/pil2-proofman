@@ -141,7 +141,7 @@ template custom extern_c Blake3Node() {
 /*
     hash_le64 over eight Goldilocks words: a whole 64-byte block hashed on its
     own, at the IV, with the root flags set. This is simultaneously
-    permuteTrunc, the Merkle node hash and the PoW permutation.
+    the Merkle node hash and the PoW hash.
 
     `key` orders the two halves inside the gate: a masked combination in the block
     binding, one degree bump instead of the ~8 plonk rows per Merkle level that
@@ -160,7 +160,7 @@ template Blake3Hash8() {
 
 
 /*
-    blake3core::permute8: absorb eight Goldilocks words, squeeze the whole 64-byte XOF
+    blake3core::xof8: absorb eight Goldilocks words, squeeze the whole 64-byte XOF
     block back. Drop-in for a width-8 sponge permutation, and the same single
     compression as Blake3Hash8 -- that one just truncates to the four digest words.
 

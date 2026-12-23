@@ -11,6 +11,7 @@
 #include "unpack_indexed_row.hpp"
 #include "hash_family.hpp"
 #include "blake3_goldilocks.hpp"
+#include "hash_goldilocks.hpp"
 #include "zklog.hpp"
 #include "exit_process.hpp"
 #include "pack_columns.hpp"
@@ -21,20 +22,29 @@
     exit(-1);
 }
 
-inline void runGrinding(uint64_t &nonce,
-                        const uint64_t *challenge, uint32_t grindingBits) {
+// Calls fn with a null pointer to the CPU class of the active hash family. Every such class has the
+// same static interface (linearHash, merkleNode, xof8, merkletree, merkletreeReduce, grinding),
+// so a call site is written once for all of them.
+template <class Fn>
+inline void withCpuHashFamily(const char *what, Fn &&fn) {
     switch (get_hash_family()) {
-        case HashFamily::Blake3: Blake3Goldilocks::grinding(nonce, challenge, grindingBits); break;
-        default: unsupportedHashFamily("runGrinding");
+        case HashFamily::Blake3: fn((Blake3Goldilocks *)nullptr); return;
+        case HashFamily::Sha256: fn((Sha256Goldilocks *)nullptr); return;
+        case HashFamily::Keccak256: fn((Keccak256Goldilocks *)nullptr); return;
+        default: unsupportedHashFamily(what);
     }
 }
 
-inline void runGrindingPermute(Goldilocks::Element (&out)[8],
-                               const Goldilocks::Element (&in)[8]) {
-    switch (get_hash_family()) {
-        case HashFamily::Blake3: Blake3Goldilocks::permute(out, in); break;
-        default: unsupportedHashFamily("runGrindingPermute");
-    }
+inline void runGrinding(uint64_t &nonce,
+                        const uint64_t *challenge, uint32_t grindingBits) {
+    withCpuHashFamily("runGrinding", [&](auto *h) {
+        std::remove_pointer_t<decltype(h)>::grinding(nonce, challenge, grindingBits);
+    });
+}
+
+inline void runGrindingXof(Goldilocks::Element (&out)[8],
+                           const Goldilocks::Element (&in)[8]) {
+    withCpuHashFamily("runGrindingXof", [&](auto *h) { std::remove_pointer_t<decltype(h)>::xof8(out, in); });
 }
 
 extern ProofDoneCallback proof_done_callback;

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <vector>
 #include "../src/blake3_goldilocks.cuh"
+#include "../src/hash_goldilocks.cuh"
 #include "../src/goldilocks_tooling.hpp"
 #include "../src/merkle_noleaves.cuh"
 
@@ -16,6 +17,8 @@ template <class H> void initHash() {
     H::initConstants(&gpu, 1);
 }
 template <> void initHash<Blake3GoldilocksGPU>() {}
+template <> void initHash<Sha256GoldilocksGPU>() {}
+template <> void initHash<Keccak256GoldilocksGPU>() {}
 
 std::vector<uint64_t> randomTrace(uint64_t nCols, uint64_t nRows, uint64_t seed) {
     std::vector<uint64_t> h(std::max<uint64_t>(nCols, 1) * nRows);
@@ -124,9 +127,48 @@ void checkLeafSiblings(uint32_t a, uint64_t nCols, uint64_t nRows, std::vector<u
     cudaFree(d_in); cudaFree(d_full); cudaFree(d_q); cudaFree(d_scr); cudaFree(d_buf);
 }
 
+// Levels below K (counted in H's arity) rebuilt in the subtrees the queries open must equal the full
+// tree there, with nothing written anywhere else (nRows a power of the arity).
+template <class H>
+void checkRebuildSubtrees(uint64_t nCols, uint64_t nRows, uint32_t K, std::vector<uint64_t> qs) {
+    initHash<H>();
+    const uint32_t A = H::ARITY, LG = A == 4 ? 2 : 1;
+    uint64_t *d_in = toDevice(randomTrace(nCols, nRows, 5));
+    const uint64_t fullN = getTreeNumElements(nRows, A), stN = getTreeNumElementsNoLeaves(nRows, A);
+    uint64_t *d_full;
+    cudaMalloc(&d_full, fullN * 8);
+    H::merkletree(A, d_full, d_in, nCols, nRows, Layout::ColMajor, 0);
+    auto full = toHost(d_full, fullN);
+    uint64_t lowWords = 0;  // levels 1 .. K-1 of the stored tree
+    for (uint32_t l = 1; l < K; l++) lowWords += (nRows >> (LG * l)) * 4;
+    const uint64_t stale = 0xABABABABABABABABull;
+    std::vector<uint64_t> st(full.begin() + nRows * 4, full.end());
+    ASSERT_EQ(st.size(), stN);
+    std::fill(st.begin(), st.begin() + lowWords, stale);
+    uint64_t *d_st = toDevice(st), *d_q = toDevice(qs);
+    H::rebuildQueriedSubtreesNoLeaves(d_st, d_in, nCols, nRows, Layout::ColMajor, d_q, qs.size(), K, 0);
+    ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
+    auto got = toHost(d_st, stN);
+    uint64_t off = 0;
+    for (uint32_t l = 1; l < K; l++) {
+        for (uint64_t i = 0; i < (nRows >> (LG * l)); i++) {
+            bool opened = false;
+            for (uint64_t q : qs) opened |= (q >> (LG * K)) == (i >> (LG * (K - l)));
+            for (int w = 0; w < 4; w++)
+                ASSERT_EQ(got[off + i * 4 + w], opened ? full[nRows * 4 + off + i * 4 + w] : stale)
+                    << "level " << l << " node " << i << (opened ? " (opened)" : " (not opened)");
+        }
+        off += (nRows >> (LG * l)) * 4;
+    }
+    for (uint64_t i = lowWords; i < stN; i++) ASSERT_EQ(got[i], full[nRows * 4 + i]) << "upper word " << i;
+    cudaFree(d_in); cudaFree(d_full); cudaFree(d_st); cudaFree(d_q);
+}
+
 } // namespace
 
 using B3 = Blake3GoldilocksGPU;
+using SHA = Sha256GoldilocksGPU;
+using KEC = Keccak256GoldilocksGPU;
 
 TEST(merkle_noleaves, linear_hash_range_b3) { checkLinearHashRange<B3>(37, 1024, 256, 300); }
 
@@ -144,5 +186,25 @@ TEST(merkle_noleaves, siblings_many_queries) {
     for (uint64_t i = 0; i < 211; i++) qs.push_back((i * 2654435761ull) % 8192);
     checkLeafSiblings<B3>(2, 152, 8192, qs);
 }
+TEST(merkle_noleaves, tree_sha256_a2) { checkNoLeaves<SHA>(2, 37, 4096, 250); }
+TEST(merkle_noleaves, tree_keccak256_a2) { checkNoLeaves<KEC>(2, 37, 4096, 250); }
+TEST(merkle_noleaves, tree_keccak256_a4) { checkNoLeaves<KEC>(4, 37, 4096, 250); }
+TEST(merkle_noleaves, tree_keccak256_a4_odd_height) { checkNoLeaves<KEC>(4, 37, 8192, 0); }  // 2-node top level, zero padded
+TEST(merkle_noleaves, siblings_sha256_a2) { checkLeafSiblings<SHA>(2, 37, 4096, {0, 4095, 17}); }
+TEST(merkle_noleaves, siblings_keccak256_a2) { checkLeafSiblings<KEC>(2, 37, 4096, {0, 4095, 17}); }
+TEST(merkle_noleaves, siblings_keccak256_a4) { checkLeafSiblings<KEC>(4, 37, 4096, {0, 4095, 17, 18, 1001}); }
+
+TEST(merkle_noleaves, rebuild_subtrees_b3) { checkRebuildSubtrees<B3>(37, 4096, 8, {0, 4095, 17, 18, 1000, 2047}); }
+TEST(merkle_noleaves, rebuild_subtrees_sha256) {
+    for (uint64_t nCols : {7ull, 8ull, 37ull}) checkRebuildSubtrees<SHA>(nCols, 4096, 8, {0, 4095, 17, 18, 1000, 2047});
+}
+// Keccak-256 trees are arity 4: K = 4 keeps the same 256-leaf subtrees.
+TEST(merkle_noleaves, rebuild_subtrees_keccak256) {
+    for (uint64_t nCols : {16ull, 17ull, 37ull}) checkRebuildSubtrees<KEC>(nCols, 4096, 4, {0, 4095, 17, 18, 1000, 2047});
+    checkRebuildSubtrees<KEC>(37, 8192, 4, {0, 8191, 4096, 300});   // odd height
+    checkRebuildSubtrees<KEC>(5, 1024, 2, {1, 1023, 512});
+}
+TEST(merkle_noleaves, rebuild_subtrees_small_level) { checkRebuildSubtrees<SHA>(5, 1024, 3, {1, 1023, 512}); }
+
 // The smallest tree StarkInfo drops the leaf level for (NExtended = arity^3).
 TEST(merkle_noleaves, tree_min_a2) { checkNoLeaves<B3>(2, 5, 8, 0); }

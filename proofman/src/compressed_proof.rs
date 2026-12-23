@@ -37,6 +37,7 @@ fn codec(family: HashFamily, stark_info: &StarkInfo) -> ProofmanResult<(CodecFn,
     }
     Ok(match hash {
         CommitmentHash::Blake3 => (prune_proof::<B3>, expand_proof::<Blake3_8, Blake3_8, B3>),
+        h => unreachable!("has_multiproof_codec refuses {h}"),
     })
 }
 

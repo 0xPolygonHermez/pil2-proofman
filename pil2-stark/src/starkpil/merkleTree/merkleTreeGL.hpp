@@ -88,12 +88,10 @@ public:
             numNodesLevel = (numNodesLevel + (arity - 1)) / arity;
         }
         Goldilocks::Element computedRoot[nFieldElements];
-        switch (get_hash_family()) {
-        case HashFamily::Blake3:
-            Blake3Goldilocks::merkletreeReduce(computedRoot, (Goldilocks::Element *)level, numNodesLevel, arity);
-            break;
-        default: unsupportedHashFamily("MerkleTreeGL::verifyMerkleRoot");
-        }
+        Goldilocks::Element *rootOut = computedRoot;   // a lambda cannot capture the variable-length array
+        withCpuHashFamily("MerkleTreeGL::verifyMerkleRoot", [&](auto *h) {
+            std::remove_pointer_t<decltype(h)>::merkletreeReduce(rootOut, (Goldilocks::Element *)level, numNodesLevel, arity);
+        });
 
         for (uint64_t i = 0; i < nFieldElements; ++i) {
             if (Goldilocks::toU64(computedRoot[i]) != Goldilocks::toU64(root[i])) {

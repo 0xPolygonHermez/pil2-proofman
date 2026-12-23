@@ -14,17 +14,10 @@ void Blake3Goldilocks::linearHash(Goldilocks::Element *output, Goldilocks::Eleme
     for (int i = 0; i < 4; ++i) output[i].fe = dig[i];
 }
 
-void Blake3Goldilocks::permuteTrunc(Goldilocks::Element (&output)[CAPACITY], const Goldilocks::Element (&input)[8])
-{
-    uint64_t dig[4];
-    blake3core::hash_le64(reinterpret_cast<const uint64_t *>(&input[0]), 8, dig);
-    for (int i = 0; i < 4; ++i) output[i].fe = dig[i];
-}
-
-void Blake3Goldilocks::permute(Goldilocks::Element (&output)[8], const Goldilocks::Element (&input)[8])
+void Blake3Goldilocks::xof8(Goldilocks::Element (&output)[8], const Goldilocks::Element (&input)[8])
 {
     uint64_t out8[8];
-    blake3core::permute8(reinterpret_cast<const uint64_t *>(&input[0]), out8);
+    blake3core::xof8(reinterpret_cast<const uint64_t *>(&input[0]), out8);
     for (int i = 0; i < 8; ++i) output[i].fe = out8[i];
 }
 
@@ -141,7 +134,7 @@ void Blake3Goldilocks::grinding(uint64_t &nonce, const uint64_t *in, const uint3
             if (i >= local_found) break;
 
             state[3] = i;
-            blake3core::permute8(state, out);
+            blake3core::xof8(state, out);
             if (out[0] < level)
             {
 #pragma omp critical(grinding_update_b3)

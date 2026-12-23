@@ -19,12 +19,17 @@ class Blake3Goldilocks
 {
 public:
     static constexpr uint32_t CAPACITY = 4;
+    static constexpr uint32_t ARITY = 2;
 
     static void linearHash(Goldilocks::Element *output, Goldilocks::Element *input, uint64_t size);
 
-    static void permuteTrunc(Goldilocks::Element (&output)[CAPACITY], const Goldilocks::Element (&input)[8]);
+    // A tree node from the `size` words of its children: their hash.
+    static void merkleNode(Goldilocks::Element *output, Goldilocks::Element *input, uint64_t size)
+    {
+        linearHash(output, input, size);
+    }
 
-    static void permute(Goldilocks::Element (&output)[8], const Goldilocks::Element (&input)[8]);
+    static void xof8(Goldilocks::Element (&output)[8], const Goldilocks::Element (&input)[8]);
 
     static void merkletree(Goldilocks::Element *tree, Goldilocks::Element *input,
                            uint64_t num_cols, uint64_t num_rows, uint64_t arity,

@@ -15,6 +15,7 @@ mod hash;
 #[cfg(any(all(target_os = "zkvm", target_vendor = "zisk"), test))]
 mod blake3_core;
 mod blake3_transcript;
+mod hash_transcript;
 mod merkle;
 mod transcript;
 mod transcript_api;
@@ -30,6 +31,7 @@ pub use goldilocks_quintic_extension::*;
 pub use field::*;
 pub use hash::*;
 pub use blake3_transcript::*;
+pub use hash_transcript::*;
 pub use merkle::*;
 pub use transcript::*;
 pub use transcript_api::*;

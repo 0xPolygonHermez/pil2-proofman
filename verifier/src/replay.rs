@@ -15,13 +15,6 @@ fn squeeze<T: TranscriptLike<Goldilocks>>(t: &mut T) -> E3 {
     c
 }
 
-/// Absorb `vals`, skipping an empty put: BLAKE3's rewinds its XOF even then.
-fn put<T: TranscriptLike<Goldilocks>>(t: &mut T, vals: &[Goldilocks]) {
-    if !vals.is_empty() {
-        t.put(vals);
-    }
-}
-
 /// Absorb the first four words of `vals`' own transcript state.
 fn put_committed<T: TranscriptLike<Goldilocks>>(t: &mut T, vals: &[Goldilocks]) {
     let mut inner = T::new_transcript();
@@ -136,8 +129,8 @@ pub(crate) fn stir_transcript<T: TranscriptLike<Goldilocks>>(
         let r_comb = squeeze(t);
         let (query, queries) =
             draw_queries(t, Goldilocks::new(nonces[i - 1]), params.num_queries[i - 1], params.log_domain_sizes[i - 1]);
-        put(t, &flatten(&ans[i - 1]));
-        put(t, &flatten(&shake[i - 1]));
+        t.put(&flatten(&ans[i - 1]));
+        t.put(&flatten(&shake[i - 1]));
         let rho = squeeze(t);
         rounds.push(StirRound { r_out, r_fold, r_comb, query, queries, rho });
     }

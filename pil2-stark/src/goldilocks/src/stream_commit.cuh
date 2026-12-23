@@ -44,7 +44,7 @@ static constexpr uint64_t SC_MAX_LANES = 256;
 
 // Hash family the slot commits with. Must match the proving key's family --
 // the caller (commit_witness_streaming_gpu) derives it from get_hash_family().
-enum class StreamCommitHash : uint32_t { Blake3 = 1 };   // 0 and 2 were Poseidon1/Poseidon2
+enum class StreamCommitHash : uint32_t { Blake3 = 1, Sha256 = 3, Keccak256 = 4 };   // 0 and 2 were Poseidon1/Poseidon2
 
 struct StreamCommitDims {
     uint64_t nBits;        // log2 trace rows
@@ -73,7 +73,9 @@ struct StreamCommitDims {
 //   [SC_MAX_COLS, +N*wordsPerRow) packed witness
 //   [.., +W*NExt)              hash working set (data | state), ColMajor;
 //                              W = for blake3, 8 + 4 state + 4 per parked
-//                              chaining value (bitlen(chunks - 1) of them)
+//                              chaining value (bitlen(chunks - 1) of them);
+//                              for a hash built from a core its rate + its state words
+//                              (SHA-256: 8 + 4, Keccak-256: 17 + 25)
 //   [.., +N)                   LDE scratch
 uint64_t streamCommitSlotElems(const StreamCommitDims &dims,
                                StreamCommitHash hash = StreamCommitHash::Blake3);
@@ -142,11 +144,11 @@ int64_t streamCommitPacked(gl64_t *slotBase, const StreamCommitDims &dims,
                            // Elements the slot owns; colMajorForHook transposes into the
                            // unused tail. 0 disables it.
                            uint64_t slotElems = 0,
-                           // Non-null: also copy tree levels >= upperLevel here (arity 2).
+                           // Non-null: also copy tree levels >= upperLevel here.
                            uint64_t *hUpper = nullptr, uint32_t upperLevel = 0);
 
-// Arity-2 tree over nLeaves: offset and size (root included) of its levels >= upperLevel.
-uint64_t streamCommitUpperOffset(uint64_t nLeaves, uint32_t upperLevel);
-uint64_t streamCommitUpperWords(uint64_t nLeaves, uint32_t upperLevel);
+// Tree over nLeaves: offset and size (root included) of its levels >= upperLevel.
+uint64_t streamCommitUpperOffset(uint64_t nLeaves, uint32_t upperLevel, uint32_t arity = 2);
+uint64_t streamCommitUpperWords(uint64_t nLeaves, uint32_t upperLevel, uint32_t arity = 2);
 
 #endif

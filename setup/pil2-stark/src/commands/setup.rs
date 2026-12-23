@@ -81,7 +81,6 @@ pub(crate) fn nvcc_present() -> bool {
 
 /// Run the non-recursive setup pipeline.
 pub fn run_setup(opts: &SetupOptions) -> Result<()> {
-    proofman_starks_lib_c::set_hash_family_c(opts.hash.commitment_hash().ffi_id());
     let pilout_data = fs::read(&opts.airout_path)?;
     let pilout = pb::PilOut::decode(pilout_data.as_slice())?;
     let pilout_name = pilout.name.clone().unwrap_or_else(|| "pilout".to_string());
@@ -142,6 +141,11 @@ pub fn run_setup(opts: &SetupOptions) -> Result<()> {
     }
 
     tracing::info!("Processing {} AIRs", work_items.len());
+
+    // The const trees below hash with the process's commitment hash: the key's.
+    let key_hash = settings_map
+        .commitment_hash(work_items.iter().map(|i| (i.airgroup_name.as_str(), i.air_name.as_str())), opts.hash)?;
+    proofman_starks_lib_c::set_hash_family_c(key_hash.ffi_id());
 
     let pilout = Arc::new(pilout);
     let settings_map = Arc::new(settings_map);

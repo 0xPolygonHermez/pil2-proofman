@@ -16,6 +16,7 @@
 #include "stream_commit.cuh"
 #include "ntt_goldilocks.cuh"
 #include "blake3_goldilocks.cuh"
+#include "hash_goldilocks.cuh"
 #include "cuda_utils.cuh"
 
 // Main cm1 bit widths (zisk pil_helpers PACKED_INFO for airgroup 0 / air 0):
@@ -102,7 +103,8 @@ static void runStreamCommitReduced(uint64_t nBits, uint64_t nCols, int reps,
                                    uint64_t wordsPerRow = MAIN_WORDS)
 {
     const uint64_t nBitsExt = nBits + 1;
-    const uint32_t arity    = 2;
+    // The slot's tree is the family's: Keccak-256 nodes take four children.
+    const uint32_t arity    = hash == StreamCommitHash::Keccak256 ? Keccak256GoldilocksGPU::ARITY : 2;
     const uint32_t CAP      = 4;
     const uint32_t TPB      = 128;
     const uint64_t N = 1ull << nBits, NExt = 1ull << nBitsExt;
@@ -145,6 +147,12 @@ static void runStreamCommitReduced(uint64_t nBits, uint64_t nCols, int reps,
             case StreamCommitHash::Blake3:
                 Blake3GoldilocksGPU::merkletree(arity, d_tref, (uint64_t*)d_ext, nCols, NExt, Layout::ColMajor, s);
                 break;
+            case StreamCommitHash::Sha256:
+                Sha256GoldilocksGPU::merkletree(arity, d_tref, (uint64_t*)d_ext, nCols, NExt, Layout::ColMajor, s);
+                break;
+            case StreamCommitHash::Keccak256:
+                Keccak256GoldilocksGPU::merkletree(arity, d_tref, (uint64_t*)d_ext, nCols, NExt, Layout::ColMajor, s);
+                break;
         }
         CHECKCUDAERR(cudaStreamSynchronize(s));
         CHECKCUDAERR(cudaMemcpy(rootRef.data(), d_tref + treeElems - CAP, CAP*8, cudaMemcpyDeviceToHost));
@@ -170,7 +178,8 @@ static void runStreamCommitReduced(uint64_t nBits, uint64_t nCols, int reps,
     if (reps > 1) total_ms /= (reps - 1);
 
     printf("[stream-commit] %s nBits=%lu nCols=%lu lib entry (H2D + commit): %.2f ms, slot %.0f MiB\n",
-           "blake3", nBits, nCols, total_ms,
+           hash == StreamCommitHash::Blake3 ? "blake3" : (hash == StreamCommitHash::Sha256 ? "sha256" : "keccak256"),
+           nBits, nCols, total_ms,
            (double)slotElems * 8 / (1 << 20));
 
     for (uint32_t i = 0; i < CAP; i++)
@@ -514,4 +523,36 @@ TEST(GOLDILOCKS_TEST, stream_commit_very_wide_rows)
             runStreamCommitReducedWide(10, nCols, 2, h);
             runStreamCommitIdentity(10, nCols, h);
         }
+}
+
+// SHA-256 and Keccak-256 fold one rate-sized chunk per launch and pad in the last one: rows of
+// less than a block, of whole blocks (the padding alone in the final compression), one word short
+// of a block (SHA-256's length spills into an extra block) and of many blocks; packed and unpacked.
+static void runStreamCommitHashCore(StreamCommitHash hash)
+{
+    for (uint64_t nCols : {1ull, 7ull, 8ull, 9ull, 15ull, 16ull, 17ull, 22ull, 34ull}) runStreamCommitIdentity(12, nCols, hash);
+    for (uint64_t nCols : {119ull, 136ull, 245ull, 1024ull, 4096ull}) runStreamCommitReducedWide(10, nCols, 2, hash);
+    runStreamCommitReduced(16, 38, 2, hash);
+    runStreamCommitIndexed(16, 38, 7, hash);
+    runStreamCommitIndexedLanes(16, 4, 11, hash);
+}
+
+TEST(GOLDILOCKS_TEST, stream_commit_sha256)
+{
+    runStreamCommitHashCore(StreamCommitHash::Sha256);
+}
+
+TEST(GOLDILOCKS_TEST, stream_commit_sha256_main_shape)
+{
+    runStreamCommitReduced(22, 38, 4, StreamCommitHash::Sha256);
+}
+
+TEST(GOLDILOCKS_TEST, stream_commit_keccak256)
+{
+    runStreamCommitHashCore(StreamCommitHash::Keccak256);
+}
+
+TEST(GOLDILOCKS_TEST, stream_commit_keccak256_main_shape)
+{
+    runStreamCommitReduced(22, 38, 4, StreamCommitHash::Keccak256);
 }

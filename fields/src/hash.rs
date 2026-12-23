@@ -22,7 +22,7 @@ pub trait Hash<F: PrimeField64> {
 /// four-element digests -- so `WIDTH = 8` is the block itself.
 ///
 /// The C++ prover hands both jobs to ONE primitive: `Blake3Goldilocks::linearHash` is
-/// `blake3core::hash_le64(input, size)` and `permuteTrunc` is the same call with `size = 8`. So the
+/// `blake3core::hash_le64(input, size)` and a Merkle node is the same call with `size = 8`. So the
 /// node hash here is the leaf hash of eight elements, and `blake3_node_and_leaf_agree_at_width_8`
 /// pins that identity rather than trusting it.
 #[derive(Clone, Copy, Debug, Default)]
@@ -163,7 +163,7 @@ mod blake3_tests {
         assert_eq!(v_krate, v_core, "recomputed root from a merkle path differs between the backends");
     }
 
-    /// The C++ identity this whole impl rests on: `permuteTrunc(in[8])` and `linearHash(in, 8)` are
+    /// The C++ identity this whole impl rests on: a Merkle node and `linearHash(in, 8)` are
     /// the same `hash_le64` call. If the node hash ever stops being the leaf hash of eight
     /// elements, every Merkle path in a blake3 proof silently stops verifying.
     #[test]

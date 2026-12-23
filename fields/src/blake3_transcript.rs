@@ -42,7 +42,7 @@ const XOF_BLOCK_WORDS: usize = 8;
 /// the digest width, and publicsHash / evalsHash / lastPolFRIHash all depend on it.
 pub const BLAKE3_TRANSCRIPT_STATE_WORDS: usize = 4;
 
-/// Words a full XOF block carries, i.e. the width of `blake3core::permute8`.
+/// Words a full XOF block carries, i.e. the width of `blake3core::xof8`.
 pub const BLAKE3_TRANSCRIPT_XOF_WORDS: usize = XOF_BLOCK_WORDS;
 
 pub struct Blake3Transcript<F: PrimeField64> {
@@ -77,6 +77,10 @@ impl<F: PrimeField64> Blake3Transcript<F> {
     }
 
     pub fn put(&mut self, inputs: &[F]) {
+        // Absorbing nothing leaves the stream, and so the position in its XOF, as they were.
+        if inputs.is_empty() {
+            return;
+        }
         for x in inputs {
             self.hasher.update(&x.as_canonical_u64().to_le_bytes());
         }
@@ -123,7 +127,7 @@ impl<F: PrimeField64> Blake3Transcript<F> {
             .collect()
     }
 
-    /// A full 64-byte XOF block: the same eight words `blake3core::permute8` squeezes.
+    /// A full 64-byte XOF block: the same eight words `blake3core::xof8` squeezes.
     ///
     /// `get_state` reads only the first four, because that is the digest width the C++
     /// `TranscriptGL::getState` returns. Anything that wants a width-8 permutation --
@@ -241,6 +245,25 @@ mod tests {
         let mut b = [Goldilocks::ZERO; 3];
         t.get_field(&mut b);
         assert_ne!(a, b);
+    }
+
+    /// An empty put does not rewind the XOF, as in the C++ transcript (TranscriptGL::put).
+    #[test]
+    fn an_empty_put_keeps_the_challenge_position() {
+        let draw = |t: &mut Blake3Transcript<Goldilocks>| {
+            let mut v = [Goldilocks::ZERO; 3];
+            t.get_field(&mut v);
+            v
+        };
+        let mut t = Blake3Transcript::<Goldilocks>::new();
+        t.put(&words(4));
+        let first = draw(&mut t);
+        t.put(&[]);
+        let second = draw(&mut t);
+
+        let mut fresh = Blake3Transcript::<Goldilocks>::new();
+        fresh.put(&words(4));
+        assert_eq!([first, second], [draw(&mut fresh), draw(&mut fresh)]);
     }
 
     /// get_state must not consume, so a following get_field is unaffected.

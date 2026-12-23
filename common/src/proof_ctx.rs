@@ -442,7 +442,14 @@ impl<F: PrimeField64> ProofCtx<F> {
 
         initialize_logger(verbose_mode, None);
         let global_info: GlobalInfo = GlobalInfo::new(&proving_key_path)?;
-        tracing::info!("Using hash function: {}", global_info.hash);
+        tracing::info!("Using hash function: {}", global_info.commitment_hash());
+        if aggregation && global_info.commitment_hash() != global_info.hash.commitment_hash() {
+            return Err(ProofmanError::InvalidConfiguration(format!(
+                "the key commits with {}, which the {} recursion does not verify: prove without aggregation",
+                global_info.commitment_hash(),
+                global_info.hash
+            )));
+        }
         let n_publics = global_info.n_publics;
         let n_proof_values = global_info
             .proof_values_map
@@ -1235,7 +1242,7 @@ impl<F: PrimeField64> ProofCtx<F> {
         global_challenge_guard[1] = global_challenge[1];
         global_challenge_guard[2] = global_challenge[2];
 
-        let mut transcript = new_transcript::<F>(self.global_info.hash.as_str());
+        let mut transcript = new_transcript::<F>(self.global_info.commitment_hash().as_str());
 
         transcript.put(global_challenge);
         let mut challenges_guard = self.challenges.values.write().unwrap();

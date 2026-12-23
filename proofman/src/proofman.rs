@@ -138,6 +138,15 @@ impl Drop for SlotGuard {
 /// means off). Read once so the hot recursive handler doesn't hit getenv per proof.
 static DEBUG_CHALLENGES: LazyLock<bool> =
     LazyLock::new(|| std::env::var("PROOFMAN_DEBUG_CHALLENGES").map(|v| v == "1").unwrap_or(false));
+/// Debug: `PROOFMAN_DEBUG_FLIP_PROOF_WORD=<instance>:<k>/<n>` flips one bit of word `(len - 1) * k / n` of that
+/// instance's basic proof just before it is verified, to check that the verifier rejects a tampered proof.
+static DEBUG_FLIP_PROOF_WORD: LazyLock<Option<(usize, usize, usize)>> = LazyLock::new(|| {
+    let v = std::env::var("PROOFMAN_DEBUG_FLIP_PROOF_WORD").ok()?;
+    let (id, frac) = v.split_once(':')?;
+    let (k, n) = frac.split_once('/')?;
+    let (id, k, n) = (id.parse().ok()?, k.parse().ok()?, n.parse().ok()?);
+    (n > 0 && k <= n).then_some((id, k, n))
+});
 use csv::Writer;
 
 use proofman_common::{ProofmanResult, ProofmanError, Setup};
@@ -1166,7 +1175,7 @@ where
 
         let sctx: SetupCtx<F> = SetupCtx::new(&pctx.global_info, &ProofType::Basic, false, gpu)?;
 
-        proofman_common::init_gpu_setup(pctx.global_info.hash, gpu)?;
+        proofman_common::init_gpu_setup(pctx.global_info.commitment_hash(), gpu)?;
 
         for (airgroup_id, air_group) in pctx.global_info.airs.iter().enumerate() {
             for (air_id, _) in air_group.iter().enumerate() {
@@ -1676,7 +1685,7 @@ where
 
         self.exec()?;
 
-        let mut transcript = new_transcript::<F>(self.pctx.global_info.hash.as_str());
+        let mut transcript = new_transcript::<F>(self.pctx.global_info.commitment_hash().as_str());
         let dummy_element = [F::ZERO, F::ONE, F::TWO, F::NEG_ONE];
         transcript.put(&dummy_element);
 
@@ -1852,7 +1861,7 @@ where
 
         let _ = self.exec()?;
 
-        let mut transcript = new_transcript::<F>(self.pctx.global_info.hash.as_str());
+        let mut transcript = new_transcript::<F>(self.pctx.global_info.commitment_hash().as_str());
         let dummy_element = [F::ZERO, F::ONE, F::TWO, F::NEG_ONE];
         transcript.put(&dummy_element);
 
@@ -5461,10 +5470,18 @@ where
 
         let mut airgroup_values_air_instances = vec![Vec::new(); self.pctx.dctx_n_process_instances()];
         for instance_id in my_instances.iter() {
-            let proof = {
+            let mut proof = {
                 let mut lock = self.proofs[*instance_id].write().unwrap();
                 std::mem::take(&mut *lock)
             };
+            if let Some((id, k, n)) = *DEBUG_FLIP_PROOF_WORD {
+                if id == *instance_id {
+                    let words = &mut proof.as_mut().unwrap().proof;
+                    let word = (words.len() - 1) * k / n;
+                    words[word] ^= 1;
+                    tracing::warn!("··· Instance {}: flipped one bit of proof word {} of {}", id, word, words.len());
+                }
+            }
             let valid_proof = verify_basic_proof(&self.pctx, *instance_id, &proof.as_ref().unwrap().proof)?;
             if !valid_proof {
                 valid_proofs = false;
@@ -6281,6 +6298,17 @@ where
         if let Some(nonce) = buf.last() {
             tracing::info!("··· Instance {} [{}:{}]: nonce: {}", id, airgroup_id, air_id, nonce);
         }
+
+        // The whole proof, so two runs (or the CPU and the GPU prover) compare bit for bit.
+        let mut digest = blake3::Hasher::new();
+        hash_words(&mut digest, buf);
+        tracing::info!(
+            "··· Instance {} [{}:{}]: proof digest: {}",
+            id,
+            airgroup_id,
+            air_id,
+            digest.finalize().to_hex()
+        );
     }
 
     /// Every aggregated public from a worker must be a canonical field element. Required for
